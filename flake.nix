@@ -37,6 +37,13 @@
       # Fleet definition shared by nixosConfigurations and the colmena hive.
       fleet = import ./hosts { inherit lib inputs self; };
 
+      docsFor =
+        system:
+        import ./book {
+          inherit self lib;
+          pkgs = nixpkgs.legacyPackages.${system};
+        };
+
       allTests =
         system:
         import ./tests {
@@ -57,9 +64,29 @@
       };
 
       # --- Packages and tools -----------------------------------------------
-      packages = forAllSystems (pkgs: {
-        trust-tpm-tools = pkgs.callPackage ./pkgs/trust-tpm-tools { };
-        default = pkgs.callPackage ./pkgs/trust-tpm-tools { };
+      packages = forAllSystems (
+        pkgs:
+        {
+          trust-tpm-tools = pkgs.callPackage ./pkgs/trust-tpm-tools { };
+          default = pkgs.callPackage ./pkgs/trust-tpm-tools { };
+          docs = (docsFor pkgs.stdenv.hostPlatform.system).site;
+        }
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          # Interactive VM playground (not a check): see tests/playground.nix.
+          playground = (import ./tests/playground.nix { inherit self lib pkgs; }).driverInteractive;
+        }
+      );
+
+      apps = forAllSystems (pkgs: {
+        # Live documentation preview: `nix run .#docs-serve`.
+        docs-serve = {
+          type = "app";
+          program =
+            lib.getExe
+              (import ./book {
+                inherit self lib pkgs;
+              }).serve;
+        };
       });
 
       devShells = forAllSystems (pkgs: {
@@ -92,6 +119,13 @@
       colmenaHive = colmena.lib.makeHive fleet.colmena;
 
       # --- Tests (NixOS VM tests; run with `nix flake check` or `nix build .#checks.<system>.<name>`) ---
-      checks = lib.genAttrs [ "x86_64-linux" ] (system: allTests system);
+      checks = lib.genAttrs [ "x86_64-linux" ] (
+        system:
+        allTests system
+        // {
+          docs = self.packages.${system}.docs;
+          docs-lint = (docsFor system).lint;
+        }
+      );
     };
 }

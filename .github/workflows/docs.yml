@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Documentation: lint, build the mdBook site and publish it to GitHub Pages.
+#
+# Separate from ci.yml: it needs no KVM and no VM builds, so docs failures and
+# Pages deployments do not wait for (or block on) the slow Nix jobs. The lint
+# also checks "design N.N" references in the code, so it runs on every PR.
+#
+# Requires Pages to be enabled with source "GitHub Actions"
+# (Settings -> Pages). Only pushes to main deploy.
+#
+# magic-nix-cache is deliberately not used: ci.yml shares one cache key between
+# its jobs, and a concurrent writer from this workflow would reintroduce the
+# cache API rate-limit race. The docs build only needs cache.nixos.org paths.
+
+name: Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege by default; the deploy job grants itself what Pages needs.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          kvm: false
+      - name: Documentation lint (design references, relative links)
+        run: nix build .#checks.x86_64-linux.docs-lint
+      - name: Build the documentation site
+        run: |
+          nix build .#docs --out-link docs-result
+          cp -rL --no-preserve=mode docs-result docs-site
+      - name: Upload the site
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs-site/
+
+  deploy:
+    name: Publish (GitHub Pages)
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
