@@ -3,7 +3,8 @@
 NixOS flake for the root-of-trust perimeter: a single root OpenBao cluster,
 SPIRE server/agent backed by PostgreSQL/Patroni/etcd, TPM-bound unseal,
 admin access rules, and VM tests. Design: `docs/` (start at `index.md`);
-repository structure, merge model and development workflow: `CONTRIBUTING.md`.
+contributing: `CONTRIBUTING.md`; repository structure, merge model and
+development workflow: `docs/development/`.
 
 ## Layout
 

@@ -1,0 +1,7 @@
+[book]
+title = "trust-plane"
+description = "Root-of-trust perimeter: design, operation and NixOS options"
+language = "en"
+
+[output.html]
+git-repository-url = "https://github.com/cloud-plane/trust-plane"

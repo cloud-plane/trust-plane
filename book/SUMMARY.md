@@ -1,0 +1,31 @@
+# Summary
+
+[Introduction](index.md)
+
+# Design
+
+- [Trust model](design/trust-model.md)
+- [Architecture](design/architecture.md)
+- [Building the root](design/building.md)
+- [Identity perimeter](design/identity-perimeter.md)
+- [KMS perimeter](design/kms-perimeter.md)
+- [Administration, access and audit](design/administration.md)
+- [Resilience and recovery](design/resilience.md)
+- [FIPS and crypto inventory](design/crypto-inventory.md)
+- [Decisions and open items](design/decisions.md)
+- [Assumptions to verify](design/assumptions.md)
+
+# Development
+
+- [Overview and workflow](development/overview.md)
+- [Repository and module merge](development/repository.md)
+- [TPM tools](development/tpm-tools.md)
+- [Testing and playground](development/testing.md)
+- [Continuous integration](development/ci.md)
+- [Extending the project](development/extending.md)
+- [Building the documentation](development/docs.md)
+
+# Reference
+
+- [NixOS options (`trust.*`)](options.md)
+- [Roadmap and test status](ROADMAP.md)
