@@ -3,7 +3,7 @@
   description = "Root of trust: NixOS modules, hosts and VM tests for the trust plane";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     # Measured boot / Secure Boot for the Tier 1 and Tier 2 hosts.
     lanzaboote = {
