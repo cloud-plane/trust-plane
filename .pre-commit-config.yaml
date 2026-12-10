@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Local, fast lint of staged files. Mirrors the cheap CI checks (nixfmt,
+# shellcheck); slow checks (flake check, builds, VM tests) stay in CI.
+#
+# All hooks are `language: system`: the tools come from `nix develop`, which
+# also installs this config as the git hook (see flake.nix). Nothing is
+# fetched from the network. Run everything with `pre-commit run --all-files`;
+# bypass in an emergency with `git commit --no-verify`.
+minimum_pre_commit_version: "3.0.0"
+
+repos:
+  - repo: local
+    hooks:
+      - id: whitespace-and-conflicts
+        name: whitespace errors and conflict markers
+        entry: git diff --cached --check
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: nixfmt
+        name: nixfmt
+        entry: nixfmt --check
+        language: system
+        types: [nix]
+
+      - id: shellcheck
+        name: shellcheck
+        # Same exclusions CI applies to the TPM tools. --shell covers sourced
+        # files that have no shebang (pkgs/trust-tpm-tools/common.sh).
+        entry: shellcheck --shell=bash --exclude=SC2034,SC2329
+        language: system
+        types: [shell]
+
+      - id: typos
+        name: typos
+        entry: typos
+        language: system
+        types: [text]

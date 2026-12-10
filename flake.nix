@@ -91,6 +91,12 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
+          # Install .pre-commit-config.yaml as this clone's git hook.
+          shellHook = ''
+            if [ -f .pre-commit-config.yaml ] && git rev-parse --git-dir > /dev/null 2>&1; then
+              pre-commit install > /dev/null
+            fi
+          '';
           packages =
             with pkgs;
             [
@@ -105,6 +111,9 @@
               age
               ssss
               shellcheck
+              pre-commit
+              typos
+              committed
             ]
             ++ lib.optional (
               (colmena.packages.${pkgs.stdenv.hostPlatform.system} or { }) ? colmena

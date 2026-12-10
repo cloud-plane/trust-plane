@@ -1,0 +1,17 @@
+# Commit-message lint: https://github.com/crate-ci/committed
+# Conventional Commits; subjects may be lowercase after the type.
+style = "conventional"
+subject_length = 72
+subject_capitalized = false
+allowed_types = [
+    "build",
+    "chore",
+    "ci",
+    "docs",
+    "feat",
+    "fix",
+    "perf",
+    "refactor",
+    "style",
+    "test",
+]
