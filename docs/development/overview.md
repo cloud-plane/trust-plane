@@ -33,10 +33,16 @@ ceremonies) read the design documents ([index](../)).
 ## Setup
 
 ```
-nix develop                     # nixfmt, statix, deadnix, tpm2-tools, swtpm,
+nix develop                     # nixfmt, statix, deadnix, tpm2-tools, swtpm, pre-commit,
                                 # openbao, jq, openssl, age, ssss, shellcheck,
                                 # colmena
 ```
+
+Entering the shell also installs the pre-commit hook
+(`pre-commit install`), configured in `.pre-commit-config.yaml`. It checks
+staged files only: whitespace errors, `nixfmt --check` on `*.nix`, `typos` and
+`shellcheck` on `*.sh`. The slower checks stay in CI. Run it on everything with
+`pre-commit run --all-files`. Bypass in an emergency with `git commit --no-verify`.
 
 ## Everyday commands
 

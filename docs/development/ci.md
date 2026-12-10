@@ -13,8 +13,12 @@ Runs on pushes to `main` and on every PR, in **sequential** jobs that mirror the
 GitHub Actions cache key; parallel jobs race on it and hit the cache API rate
 limit):
 
-- **`nix-checks`**: nixfmt, `nix flake check --no-build`, build
-  `.#trust-tpm-tools`, shellcheck the tools, evaluate the colmena hive.
+- **`commits`** (pull requests only): lints every commit message with
+  [committed](https://github.com/crate-ci/committed), configured in
+  `committed.toml` (Conventional Commits).
+- **`nix-checks`**: `pre-commit run --all-files` (typos, nixfmt, shellcheck),
+  nixfmt, `nix flake check --no-build`, build `.#trust-tpm-tools`, shellcheck
+  the tools, evaluate the colmena hive.
 - **`host-closures`**: build all three `nixosConfigurations.*` toplevels
   (includes the lanzaboote boot closure).
 - **`vm-tests`**: `nix build` of the three `checks.x86_64-linux.*` tests,

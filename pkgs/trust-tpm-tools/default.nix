@@ -121,7 +121,7 @@ let
     make_primary
     if ! tpm2_load -C "$work/prim.ctx" -u "$SEALED_DIR/seal.pub" -r "$SEALED_DIR/seal.priv" \
       -c "$work/seal.ctx" > /dev/null; then
-      # The blob is missing or unparseable; no reboot can fix that.
+      # The blob is missing or unparsable; no reboot can fix that.
       echo "cannot load the sealed object from $SEALED_DIR (corrupt or missing blobs)" >&2
       exit 4
     fi
