@@ -48,7 +48,7 @@ jobs:
           cp -rL --no-preserve=mode docs-result docs-site
       - name: Upload the site
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: docs-site/
 
