@@ -50,15 +50,57 @@ as `packages.x86_64-linux.playground`, not as a check.
 
 ```
 nix build -L .#playground && ./result/bin/nixos-test-driver
->>> test_script()      # defines helpers only; boots nothing
+>>> exec(driver.tests) # defines bootstrap() and friends in the REPL; boots nothing
 >>> start_all()
 >>> bootstrap()        # init node1, TPM-deliver the key, wait unsealed
 >>> node1.shell_interact()
 ```
 
+Use `exec(driver.tests)`, not `test_script()`: the driver runs the script in a
+private namespace, so helpers such as `bootstrap` would never reach the REPL.
+Boot logs print over the prompt after `start_all()`; the REPL still accepts
+input, so type the next call and press Enter.
+
 Other useful driver calls: `node.succeed("...")`, `node.crash()`,
 `node.start()`. The same works for any test:
-`nix build .#checks.x86_64-linux.<name>.driverInteractive`.
+`nix build .#checks.x86_64-linux.<name>.driverInteractive`. There, call
+`exec(driver.tests)` to run the whole scenario and keep the VMs up afterwards.
+
+### Logging in
+
+- **REPL:** `node1.shell_interact()` gives a root shell (leave with Ctrl-D).
+- **QEMU console:** user `root`, empty password (set by the test driver).
+- **SSH from the host:** each VM forwards its sshd to host loopback, root with
+  an empty password. Throw-away VMs only; never copy this to a real host.
+
+  | VM | Host port |
+  | --- | --- |
+  | `node1` | 2201 |
+  | `node2` | 2202 |
+  | `node3` | 2203 |
+  | `admin` | 2204 |
+
+  ```
+  ssh -p 2201 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1
+  ```
+
+  Inside a node, point the CLI at the cluster:
+  `export BAO_ADDR=https://node1:8200 BAO_CACERT=<CA path>` (`bootstrap()`
+  prints the root token).
+
+### Keeping it running in tmux
+
+The VMs live exactly as long as the driver process, so run it in tmux and
+detach:
+
+```
+tmux new-session -d -s playground './result/bin/nixos-test-driver'
+tmux attach -t playground     # detach again with Ctrl-b d
+tmux kill-session -t playground   # tears the VMs down
+```
+
+Only one playground (or other interactive driver) can run at a time: all
+drivers share `/run/user/$UID/vm-state-*` and the vde switch.
 
 The real `trust-node-0*` configurations do not boot in a plain VM (lanzaboote,
 placeholder hardware, real TPM and PKI), which is why the test VMs are the

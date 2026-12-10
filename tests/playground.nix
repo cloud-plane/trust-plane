@@ -8,10 +8,17 @@
 #
 # then, in the REPL:
 #
-#   test_script()    # defines helpers only; boots nothing
+#   exec(driver.tests)   # defines the helpers in the REPL; boots nothing
 #   start_all()
-#   bootstrap()      # init once, deliver unseal key via TPMs, wait unsealed
+#   bootstrap()          # init once, deliver unseal key via TPMs, wait unsealed
 #   node1.shell_interact()
+#
+# `test_script()` would NOT work here: the driver runs the script in a private
+# namespace, so `bootstrap` and friends never reach the REPL.
+#
+# Test-only SSH from the host, loopback only (root, empty password):
+#
+#   ssh -p 2201 root@127.0.0.1   # node1 (2202 node2, 2203 node3, 2204 admin)
 {
   self,
   lib,
@@ -21,8 +28,41 @@
   modules = [
     (
       { nodes, ... }:
+      let
+        # Host loopback port -> guest sshd, one per VM.
+        sshPorts = {
+          node1 = 2201;
+          node2 = 2202;
+          node3 = 2203;
+          admin = 2204;
+        };
+      in
       {
         name = lib.mkForce "trust-playground";
+
+        # Throw-away VMs only: root with an empty password (the test driver
+        # already sets it), reachable solely via a loopback-bound forward.
+        defaults =
+          { config, ... }:
+          {
+            services.openssh = {
+              enable = true;
+              settings = {
+                PermitRootLogin = "yes";
+                PermitEmptyPasswords = "yes";
+              };
+            };
+            security.pam.services.sshd.allowNullPassword = true;
+            virtualisation.forwardPorts = [
+              {
+                from = "host";
+                host.address = "127.0.0.1";
+                host.port = sshPorts.${config.networking.hostName};
+                guest.port = 22;
+              }
+            ];
+          };
+
         testScript = lib.mkForce ''
           import json
 
