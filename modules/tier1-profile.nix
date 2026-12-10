@@ -18,7 +18,6 @@
     enable = true;
     pkiBundle = "/var/lib/sbctl";
   };
-  boot.initrd.systemd.enable = true;
 
   # Never swap secrets to disk.
   swapDevices = lib.mkForce [ ];
