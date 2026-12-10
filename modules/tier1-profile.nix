@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Settings shared by all Tier 1 (trust plane) nodes.
+# Tier 1 (trust plane) node baseline, exported as `nixosModules.tier1`.
+#
+# Enables and wires every trust-plane service and the deploy account. It sets
+# no site data: the consumer supplies `trust.adminAccess.users` and
+# `.bastionSources` (and hardware, networking, TLS material) in its own
+# modules. Requires the lanzaboote module (added by `lib.mkFleet`).
 { config, lib, ... }:
 {
-  system.stateVersion = "26.05";
+  system.stateVersion = lib.mkDefault "26.05";
 
   # Measured boot (design 4.3). The Secure Boot key bundle is created on the
   # host with `sbctl` during provisioning.
@@ -69,20 +74,6 @@
   # --- Administration (design 7) -------------------------------------------
   trust.adminAccess = {
     enable = true;
-    bastionSources = [ "10.0.1.0/24" ];
-    users = {
-      # REPLACE with the real named accounts and FIDO2 (sk-) keys.
-      alice = {
-        role = "operator";
-        sshKeys = [
-          "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t REPLACE-ME alice"
-        ];
-      };
-      bob = {
-        role = "admin";
-        sshKeys = [ "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t REPLACE-ME bob" ];
-      };
-    };
     # No `restart openbao.service`: a restart reseals the node and the TPM lock
     # PCR then blocks re-unsealing until the next reboot.
     operatorCommands = [

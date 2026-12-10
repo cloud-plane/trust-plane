@@ -11,7 +11,9 @@ weight: 2
 | `flake.nix`             | The whole build: inputs, `nixosModules`, `packages`, `devShells`, `formatter`, `nixosConfigurations`, `colmenaHive`, `checks`             |
 | `flake.lock`            | Locked inputs (nixpkgs `nixos-26.05`, lanzaboote, colmena). Commit it; update with `nix flake update`                                     |
 | `modules/`              | Reusable NixOS modules: `trust.*` options. Importable by any NixOS system (ours or external)                                              |
-| `hosts/`                | The Tier 1 fleet definition: three nodes, shared settings, hardware placeholder. Shared by `nixosConfigurations` **and** the colmena hive |
+| `hosts/`                | The reference Tier 1 fleet: three nodes, hardware and site placeholders, built with `lib.mkFleet`. Feeds `nixosConfigurations` **and** the colmena hive |
+| `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                    |
+| `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](../consuming/)                                                           |
 | `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                        |
 | `tests/`                | NixOS VM tests, `lib/pki.nix`, the playground and a real-TPM smoke script                                                                 |
 | `book/`                 | mdBook wiring for `docs/`: `SUMMARY.md`, `book.toml`, `default.nix` (stages + builds), `lint.sh`                                          |
@@ -99,7 +101,7 @@ the settings interlock:
   successful unseal the service extends the lock PCR, so any later unseal fails
   until reboot (`RestartPreventExitStatus=3` in the unit). **Consequence:**
   `systemctl restart openbao.service` reseals the node and the lock PCR then
-  blocks re-unseal; recover by rebooting (see `hosts/tier1-common.nix` and
+  blocks re-unseal; recover by rebooting (see `modules/tier1-profile.nix` and
   design 4.3).
 - `trust.spireDb` runs PostgreSQL under Patroni with a 3-member etcd DCS, all
   mTLS. It asserts exactly three nodes, that this host is one of them, and that
@@ -125,7 +127,9 @@ the settings interlock:
 ## The fleet
 
 `hosts/default.nix` is imported by the flake with `{ lib, inputs, self }` and
-returns **one fleet definition** consumed twice:
+calls `lib/mkFleet.nix` (also exported as `lib.mkFleet`; see
+[Consuming](../consuming/)) with the three placeholder nodes. It returns **one
+fleet definition** consumed twice:
 
 ```
 fleet = import ./hosts { inherit lib inputs self; }
@@ -134,26 +138,28 @@ nixosConfigurations = fleet.nixosConfigurations   # lib.nixosSystem per node
 colmenaHive         = colmena.lib.makeHive fleet.colmena
 ```
 
-Per node, `modulesFor name` merges, in order:
+Per node, `mkFleet` merges, in order:
 
 1. `self.nixosModules.default`: the trust-plane module bundle,
 2. `inputs.lanzaboote.nixosModules.lanzaboote`: measured boot,
-3. `hosts/tier1-common.nix`: shared Tier 1 settings:
-   `system.stateVersion = "26.05"`, lanzaboote with the `sbctl` PKI bundle at
-   `/var/lib/sbctl`, systemd initrd, no swap (secrets must not be swapped), all
-   trust-plane services enabled with their TLS/ceremony paths, the admin
-   accounts (still `REPLACE-ME` placeholders), and the `deploy` account + sudo
-   rules used by colmena from the CI runner,
-4. `hosts/hardware-placeholder.nix`: `mkDefault` file systems
-   (`/dev/disk/by-label/nixos`, `/dev/disk/by-label/ESP`) and host platform;
-   replace with each machine's generated hardware config (the `mkDefault`s exist
-   so real hardware config wins),
-5. a per-node attrset: `networking.hostName`, `trust.tier1Nodes` (all three),
+3. `self.nixosModules.tier1` (`modules/tier1-profile.nix`): shared Tier 1
+   settings: `system.stateVersion` (a `mkDefault`), lanzaboote with the `sbctl`
+   PKI bundle at `/var/lib/sbctl`, systemd initrd, no swap (secrets must not be
+   swapped), all trust-plane services enabled with their TLS/ceremony paths,
+   and the `deploy` account + sudo rules used by colmena from the CI runner.
+   It carries **no** administrators or networks,
+4. a per-node attrset: `networking.hostName`, `trust.tier1Nodes` (all nodes),
    `trust.openbaoRoot.joinPeers` (bootstrap node: none; others: the bootstrap),
-   and `trust.spireDb.nodes` (host name -> address, from the placeholder
-   `10.0.0.11-13` addressing).
+   and `trust.spireDb.nodes` (host name -> address),
+5. the caller's `extraModules`: for the reference fleet,
+   `hosts/hardware-placeholder.nix` (`mkDefault` file systems and host
+   platform, replaced by each machine's generated hardware config) and
+   `hosts/site-placeholder.nix` (the `REPLACE-ME` accounts and the bastion
+   network),
+6. the node's own `modules`.
 
 `fleet.colmena` adds `meta.nixpkgs` (required by colmena) plus per-node
 `deployment` blocks (`targetHost`, `targetUser = "deploy"`,
-`tags = [ "tier1" ]`). Addresses are placeholders until the management network
-is final (see design 7.5). To add a node, see [Extending](../extending/).
+`tags = [ "tier1" ]` plus the node's tags). Addresses are placeholders until the
+management network is final (see design 7.5). To add a node, see
+[Extending](../extending/).

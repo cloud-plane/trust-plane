@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Fleet builder. Turns a description of nodes into `nixosConfigurations` and a
+# colmena hive definition. Used by this repo's reference fleet (`hosts/`) and
+# exported as `lib.mkFleet` for downstream repositories.
+{
+  lib,
+  self,
+  inputs,
+}:
+{
+  # Attrset: node name -> { address, modules ? [ ], tags ? [ ] }.
+  # `modules` is where per-node hardware and site settings go.
+  nodes,
+  # Modules applied to every node (users, keys, bastion network, TLS paths...).
+  extraModules ? [ ],
+  system ? "x86_64-linux",
+  # Bootstrap node of the OpenBao raft cluster; defaults to the first by name.
+  bootstrapNode ? lib.head (lib.attrNames nodes),
+  # Include `nixosModules.tier1` (shared Tier 1 baseline). Disable to supply
+  # your own baseline.
+  includeTier1Profile ? true,
+  deployUser ? "deploy",
+}:
+let
+  names = lib.attrNames nodes;
+  nodeOf =
+    name:
+    {
+      modules = [ ];
+      tags = [ ];
+    }
+    // nodes.${name};
+
+  modulesFor =
+    name:
+    [
+      self.nixosModules.default
+      inputs.lanzaboote.nixosModules.lanzaboote
+    ]
+    ++ lib.optional includeTier1Profile self.nixosModules.tier1
+    ++ [
+      {
+        networking.hostName = name;
+        trust.tier1Nodes = names;
+        trust.openbaoRoot.joinPeers = lib.optional (name != bootstrapNode) bootstrapNode;
+        trust.spireDb.nodes = lib.mapAttrs (n: _: { ip = (nodeOf n).address; }) nodes;
+      }
+    ]
+    ++ extraModules
+    ++ (nodeOf name).modules;
+in
+{
+  inherit names;
+
+  nixosConfigurations = lib.genAttrs names (
+    name:
+    lib.nixosSystem {
+      inherit system;
+      modules = modulesFor name;
+    }
+  );
+
+  # Pass to `colmena.lib.makeHive`.
+  colmena = {
+    meta.nixpkgs = import inputs.nixpkgs { inherit system; };
+  }
+  // lib.genAttrs names (name: {
+    imports = modulesFor name;
+    deployment = {
+      targetHost = (nodeOf name).address;
+      targetUser = deployUser;
+      tags = [ "tier1" ] ++ (nodeOf name).tags;
+    };
+  });
+}

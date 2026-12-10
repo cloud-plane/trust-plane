@@ -23,6 +23,7 @@
 - [Testing and playground](development/testing.md)
 - [Continuous integration](development/ci.md)
 - [Extending the project](development/extending.md)
+- [Consuming trust-plane](development/consuming.md)
 - [Building the documentation](development/docs.md)
 
 # Reference

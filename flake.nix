@@ -61,7 +61,19 @@
         spire-db = ./modules/spire-db.nix;
         spire = ./modules/spire.nix;
         admin-access = ./modules/admin-access.nix;
+        # Tier 1 baseline (enables all services); needs the lanzaboote module.
+        tier1 = ./modules/tier1-profile.nix;
       };
+
+      # --- For downstream repositories ---------------------------------------
+      # `lib.mkFleet { nodes, extraModules, ... }`: see docs/development/consuming.md.
+      lib.mkFleet = import ./lib/mkFleet.nix { inherit lib self inputs; };
+
+      templates.fleet = {
+        path = ./templates/fleet;
+        description = "Downstream fleet repo consuming trust-plane (hosts, users, keys)";
+      };
+      templates.default = self.templates.fleet;
 
       # --- Packages and tools -----------------------------------------------
       packages = forAllSystems (
