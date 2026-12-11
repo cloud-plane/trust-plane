@@ -13,6 +13,7 @@
 - [Resilience and recovery](design/resilience.md)
 - [FIPS and crypto inventory](design/crypto-inventory.md)
 - [Decisions and open items](design/decisions.md)
+- [Unseal models](design/unseal-models.md)
 - [Assumptions to verify](design/assumptions.md)
 
 # Development
@@ -20,6 +21,7 @@
 - [Overview and workflow](development/overview.md)
 - [Repository and module merge](development/repository.md)
 - [TPM tools](development/tpm-tools.md)
+- [Operator unseal (M-of-N manual)](development/operator-unseal.md)
 - [Testing and playground](development/testing.md)
 - [Continuous integration](development/ci.md)
 - [Extending the project](development/extending.md)

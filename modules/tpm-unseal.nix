@@ -9,6 +9,12 @@
 # Restarting openbao.service reseals the node, and the lock PCR then blocks
 # the unseal service until the next reboot: recover such a node by rebooting it.
 #
+# With `enable = false` the manual model (design 11 D) applies instead:
+# OpenBao boots sealed, operators unseal per node with M-of-N shares, there
+# is no sealed blob and no PCR-14 lock, and a re-sealed node unseals again in
+# place — recovery is a ceremony, not a reboot. The trade is unattended
+# reboot; see docs/development/operator-unseal.md.
+#
 # NOT IMPLEMENTED YET: the signed PCR 11 policy (systemd-measure pcrsig +
 # PolicyAuthorize). `policyPcrs` is a plain PCR list for now; see docs/ROADMAP.md.
 {

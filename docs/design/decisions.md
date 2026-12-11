@@ -21,6 +21,11 @@ parts of this design.
   hosts first, leader-side rewrap with no root access later
   ([5.3](../identity-perimeter/)).
 - The post-unseal TPM lock uses PCR 14 (non-resettable, unused by systemd), not PCR 15 or the resettable PCR 23 ([4.3](../building/)).
+- Operator-driven unseal (design 11 option D) is a supported opt-in operating
+  mode: a site may disable the TPM path (`trust.tpmUnseal.enable = false`) and
+  unseal per node with M-of-N operator shares, sacrificing unattended reboot by
+  design; TPM auto-unseal (A) remains the baseline default
+  ([4.3](../building/), [11.5](../unseal-models/)).
 - The SPIRE VM attestor's dependency on keystone-rs is the single, scoped
   exception to rule [2.2.1](../trust-model/) (rule [2.2.3](../trust-model/)).
 - KMS OpenBao seal tokens: per node, 7-day period, re-provisioned by a

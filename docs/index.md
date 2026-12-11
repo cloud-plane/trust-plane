@@ -83,4 +83,5 @@ that holds the section.
 | [Resilience](design/resilience/)                 | 8          | Events, dual-trust rollover, rekey of U, SPIRE PostgreSQL               |
 | [Crypto Inventory](design/crypto-inventory/)     | 9          | FIPS and crypto inventory                                               |
 | [Decisions](design/decisions/)                   | 10         | Resolved and open decisions                                             |
+| [Unseal models](design/unseal-models/)           | 11         | Auto-unseal security models and option comparison                      |
 | [Assumptions](design/assumptions/)               | Appendix A | Behaviour to verify against deployed versions                           |

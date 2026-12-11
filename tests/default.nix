@@ -14,4 +14,8 @@ in
 
   # Cluster scenario: init once, TPM-delivered unseal key, cold start, tamper.
   bao-cluster = import ./bao-cluster.nix args;
+
+  # Operator-driven unseal (design 11 D): sealed boot, threshold, and
+  # re-seal/re-unseal in place without a reboot.
+  manual-unseal = import ./manual-unseal.nix args;
 }

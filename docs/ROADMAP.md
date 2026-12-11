@@ -4,6 +4,12 @@
   plain PCR 7 policy; PCR 0/2 deliberately unused.
 - Replace the shell unseal helper with a Rust helper that mlocks and
   zeroizes the secret.
+- Operator/M-of-N manual unseal: a declarative `trust-operator-unseal` helper
+  (mlock/zeroize, stdin-only) and transport choices under no-SSH-forwarding
+  (VPN-direct vs bastion relay); see the operator-unseal runbook and design 11.
+- Restrict OpenBao 8200 / `sys/unseal` (unauthenticated while sealed) to
+  per-source nftables: management network for Raft peers, bastion/VPN admin
+  sources for operator unseal; Tier 1 `openFirewall = true` is a placeholder.
 - Forward audit logs off-host; session recording on bastions.
 - VM tests for `spire-db` (Patroni/etcd failover), `spire` (vault
   UpstreamAuthority).

@@ -23,10 +23,13 @@
   swapDevices = lib.mkForce [ ];
 
   # --- Trust plane services -------------------------------------------------
+  # TPM auto-unseal (design 4.3) is the Tier 1 baseline; sites running the
+  # operator-driven model (design 11 D, docs/development/operator-unseal.md)
+  # opt out with a plain `trust.tpmUnseal.enable = false`.
   trust.tpmUnseal = {
-    enable = true;
-    policyPcrs = [ "7" ]; # + signed PCR 11 policy once implemented
-    lockPcr = "14";
+    enable = lib.mkDefault true;
+    policyPcrs = lib.mkDefault [ "7" ]; # + signed PCR 11 policy once implemented
+    lockPcr = lib.mkDefault "14";
   };
 
   trust.openbaoRoot = {
