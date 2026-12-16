@@ -62,6 +62,10 @@ jobs:
         run: nix flake check --no-build
       - name: Build trust-tpm-tools
         run: nix build .#trust-tpm-tools
+      - name: Build bao-init-pgp (wrapped-init protocol check)
+        # Fast host-side protocol check (design 12.7) -- no VM, no KVM;
+        # building the check runs the assertions.
+        run: nix build .#checks.x86_64-linux.bao-init-pgp
       - name: shellcheck the TPM tools
         # The tools are writeShellApplication scripts (only common.sh is a
         # source file), so check the built package with the devShell's pinned

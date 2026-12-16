@@ -25,3 +25,6 @@
   failing sink, root-token revocation + unauthenticated generate-root, cold
   start, voter-loss failover with ring healing, tampered boot state staying
   sealed, clean boot).
+- `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init
+  with test PGP keys standing in for roster operator keys, encrypted-artifact
+  write-out, 3×3 binding matrix, root-token round trip, threshold unseal).

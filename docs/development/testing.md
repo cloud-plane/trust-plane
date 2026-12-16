@@ -30,6 +30,16 @@ weight: 4
   ring healing, a tampered node staying sealed while quorum survives, clean
   boot unsealing again.
 
+**The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
+test: a host-side script derivation, no KVM, built by the CI lint job. It pins
+the wrapped-init bootstrap protocol (design 12.7) against OpenBao 2.7.3 — test
+PGP keys stand in for the roster operator keys (design 12.5 inventory shape),
+the ceremony writes out the encrypted artifacts plus a key-free manifest, a
+3×3 binding matrix proves per-recipient encryption and roster order, and
+threshold unseal with the raw share content finishes the loop. Building the
+check runs it; [OpenBao bootstrap](../openbao-bootstrap/) is the procedure
+companion.
+
 ## How a test is wired
 
 Each node's NixOS config `imports` `self.nixosModules.default` (so a VM runs the

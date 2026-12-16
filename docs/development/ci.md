@@ -18,7 +18,8 @@ limit):
   `committed.toml` (Conventional Commits).
 - **`nix-checks`**: `pre-commit run --all-files` (typos, nixfmt, shellcheck),
   nixfmt, `nix flake check --no-build`, build `.#trust-tpm-tools`, shellcheck
-  the tools, evaluate the colmena hive.
+  the tools, build the `bao-init-pgp` protocol check (fast, host-side — no
+  VM), evaluate the colmena hive.
 - **`host-closures`**: build all three `nixosConfigurations.*` toplevels
   (includes the lanzaboote boot closure).
 - **`vm-tests`**: `nix build` of the three `checks.x86_64-linux.*` tests,
