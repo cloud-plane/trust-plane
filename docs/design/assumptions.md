@@ -22,8 +22,10 @@ deployed versions before the dependent part is built.
 - **A3.** Namespaces, if used to separate consumers.
 - **A4.** JWT auth against the SPIRE OIDC discovery provider's JWKS
   ([5.1](../identity-perimeter/)).
-- **A5.** Behaviour of `generate-root`, `operator rekey` and `operator rotate`
-  with the 1/1 Shamir seal ([7.4](../administration/), [8.3](../resilience/)).
+- **A5.** Behaviour of `generate-root`, `operator rotate-keys` and
+  `operator rotate` with the 1/1 Shamir seal ([7.4](../administration/),
+  [8.3](../resilience/)); the legacy `operator rekey` endpoint is probed
+  removed on OpenBao 2.7.3 (`PUT /sys/rekey/init` → 405).
 - **A6.** Absence of control groups; the CI gate is used instead
   ([7.5](../administration/)).
 - **A7.** Audit-device failover: requests continue while one of two devices is
@@ -52,3 +54,56 @@ deployed versions before the dependent part is built.
   chosen hardware ([4.3](../building/); open item 1).
 - **A16.** TPM PKCS#11 provider with a PCR policy on the node client key
   ([4.3](../building/)).
+
+### Hardware tokens (PIV data objects)
+
+Items A17–A20 and A23 are verified before the first root ceremony (design 4.1
+Option A′). Under wrapped-share custody secrecy does not ride on A17/A18 (it rides on A23):
+shares are stored PGP-wrapped to the holder's OpenPGP key, so even an
+unauthenticated object read yields ciphertext only. A17/A18 harden the
+object layer (gating, friction); A19/A22 stay load-bearing for the share
+cards (persistence, longevity, spares). Card-held custody of the unseal
+artifacts remains a contingency (design 12.2); the externally stored PGP
+artifacts do not depend on these items.
+
+- **A17.** PIN-policy enforcement on PIV data objects in the Yubico-writable
+  range (`5f0000`–`5fffff`). Tool surface verified on ykman 5.9.2:
+  `objects export` reads unauthenticated first and retries with the PIN
+  only on `SW 6982` (`SECURITY_CONDITION_NOT_SATISFIED`); `objects import`
+  authenticates optionally (`--pin`, `--management-key`); data objects have
+  no per-object policy flags (policies exist for `piv keys` only). Whether
+  the firmware rejects unauthenticated reads/writes of custom-range objects
+  is a hardware question; test with a throw-away object: export from a
+  fresh session without a PIN, then PUT without the management key. Under
+  wrapped shares (design 4.1) a negative result degrades the object layer
+  to possession-only plus integrity hashes — friction, not secrecy.
+- **A18.** Touch policy applicability to data objects (PIV touch is a
+  key-usage feature; objects may be PIN-only). The control that matters is
+  the OpenPGP decryption key's own touch policy (`ykman openpgp keys
+  set-touch dec on|fixed`; touch is supported on the YubiKey 4/5 OpenPGP
+  applet): verify it on the chosen model, and require `fixed` or `on`.
+- **A19.** Object persistence across firmware upgrades, and token model
+  longevity plus spare handling across the 10-year root validity
+  ([4.1](../building/)).
+- **A20.** `ykman piv objects` surface stability in the pinned toolchain:
+  import/export of arbitrary objects, stdin/stdout piping and PIN flags
+  (verified on yubikey-manager 5.9.2 from nixpkgs).
+
+### Root signing and share cards (design 4.1)
+
+- **A21.** Only if the touch-gated signing-token variant (design 12.8) is
+  adopted: importing a recombined P-384 key with touch-always + PIN policy
+  and per-signature touch confirmation through the PIV PKCS#11 interface
+  (opensc/pkcs11-tool) on the chosen token model. The selected A′ path
+  signs from ceremony RAM and does not depend on it.
+- **A22.** Token longevity, spares and firmware-support horizon across the
+  10-year root validity — load-bearing for the share cards (with A19's
+  object persistence): a card nearing end of firmware support is re-shared
+  before its objects mature out. Rollover and re-share cadence, and
+  renewal-ceremony reproducibility ([4.1](../building/),
+  [8.2](../resilience/)).
+- **A23.** The OpenPGP decryption key generated on-card is non-exportable
+  on the chosen firmware, and decryption requires the PIN (and touch, A18).
+  Load-bearing under A′: the wrapped share and its key share one card, so
+  secrecy depends on the key never leaving it. Keys must be generated
+  on-card, not imported, since an imported key has an off-card copy.

@@ -129,10 +129,21 @@ rollover, restore drill, emergency recovery). Each ceremony has a script in the
 repository, an approved ticket, a witness who is not the officer, all required
 custodians, a reproducibly built live ISO hash-verified by two people, an
 air-gapped machine, recorded video and a signed transcript. Media custody is
-logged (tamper-evident bags, two-person safe access, shares at separate sites).
-Shares are verified annually; a leaving or demoted custodian triggers
-re-splitting within 30 days. Admin enrolment is a light ceremony with two
-approvals and in-person token provisioning.
+logged (tamper-evident bags, two-person safe access, shares at separate
+sites); under the selected Option A′ (design 4.1) the custody unit is each
+share card — cards at separate sites, PINs only in the holder's memory
+(never recorded); the card holds the
+wrapped-share object (PIV) *and* the OpenPGP key that decrypts it, so
+reconstruction needs the quorum of holders present, decrypting on-card with
+their PINs, and every read is hash-attested (object and plaintext share).
+Provisioning generates the OpenPGP decryption key on-card, requires touch on
+it (A18, A23) and sets unique non-default PINs per card (factory defaults are
+unacceptable); a locked-out card counts as a dead card (lockout handling lives
+in the ceremony script) and a refresh
+is a re-share (re-import) ceremony, not a rekey. Shares are verified
+annually; a leaving or demoted custodian
+triggers re-splitting within 30 days. Admin enrolment is a light ceremony with
+two approvals and in-person token provisioning.
 
 **Trust plane (Tier 1).** Hosts are immutable NixOS, no standing interactive
 root. `sudo` is allowlisted by role with I/O logging; sessions are recorded

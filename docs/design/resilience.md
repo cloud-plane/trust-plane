@@ -13,7 +13,7 @@ parts of this design.
 
 | Event                                           | Response                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Root CA **lost** (shares gone), not compromised | Freeze intermediate rollover; leaves keep working until intermediates expire. New ceremony and dual-trust rollover before the earliest expiry.                                                                                                                                                                                                                  |
+| Root CA **lost** (fewer than M of N share cards survive), not compromised | Freeze intermediate rollover; leaves keep working until intermediates expire. New ceremony and dual-trust rollover before the earliest expiry. Above threshold, a dead card is a re-share (re-import) ceremony, not a rollover.                                                                                                                                                                                                                  |
 | Root or an intermediate **compromised**         | Remove the compromised CA from **all** trust stores immediately (a trust reset, not a CRL operation): run the rollover with the old CA removed at step 3. Rotate PKI roles, PostgreSQL/etcd certificates and the SPIRE trust bundle. If OpenBao's barrier was exposed, rotate the Transit key and then the DEK (`RotateDek`, emergency path with dual control). |
 | All three Tier 1 nodes lost                     | Rebuild from the NixOS closure, ceremony steps 1 and 4 with U rebuilt from 3 escrow shares, restore the OpenBao snapshot, then etcd, PostgreSQL (pgBackRest) and SPIRE.                                                                                                                                                                                         |
 | One Tier 1 node replaced (board, TPM clear)     | Re-enrol and re-deliver U to that node only, using U from escrow, never copied from a running node; rejoin.                                                                                                                                                                                                                                                     |
@@ -45,10 +45,16 @@ U; it is a Tier 0 ceremony with the usual quorum and witness
 1. If the PCR-policy signing key is suspect: generate a new one, revoke the old
    key epoch in the policy, and re-sign the current closure. Deploy it before
    step 3, so no node accepts a closure signed by the old key.
-2. Run `bao operator rekey` with the current U (from escrow or from the ceremony
-   quorum) to produce U'. If the barrier keyring may have been read (root on a
-   Tier 1 node), also run `bao operator rotate` so new data is written under a
-   new barrier key.
+2. Run `bao operator rotate-keys` with a quorum of the current unseal keys to
+   produce U' — the legacy `bao operator rekey` endpoint is removed in OpenBao
+   2.7.x (probe: `PUT /sys/rekey/init` → 405). `rotate-keys` requires an
+   authenticated client: obtain a short-lived token with `generate-root` under
+   the same quorum (root tokens are revoked after day 0; behaviour under the 1/1
+   seal is unverified, A5), use it for this step and revoke it. Existing holders submit their own shares with the
+   `-nonce` from `-init`, and the new shares can be returned PGP-wrapped to the
+   new roster (`-pgp-keys`; design 12.7). If the barrier keyring may have been
+   read (root on a Tier 1 node), also run `bao operator rotate` so new data is
+   written under a new barrier key.
 3. Deliver U' to each node's TPM through the EK-bound flow ([4.5](../building/),
    step 4) and seal it under the current policy; delete the old sealed blob.
 4. Escrow U' 3-of-5 ([4.5](../building/), step 3) and destroy the old shares,

@@ -30,6 +30,23 @@ parts of this design.
   exception to rule [2.2.1](../trust-model/) (rule [2.2.3](../trust-model/)).
 - KMS OpenBao seal tokens: per node, 7-day period, re-provisioned by a
   two-person light step ([4.2](../building/)).
+- The Tier 0 root CA key is Shamir-split (M-of-N, proposed default 3-of-5),
+  each share PGP-wrapped to the holder's roster OpenPGP key, and only the
+  ciphertext lives **on** the custodians' YubiKeys — as a PIV data object
+  next to that holder's OpenPGP decryption key (design 4.1 Option A′,
+  design 12.2 `card write|read|attest`, design 12.7): nothing is ever
+  written to paper, files or disk, and the recombined key exists only in
+  mlocked ceremony RAM at signing time, re-attested per object. Secrecy
+  does not ride on unverified firmware object gating (A17): an unprotected
+  export yields ciphertext only, and decryption needs the holder's card
+  and OpenPGP PIN. Loss below threshold is a new root ceremony plus
+  dual-trust rollover ([8.1](../resilience/), [8.2](../resilience/)).
+- Unseal shares stay PGP-wrapped by OpenBao (design 12.7) and are stored
+  externally by the operators, decryptable only with their YubiKey
+  ([12.3](../operator-tooling/)); card-held custody **of the unseal
+  artifacts** remains a contingency, not adopted — the `card` commands are
+  adopted for the root shares (Option A′), with assumptions A17–A20 and A23 as
+  their pre-ceremony verification set (A19, A22 and A23 gate; A17/A18 harden).
 
 ### Boot chain options
 
@@ -78,3 +95,8 @@ chosen version and keep a recovery runbook for a node that fails to boot.
    team size can satisfy the separation-of-duties rules without exceptions.
 8. Capacity test for N concurrent Transit decrypts at the target fleet size
    (phase 1).
+9. Root-custody parameters (design 4.1 Option A′): confirm
+   the M-of-N split threshold for the root shares (proposed 3-of-5,
+   mirroring the U escrow) against the roster, and whether the touch-gated
+   signing-token import variant (assumption A21, design 12.8) is required
+   or RAM-only signing suffices.

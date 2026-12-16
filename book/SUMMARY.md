@@ -14,6 +14,7 @@
 - [FIPS and crypto inventory](design/crypto-inventory.md)
 - [Decisions and open items](design/decisions.md)
 - [Unseal models](design/unseal-models.md)
+- [Operator tooling](design/operator-tooling.md)
 - [Assumptions to verify](design/assumptions.md)
 
 # Development
@@ -21,6 +22,8 @@
 - [Overview and workflow](development/overview.md)
 - [Repository and module merge](development/repository.md)
 - [TPM tools](development/tpm-tools.md)
+- [Tier 0 root CA ceremony](development/root-ca-ceremony.md)
+- [OpenBao bootstrap (day-0)](development/openbao-bootstrap.md)
 - [Operator unseal (M-of-N manual)](development/operator-unseal.md)
 - [Testing and playground](development/testing.md)
 - [Continuous integration](development/ci.md)

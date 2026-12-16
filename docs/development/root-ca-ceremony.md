@@ -1,0 +1,192 @@
+---
+title: "Development: Tier 0 Root CA Ceremony"
+linkTitle: "Tier 0 ceremony"
+weight: 9
+---
+
+Step-by-step procedure for the Tier 0 root CA — the offline root that anchors
+the whole PKI hierarchy (design 4.1). The custody decision and its rationale
+live in design 4.1 and design 10; the standing rules every ceremony obeys
+(approved ticket, witness, recorded video, signed transcript, reproducibly
+built live ISO) live in design 7.6. This page is the operational companion:
+what to run, in what order, and which parameters a deployer may select.
+
+Tooling status, stated plainly: the ceremony commands below are the content of
+the per-ceremony scripts design 7.6 requires in the repository. The purpose-
+built driver (`card write|read|attest`, quorum verification, transcript
+records) is specified in design 12.2 as `trust-ops` and is **not implemented
+yet**; until it lands, the scripts run against the pinned toolchain (`ykman`,
+`gpg` from the nixpkgs pin).
+
+## Custody options (deployer-selectable)
+
+Design 4.1 selects **Option A′** as the default (decision recorded in design
+10). A deployer with different hardware or regulatory constraints may select
+another option; the procedure changes only at "stage shares" and "sign".
+
+| Option | Share storage | Recovery above threshold | Recovery below threshold |
+| ------ | ------------- | ------------------------ | ------------------------ |
+| **A′ (default)** | Shamir shares, PGP-wrapped to each holder's roster OpenPGP key, written **only** as PIN-gated PIV data objects (`5f0000`–`5fffff`) on the custodians' dual-applet YubiKeys | Reconstruct in mlocked RAM on the air-gapped signing machine; software-sign from RAM | New root ceremony + dual-trust rollover (design 8.2) |
+| A | The same split on offline media (paper, encrypted files) | Same, from media | Same |
+| A″ | Nothing written: a non-exportable touch-always key generated inside one token | — (no shares exist) | Full rollover only |
+| B | Key generated inside a quorum HSM (YubiHSM 2 or similar), kept offline | Hardware-enforced quorum at execution time | Rollover |
+
+Design 4.1 records why A and A″ were rejected as the default (written-down
+key material; no recovery below a full rollover) and B as the heavier option.
+Parameters a deployer may vary **within** A′ without leaving the design:
+
+- the split threshold M-of-N (proposed default 3-of-5, mirroring the U escrow
+  — open item 9 in design 10, recorded per root in the roster);
+- the signing path: RAM-software signing is the default; importing the
+  recombined key into a dedicated touch-always signing token is the open
+  variant (assumption A21, design 12.8) — importing lets the key rest in a
+  token between ceremonies, so it needs its own verification;
+- the card fleet: models, spares and the refresh cadence (assumptions
+  A19/A22).
+
+## Roles and standing rules
+
+One ceremony officer (the security officer or delegate), M-of-N custodians
+(the card holders), a witness who is not the officer, and a recorder. Every
+ceremony has an approved ticket, recorded video and a signed transcript in the
+audit shape of design 12.3: every command and output **except secret values**
+— fingerprints, object IDs and sha256 hashes only, never a share, never key
+material, never an artifact blob. Two people present for every write to
+custody.
+
+## Before the first ceremony
+
+- **Appendix A gate.** Assumptions A17–A20 verified on the actual card models
+  (PIN-policy enforcement on PIV data objects, touch applicability, firmware
+  persistence, `ykman piv objects` surface) — with the wrapping carrying
+  secrecy an A17 negative result costs friction, not secrecy, but object
+  persistence (A19) and card longevity/spares (A22) are load-bearing and are
+  verified here too.
+- **Cards provisioned**: unique non-default PIN per holder (factory defaults
+  are unacceptable — design 7.6), management keys per the ceremony script,
+  PIV applet version recorded.
+- **Roster validated** (design 12.5): per root, the M-of-N custodians with
+  unique fingerprints and armored OpenPGP **encryption-subkey** public keys;
+  `pivObject` IDs assigned when card-held custody is adopted; `roster
+  validate` rejects duplicates, malformed or non-hex entries.
+- **Air-gapped host** with the reproducibly built ceremony live ISO, hash
+  verified by two people (design 7.6); recording set up; transcript tooling
+  checked.
+
+## Ceremony: generate the root and stage shares
+
+1. Open the ceremony: two-person ISO hash verification on video, roles
+   announced, transcript started.
+2. Validate the roster; confirm every custodian's card is present; each PIN
+   is entered by its holder only, never recorded, never shared.
+3. Generate the keypair **in mlocked ceremony RAM** on the air-gapped host —
+   never inside a token: a PIV key is non-exportable and could not be split
+   (design 4.1). ECC P-384, 10-year validity. Self-sign the root certificate;
+   record the certificate and its fingerprint in the transcript (the public
+   certificate is not secret material; the private key never leaves RAM).
+4. Split Shamir M-of-N per the roster threshold. Before anything leaves the
+   host, verify the split by reconstructing from an M-subset (the design 4.5
+   step-3 pattern, applied to the root).
+5. Wrap: PGP-encrypt each share to its holder's roster key (the encryption
+   subkey). Plaintext shares exist only in RAM, per recipient, and are wiped
+   after wrapping (design 12.4 rules apply to the ceremony master: mlocked
+   buffers, zeroized on drop, stdin only).
+6. Stage to cards: write each ciphertext to the holder's PIV data object
+   (`card write`, design 12.2; Yubico-writable range, unique object ID per
+   operator, management key + PIN for the write). Attest the object hash at
+   write.
+7. Read back: re-attest every object (`card attest`), record the hashes in
+   the transcript and the key-free manifest. Never a share value.
+8. Zeroize: RAM buffers wiped, tool exits (design 12.4).
+9. Custody hand-off: cards into tamper-evident bags, logged, to geographically
+   separate sites (design 7.6). PINs stay with their holders, stored separately
+   from the cards.
+
+The cards are the **only** resting place of the root's key material: no
+paper, no files, no disk copies, no escrow archive (design 4.1).
+
+## Ceremony: signing
+
+Annual intermediate signing, transport and admin CA renewal, and rollover
+signing all follow the same shape (the hierarchy and the name constraints of
+what gets signed: design 4.1):
+
+1. The ticket names the exact artifact hash; it is in the transcript
+   **before** any reconstruction.
+2. Quorum verified against the roster (`roster validate`); the M custodians
+   are present with their cards.
+3. Per holder: export the wrapped object from the card; decrypt **on-card
+   with the holder's PIN** into an mlocked buffer. The share plaintext never
+   touches disk, argv or shell history.
+4. Recombine in RAM; verify the recovered key's fingerprint and certificate
+   against the roster and the transcript records.
+5. Sign (RAM-software by default; the touch-gated import variant is the open
+   option above).
+6. Zeroize every buffer. Re-attest the card objects — unchanged. The witness
+   countersigns the transcript; artifact hash and signatures are recorded
+   (design 12.3 shape).
+
+## Ceremony: re-share (card refresh, not a rekey)
+
+Triggers: a dead or lost card **above** threshold; a card near end of firmware
+support (A22); object-level surprises the A17–A20 verification anticipated.
+PIV objects have **no delete** — overwrite is the only removal:
+
+1. Reconstruct nothing: the surviving holders decrypt the affected share(s)
+   on-card (PIN), and the share is written to the replacement card's object
+   with a fresh attestation; read back and re-attest.
+2. Overwrite the old object on the dead/dying card's slot if the card is
+   still reachable; if not, the record notes the object is unreachable and
+   roster custody moves on.
+3. Update the roster (new `pivObject`/fingerprint if the replacement carries
+   new key material — a swapped card usually means a new OpenPGP subkey, so
+   the share must be re-wrapped to the new roster key, not merely copied).
+
+A custodian **leaving or demoted** triggers a re-split within 30 days
+(design 7.6): reconstruct from M old shares, split fresh randomness over the
+new roster, wrap and stage as above. Re-share moves a share; re-split
+regenerates the share set. Neither is a rekey of the root.
+
+## Ceremony: rollover
+
+Triggers (design 8.1/8.2): loss **below** threshold, compromise suspicion, or
+deliberate expiry-driven refresh. Rollover is the **only** recovery below
+threshold — there is no escrow of last resort:
+
+1. Run the full generate-and-stages ceremony for the new root (above).
+2. Dual-trust window (design 8.2): old and new roots in every trust store;
+   intermediates re-issued under the new root (CSR flow per design 4.1);
+   leaves re-verified against the new chain.
+3. Retire the old root at the window's end; the transcript records the
+   retirement and the trust-store updates.
+
+## What never happens
+
+- No share, wrapped artifact, or key material on paper, in files, on disk
+  images, in git, or on nodes (design 4.1, 12.3) — the cards are the only
+  resting place, and even their ciphertext leaves only via on-card decryption
+  into mlocked RAM.
+- No reconstruction outside the air-gapped signing machine; no plaintext
+  share in argv, history, or logs; no signing without quorum verification and
+  a transcript.
+- No object left unattested; no card with a factory-default PIN; no root key
+  generated inside a token (it could not be split).
+
+## Rehearsal and tests
+
+There is no hardware Tier 0 rehearsal yet — it needs the verified card fleet
+(the A17–A22 pass) and is tracked as future work. The software analogue is
+proven: the wrapped-init bootstrap protocol uses the same artifact, wrapping,
+binding and enrolment-decryption pattern with **test PGP keys standing in for
+roster operator keys**, and is pinned end to end by the `bao-init-pgp` fast
+check — see [OpenBao bootstrap](../openbao-bootstrap/) and
+[Testing](../testing/).
+
+## See also
+
+- Design 4.1 (custody options and the hierarchy), 7.6 (ceremony rules),
+  8.1/8.2 (loss and rollover), 10 (the recorded decision), 12.2/12.3/12.5
+  (tooling, audit shape, roster), Appendix A (A17–A22).
+- [OpenBao bootstrap](../openbao-bootstrap/) — the day-0 ceremony beneath
+  this root; [Operator unseal](../operator-unseal/) — the same discipline at
+  the seal barrier.
