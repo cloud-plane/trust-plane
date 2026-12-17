@@ -139,15 +139,18 @@ in
         };
       }
       # Declarative audit devices (design 7.7). OpenBao 2.7 parses `audit` as
-      # a list of { type, description, path } objects and rejects the key when
-      # present but empty, so it is merged only when a device is configured;
-      # an empty object is rejected the same way. `name` only labels the
-      # device; the path is what must be unique across the cluster.
+      # a list of { type, description, path, options } objects and rejects the
+      # key when present but empty, so it is merged only when a device is
+      # configured; an empty object is rejected the same way. `path` is the
+      # device's mount name (unique per device); the log file itself is
+      # `options.file_path`, which the file backend requires (probed on 2.7.3:
+      # `path` alone fails init with "file_path is required").
       // lib.optionalAttrs (cfg.auditDevices != [ ]) {
         audit = map (d: {
           type = "file";
           description = "file audit device ${d.name}";
-          path = d.filePath;
+          path = d.name;
+          options.file_path = d.filePath;
         }) cfg.auditDevices;
       };
     };
