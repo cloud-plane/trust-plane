@@ -68,8 +68,11 @@ pkgs.testers.runNixOSTest {
         return json.loads(out)
 
     def wait_sealed(node, sealed):
+        # `bao status` exits 2 while sealed and the driver runs commands with
+        # pipefail, so tolerate its exit code and judge the JSON only.
         node.wait_until_succeeds(
-            env(node) + f"bao status -format=json | jq -e '.sealed == {str(sealed).lower()}'",
+            env(node)
+            + f"{{ bao status -format=json || true; }} | jq -e '.sealed == {str(sealed).lower()}'",
             timeout=120,
         )
 
