@@ -52,7 +52,8 @@ two shares unseal; it also records the artifact sizes (644, 213 and 277 bytes).
 `trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao with the
 operator listener: a refused client without a certificate, `ceremony init` with
 Curve25519 recipients (ciphertext artifacts, key-free manifest, a second init
-refused), a holder-decrypted share piped to `unseal submit` on stdin through the
+refused, owner-only artifact and audit modes, a reserved operator name
+refused before any file exists), a holder-decrypted share piped to `unseal submit` on stdin through the
 threshold, junk and ciphertext refused before the network, and the per-ceremony
 audit logs verifying with no secret in them and tampering detected.
 

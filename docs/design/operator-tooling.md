@@ -124,7 +124,9 @@ here). **Tier 1 (`trust-ops`, online):**
 
 The log is append-only JSON lines, hash-chained: each line carries
 `{ts, actor, action, target, outcome, progress?, detail?, prev_hash, line_hash}`
-with `line_hash = sha256(prev_hash ‖ canonical(line))`, so `audit verify`
+with `line_hash = sha256(prev_hash ‖ canonical(line))` (files 0600, directory
+0700; a failed required sink poisons the log so a partial line is never
+followed by a reused sequence number), so `audit verify`
 detects edits, reordering and deletion; a truncated tail is detected only
 against the externally recorded or card-signed head hash (`audit verify
 --head`). `action` is a closed enum (`ceremony_start`, `init`, `join`,
@@ -269,7 +271,14 @@ the core encodes:
   (re-probed 2026-12): artifact-to-operator binding is roster order plus the
   enrolment decryption check, pinned by `bao-init-pgp` as a 3×3 matrix
   (artifact *j* opens with operator *j*'s key only), and the master fails
-  closed on count anomalies or plaintext-shaped fields. A decrypted share is
+  closed on count anomalies or plaintext-shaped fields. The response is
+  validated (counts, base64) before any artifact is written; an unreadable
+  response is preserved verbatim in a 0600 `INIT-RESPONSE.raw` and the node
+  must be re-initialised, because the response is the only copy of the
+  wrapped shares. A transport error or timeout after the request was sent
+  (init has a 120 s timeout) is reported as "node may have initialised"; a
+  4xx refusal removes the pre-created output files. Operator names may not
+  collide with `root-token`, `MANIFEST` or `INIT-RESPONSE`. A decrypted share is
   66 hex chars and `sys/unseal` accepts exactly that raw content. (The
   `recovery_keys_*` fields belong to OpenBao's separate recovery feature —
   unused here, empty under a Shamir seal.)

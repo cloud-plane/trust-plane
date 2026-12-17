@@ -14,6 +14,8 @@
 #    and a second run refuses (already initialised);
 #  - each holder decrypts their own artifact (gpg), the plaintext share is piped
 #    to `unseal submit` on stdin, and the node unseals at the threshold;
+#  - artifacts and audit logs are owner-only, and a roster name that collides
+#    with a reserved artifact is refused before any file is created;
 #  - junk and ciphertext on stdin are refused before they reach the network;
 #  - the per-ceremony audit logs verify, and contain no share, token or blob.
 { pkgs, ... }:
@@ -147,6 +149,21 @@ let
     fi
     grep -q 'already initialised' init2.err
 
+    echo "== modes: artifacts and audit logs are owner-only =="
+    for f in artifacts/* audit/*.jsonl; do
+      test "$(stat -c %a "$f")" = 600 || { echo "FAIL: $f is not 0600"; exit 1; }
+    done
+    test "$(stat -c %a audit)" = 700 || { echo "FAIL: audit dir is not 0700"; exit 1; }
+
+    echo "== a roster name that collides with a reserved artifact is refused up front =="
+    "$JQ" '.operators[0].name = "root-token"' manifest.json > reserved.json
+    if "$TO" ceremony init --manifest reserved.json --node node-01 $ID \
+      --audit-dir audit --actor alice --out-dir artifacts3 2>res.err; then
+      echo "FAIL: reserved name accepted"; exit 1
+    fi
+    grep -q 'reserved artifact name' res.err
+    test -z "$(ls -A artifacts3 2>/dev/null)" || { echo "FAIL: files left behind"; exit 1; }
+
     echo "== threshold unseal: holder decrypts own artifact, share on stdin =="
     share() { GNUPGHOME="$WORK/op$1" "$GPG" --batch --quiet --pinentry-mode loopback \
       --passphrase "" --decrypt "artifacts/op$1.pgp" 2>/dev/null; }
@@ -195,7 +212,7 @@ let
       echo "- operator listener: refused without a certificate, works with an"
       echo "  admin-CA identity"
       echo "- ceremony init: wrapped shares, encrypted artifacts, key-free manifest,"
-      echo "  re-init refused"
+      echo "  re-init refused, owner-only modes, reserved names refused"
       echo "- unseal submit: holder-decrypted share on stdin unseals at 2-of-3;"
       echo "  junk and ciphertext refused before the network"
       echo "- $n audit logs verify, no secret in them, tampering detected"
