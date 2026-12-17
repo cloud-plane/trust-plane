@@ -35,14 +35,57 @@ Design 4.1 records why A and A″ were rejected as the default (written-down
 key material; no recovery below a full rollover) and B as the heavier option.
 Parameters a deployer may vary **within** A′ without leaving the design:
 
-- the split threshold M-of-N (proposed default 3-of-5, mirroring the U escrow
-  — open item 9 in design 10, recorded per root in the roster);
+- the split threshold M-of-N, per CA (proposed: eight custodians, root 5-of-8,
+  transport and admin CAs 3-of-8 — open item 9 in design 10, recorded per CA
+  in the roster);
 - the signing path: RAM-software signing is the default; importing the
   recombined key into a dedicated touch-always signing token is the open
   variant (assumption A21, design 12.8) — importing lets the key rest in a
   token between ceremonies, so it needs its own verification;
 - the card fleet: models, spares and the refresh cadence (assumptions
-  A19/A22).
+  A19/A22);
+- an optional **ceremony passphrase layer** (hardening, off by default; see
+  below).
+
+## Optional hardening: ceremony passphrase layer
+
+A deployer may require a second factor that no custodian holds. The key is
+AEAD-encrypted under a key derived (Argon2id) from a ceremony passphrase,
+and the **ciphertext** is what gets Shamir-split to the cards. A signing
+session then needs the M cards **and** the passphrase, so a custodian quorum
+alone cannot sign: it addresses collusion among M holders and theft of cards
+plus PINs, most relevant for a low-threshold CA. It is a per-key roster
+setting (`passphrase_layer`), off by default.
+
+- The passphrase is held by a role separate from the custodians (a pair of
+  ceremony officers), at least eight diceware words, one per key. It is
+  entered through the ceremony master's no-echo, mlocked, zeroizing prompt;
+  it is never on argv, in a file or in the transcript. The transcript records
+  the KDF parameters only.
+- Reconstruction yields ciphertext only. The AEAD tag is the sole verifier:
+  no stored hash allows guessing the passphrase without the shares.
+- Custody: a sealed tamper-evident copy in each of two safes, or memorised
+  halves held by two officers, checked at every yearly session. Losing the
+  passphrase equals losing below threshold (rollover, design 8.2), so the
+  copies matter.
+- This is a documented exception to "nothing is ever written down" (design
+  4.1) when the passphrase is kept on paper; it is useless without M cards.
+- A re-share moves ciphertext shares and leaves the passphrase unchanged;
+  rotating the passphrase needs a full reconstruction and a new split.
+
+## Other offline CAs: transport and admin
+
+The Bao transport CA and the admin CA follow the same generate-and-stage and
+signing procedures with their own roster record: each has its own keypair, split,
+threshold and PIV object ID per card, so a signing session reconstructs only the
+CA needed. They are signed by the root in the annual ceremony (renewal re-signs
+the same key). Mid-year sessions — a new operator's admin certificate, a replaced
+node's transport certificate — need that CA's quorum; collect CSRs and batch them
+into one session. The signer validates each CSR against the roster and policy
+and applies name constraints, EKUs, TTL and the CA flag itself, and the person
+being enrolled never counts toward their own certificate's quorum (design
+12.10). The ceremony passphrase layer below is recommended for these low-threshold
+CAs.
 
 ## Roles and standing rules
 
@@ -65,10 +108,12 @@ custody.
 - **Cards provisioned**: unique non-default PIN per holder (factory defaults
   are unacceptable — design 7.6), management keys per the ceremony script,
   PIV applet version recorded.
-- **Roster validated** (design 12.5): per root, the M-of-N custodians with
-  unique fingerprints and armored OpenPGP **encryption-subkey** public keys;
-  `pivObject` IDs assigned when card-held custody is adopted; `roster
-  validate` rejects duplicates, malformed or non-hex entries.
+- **Roster validated** (design 12.5): per CA, the M-of-N Tier 0 custodians with
+  unique fingerprints and armored OpenPGP **encryption-subkey** public keys
+  (Tier 0 keys, distinct from every Tier 1 key); a `pivObject` ID per CA per
+  card; `roster validate` rejects duplicates, malformed or non-hex entries,
+  thresholds below 3, a root threshold below a sub-CA's, and any person,
+  fingerprint or card serial that is also in the Tier 1 set.
 - **Air-gapped host** with the reproducibly built ceremony live ISO, hash
   verified by two people (design 7.6); recording set up; transcript tooling
   checked.
@@ -84,10 +129,11 @@ custody.
    (design 4.1). ECC P-384, 10-year validity. Self-sign the root certificate;
    record the certificate and its fingerprint in the transcript (the public
    certificate is not secret material; the private key never leaves RAM).
-4. Split Shamir M-of-N per the roster threshold. Before anything leaves the
-   host, verify the split by reconstructing from an M-subset (the design 4.5
+4. Split Shamir M-of-N per the roster threshold (with the passphrase layer
+   enabled: AEAD-encrypt the key first and split the ciphertext). Before
+   anything leaves the host, verify the split by reconstructing from an M-subset (the design 4.5
    step-3 pattern, applied to the root).
-5. Wrap: PGP-encrypt each share to its holder's roster key (the encryption
+5. Wrap: PGP-encrypt each share to its holder's roster Tier 0 key (the encryption
    subkey). Plaintext shares exist only in RAM, per recipient, and are wiped
    after wrapping (design 12.4 rules apply to the ceremony master: mlocked
    buffers, zeroized on drop, stdin only).
@@ -118,8 +164,9 @@ what gets signed: design 4.1):
 3. Per holder: export the wrapped object from the card; decrypt **on-card
    with the holder's PIN** into an mlocked buffer. The share plaintext never
    touches disk, argv or shell history.
-4. Recombine in RAM; verify the recovered key's fingerprint and certificate
-   against the roster and the transcript records.
+4. Recombine in RAM (with the passphrase layer: enter the passphrase, then
+   decrypt the recombined ciphertext); verify the recovered key's fingerprint
+   and certificate against the roster and the transcript records.
 5. Sign (RAM-software by default; the touch-gated import variant is the open
    option above).
 6. Zeroize every buffer. Re-attest the card objects — unchanged. The witness

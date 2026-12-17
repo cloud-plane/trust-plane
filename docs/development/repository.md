@@ -15,6 +15,7 @@ weight: 2
 | `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                    |
 | `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](../consuming/)                                                           |
 | `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                        |
+| `pkgs/trust-ops/`       | Rust workspace for the operator tooling (design 12): `trust-ops-core` (roster, audit chain, Shamir, secrets) and the `trust-ops` CLI; `cargo test` runs in the package build |
 | `tests/`                | NixOS VM tests, `lib/pki.nix`, the playground and a real-TPM smoke script                                                                 |
 | `book/`                 | mdBook wiring for `docs/`: `SUMMARY.md`, `book.toml`, `default.nix` (stages + builds), `lint.sh`                                          |
 | `docs/`                 | Design docs (`docs/design/`, section numbers are global), developer guide (`docs/development/`), `docs/ROADMAP.md`                        |

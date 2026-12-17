@@ -56,8 +56,10 @@ its compensating control (extra review, logging alert) in the change system.
   NixOS configuration (so access changes are reviewed commits). SSH does not
   depend on OpenBao. Root login and passwords disabled.
 - **OpenBao:** per-person **cert auth** with a client certificate from the
-  offline admin CA (1 year), key on a PIV/FIDO token (touch + PIN); one entity
-  per person, CN is the person id. OIDC against keystone-rs and userpass/TOTP
+  offline admin CA (1 year), key generated on the card in PIV slot 9a (touch
+  and PIN `ALWAYS`, on-card attestation recorded); one entity per person, CN is
+  the person id. The same certificate is the mTLS identity on the operator
+  listener while OpenBao is sealed (design 12.9). OIDC against keystone-rs and userpass/TOTP
   are not used for admin roles. Tokens live <= 1 hour (max 4), are never
   persisted (token helper off), and are re-issued by fresh certificate login.
 - **Policies by role** through groups (`bao-operator-ro`, `bao-admin-transit`,
@@ -132,8 +134,11 @@ air-gapped machine, recorded video and a signed transcript. Media custody is
 logged (tamper-evident bags, two-person safe access, shares at separate
 sites); under the selected Option A′ (design 4.1) the custody unit is each
 share card — cards at separate sites, PINs only in the holder's memory
-(never recorded); the card holds the
-wrapped-share object (PIV) *and* the OpenPGP key that decrypts it, so
+(never recorded); Tier 0 custodians (eight proposed; root 5-of-8, transport
+and admin CAs 3-of-8, design 12.10) are a **different set of people, with
+different cards, from the Tier 1 operators** (an explicit exception for small
+teams means two physical cards, design 12.5); the card holds the
+wrapped-share objects (PIV) *and* the Tier 0 OpenPGP key that decrypts them, so
 reconstruction needs the quorum of holders present, decrypting on-card with
 their PINs, and every read is hash-attested (object and plaintext share).
 Provisioning generates the OpenPGP decryption key on-card, requires touch on
@@ -143,7 +148,9 @@ in the ceremony script) and a refresh
 is a re-share (re-import) ceremony, not a rekey. Shares are verified
 annually; a leaving or demoted custodian
 triggers re-splitting within 30 days. Admin enrolment is a light ceremony with
-two approvals and in-person token provisioning.
+two approvals and in-person token provisioning: the card generates its keys, the
+admin CA signs the CSR in a Tier 0 signing session with its custodian quorum
+(design 12.9, 12.10).
 
 **Trust plane (Tier 1).** Hosts are immutable NixOS, no standing interactive
 root. `sudo` is allowlisted by role with I/O logging; sessions are recorded

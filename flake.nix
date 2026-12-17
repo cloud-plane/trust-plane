@@ -80,6 +80,7 @@
         pkgs:
         {
           trust-tpm-tools = pkgs.callPackage ./pkgs/trust-tpm-tools { };
+          trust-ops = pkgs.callPackage ./pkgs/trust-ops { };
           default = pkgs.callPackage ./pkgs/trust-tpm-tools { };
           docs = (docsFor pkgs.stdenv.hostPlatform.system).site;
         }
@@ -126,6 +127,10 @@
               pre-commit
               typos
               committed
+              cargo
+              rustc
+              clippy
+              rustfmt
             ]
             ++ lib.optional (
               (colmena.packages.${pkgs.stdenv.hostPlatform.system} or { }) ? colmena
@@ -145,6 +150,7 @@
         allTests system
         // {
           docs = self.packages.${system}.docs;
+          trust-ops = self.packages.${system}.trust-ops;
           docs-lint = (docsFor system).lint;
         }
       );

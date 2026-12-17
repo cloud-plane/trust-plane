@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+[default.extend-words]
+# TUI library named in the operator tooling design (design 12.1).
+ratatui = "ratatui"

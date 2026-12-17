@@ -107,3 +107,25 @@ artifacts do not depend on these items.
   Load-bearing under A′: the wrapped share and its key share one card, so
   secrecy depends on the key never leaving it. Keys must be generated
   on-card, not imported, since an imported key has an off-card copy.
+
+### Operator listener and card identity (design 12.9)
+
+- **A24.** OpenBao accepts a second listener with
+  `tls_require_and_verify_client_cert = true` and a distinct
+  `tls_client_ca_file`, enforced in the TLS handshake while the node is
+  **sealed** (so `sys/unseal` and `init` are reachable only with an admin-CA
+  client certificate). **Verified** on OpenBao 2.7.3 (software certificates)
+  by the `bao-operator-listener` check: a missing or wrong-CA certificate is
+  refused while sealed, an admin-CA certificate is accepted, `init` and the
+  threshold unseal work through it. The second listener needs its own
+  `cluster_address`.
+- **A25.** A P-384 PIV key in slot 9a generated on-card with PIN and touch
+  policies `ALWAYS` is attestable (`ykman piv keys attest`), and signs a TLS
+  1.3 handshake through the PIV applet over PC/SC (the Rust card crate) on the
+  chosen model, on Linux and macOS.
+- **A26.** `bao operator init -pgp-keys` and `rotate-keys -pgp-keys` accept the
+  OpenPGP recipient key type chosen for the cards. **Verified** on OpenBao
+  2.7.3 for RSA-4096, Curve25519 and NIST P-384 recipients by the
+  `bao-pgp-key-types` check (artifacts 644, 213 and 277 bytes). Whether the
+  chosen YubiKey model can hold the key type on-card is the hardware part,
+  with A23.

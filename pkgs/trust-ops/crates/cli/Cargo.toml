@@ -1,0 +1,21 @@
+[package]
+name = "trust-ops"
+description = "Online operator CLI (Tier 1) of the trust-plane operator tooling (design 12.1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "trust-ops"
+path = "src/main.rs"
+
+[dependencies]
+trust-ops-core = { path = "../core" }
+trust-ops-bao = { path = "../bao" }
+clap.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

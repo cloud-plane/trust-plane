@@ -9,8 +9,9 @@ parts of this design.
 
 ## 12. Operator tooling (ceremony and unseal driver)
 
-The Rust helper the roadmap calls for: one tool that drives the day-0 ceremony
-(design 4.5), the M-of-N operator unseal (design 11.5) and the key rotation
+The Rust helper the roadmap calls for: one workspace, shipping an offline Tier 0
+binary and an online Tier 1 binary (design 12.1), that drives the Tier 0 CA
+ceremonies (design 4.1), the day-0 ceremony (design 4.5), the M-of-N operator unseal (design 11.5) and the key rotation
 that turns a 1/1 seal into a Shamir quorum (design 8.3), and that records every
 step in an auditable log. Shares are wrapped server-side by OpenBao's native
 PGP support (design 12.7): the tool orchestrates and records the ceremony but
@@ -21,35 +22,54 @@ operator-unseal runbook; design 7.7). It is the operator-facing counterpart to
 the automatic TPM path and the successor to the shell `trust-tpm-tools` unseal
 helper the roadmap wants replaced.
 
-### 12.1 Shareable core, thin frontends
+### 12.1 Shareable core, two binaries, thin frontends
 
-The implementation is split so a GUI can be added later without touching the
-logic that matters:
+The implementation is split along two axes: a shared core so a GUI can be added
+later without touching the logic that matters, and two binaries so the host that
+holds CA keys has no network capability at all.
 
-- `trust-ops-core` (lib) holds **all** domain logic: the OpenBao client (HTTP
-  and the local unix socket), the ceremony state machine (init / join / rekey),
-  the unseal submission, roster loading, the audit writer and secret handling.
-  It is **frontend-agnostic** — no argv parsing, no `stdout`/`stderr`/TTY
-  assumptions, and it does not depend on a CLI framework.
-- `trust-ops-cli` (bin) is a thin **clap** adapter: parse arguments, call the
-  core, render the result. It is the only place that owns human- or
-  JSON-shaped output.
-- `trust-ops-gui` (future) is another frontend over the same core.
+- `trust-ops-core` (lib) holds the **domain logic that needs no I/O
+  framework**: the roster and its validation, the hash-chained audit writer and
+  its sinks, secret types, Shamir, Argon2id/AEAD, the host-hardening module and
+  the ceremony state machines. It is **frontend-agnostic** — no argv parsing, no
+  `stdout`/`stderr`/TTY assumptions, no CLI framework.
+- `trust-ops-card` (lib) talks to the cards over PC/SC in-process (PIV and
+  OpenPGP applets) so behaviour is identical on Linux and macOS and no `gpg` or
+  `ykman` is found through `PATH`.
+- `trust-ops-bao` (lib) is the OpenBao client and transports (rustls). It is
+  linked **only** into the online binary.
+- `trust-ops` (bin, online) is a thin **clap** adapter for the Tier 1 commands
+  and runs on operator laptops (Linux and macOS, design 12.6). Every command
+  lives in its own module (`commands/<group>/<command>.rs`, with an `Args`
+  struct and a `run`); a group module only declares the subcommand enum and
+  dispatches, and `main.rs` only parses and dispatches.
+- `trust-ops-tier0` (bin, offline) is a thin clap adapter for the Tier 0 commands,
+  built **without** any HTTP, TLS or SSH client code, and run only on the
+  air-gapped ceremony host from the reproducibly built live ISO (design 7.6).
+- `trust-ops-gui` (future, ratatui or other) is another frontend over the same
+  core.
 
 What makes the core GUI-shareable is its interface, not just its packaging: the
 core exposes a **typed async API** plus a **structured event stream** (a sink or
-channel of progress/result events). Both frontends subscribe to the same events
-and neither re-implements logic; core operations are cancellable and emit
-progress, so a GUI can render an init or an M-of-N collection live while the CLI
-prints the same events as text. The core never assumes a terminal. This is the
-split the runbook already anticipates when it asks the helper to "parse the
-unseal progress response, retry, and poll seal-status" — that behaviour lives in
-the core and is rendered by whichever frontend is attached.
+channel of progress/result events). Frontends subscribe to the same events and
+neither re-implements logic; core operations are cancellable and emit progress,
+and prompts (PIN, passphrase, share paste) go through a `Prompter` trait so a
+frontend owns the terminal and the core never assumes one. This is the split the
+runbook already anticipates when it asks the helper to "parse the unseal
+progress response, retry, and poll seal-status" — that behaviour lives in the
+online side and is rendered by whichever frontend is attached.
+
+**The tier boundary is files only.** CSRs, signed certificates, manifests and
+audit logs cross between the tiers on removable media, never over a socket;
+every transfer is recorded by file sha256 in both audit logs (design 12.3).
+Tier 0 refuses to start unless the environment check passes (no network
+interface up, no swap, ceremony ISO hash matches, core dumps and ptrace
+disabled); `--degraded` bypasses it for testing and is described in design 12.6.
 
 ### 12.2 Subcommand surface
 
 The clap groups (exact flags settled at implementation; the surface is pinned
-here):
+here). **Tier 1 (`trust-ops`, online):**
 
 - `ceremony init` — drive `init -pgp-keys` so the server wraps each share to
   its roster recipient (design 12.7). The init response carries no fingerprint
@@ -64,31 +84,69 @@ here):
   12.7). Needs the existing quorum: each current holder submits their own
   share with the `-nonce` the master distributes, so no plaintext transits
   the master.
-- `unseal submit` — the submit side: share into an mlocked buffer, the three
-  transports (VPN-direct, bastion-exec, TLS-over-stdio), progress and polling.
-- `audit tail` / `audit verify` — stream and re-derive the hash-chained log.
-- `roster show` / `roster validate` — inspect and validate the roster (public
-  keys, fingerprints, threshold) and the key-free artifact manifest.
+- `bao csr` / `bao import-signed` — generate the `pki-*` intermediate CSRs
+  inside OpenBao (`intermediate/generate/internal`) and import the signed
+  certificate (`intermediate/set-signed`); the CSR and the certificate travel
+  to and from Tier 0 as files (design 4.1, design 12.10).
+- `unseal submit` — the submit side: share into an mlocked buffer, VPN-direct
+  HTTPS to the operator listener with the operator's mTLS identity (design
+  12.9), progress and polling.
+- `enroll provision|check|import|verify|renew` — operator card enrolment
+  (design 12.9): on-card key generation and attestation, the admin-CA CSR, the
+  certificate import, and the post-init binding checks.
+- `node-cert csr` — a TPM-generated key and a CSR per node (design 12.10).
+- `audit tail|verify|push` and `roster show|validate` — stream and re-derive
+  the chained log, upload a finished log to a configured sink, and validate the
+  roster and the key-free artifact manifest (design 12.5).
+
+**Tier 0 (`trust-ops-tier0`, offline):**
+
+- `ca init <root|transport|admin>` — generate the CA keypair in mlocked RAM,
+  split it per that CA's roster entry, PGP-wrap each share to the holder's
+  **Tier 0** key and stage it with `card write`; optionally AEAD-encrypt the key
+  first when the ceremony passphrase layer is enabled (design 4.1).
+- `ca sign <name>` — reconstruct only the named CA's key (the root only for the
+  annual CA and intermediate signing), verify the quorum and the artifact hash
+  against the ticket, validate the CSR against the roster and policy, sign in
+  process, zeroize (design 12.10).
 - `card write` / `card read` / `card attest` — PIV data object staging, the
-  **primary** path for the Tier 0 root shares (design 4.1 Option A′, design
-  10): `write` PGP-wraps each Shamir share to the holder's roster OpenPGP
-  key (the key that wraps their unseal artifact, design 12.7), imports the
-  ciphertext into the Yubico-writable range and attests the object hash;
-  `read` exports the object and decrypts it on-card with the holder's PIN
-  into an mlocked buffer, attesting the plaintext share hash; shells out to
-  `ykman piv objects` and the OpenPGP card. Also serves the card-held
-  unseal artifacts as a contingency. Verified before the first root
-  ceremony: A17–A20 — the wrapping carries secrecy, the firmware object
-  gating (A17/A18) hardens instead of guarding; the on-card OpenPGP key's
-  non-exportability and touch policy (A23, A18) carry the weight.
+  **primary** path for all Tier 0 CA shares (design 4.1 Option A′, design 10):
+  `write` imports the ciphertext into the Yubico-writable range and attests the
+  object hash; `read` exports the object and decrypts it on-card with the
+  holder's PIN into an mlocked buffer, attesting the plaintext share hash.
+  Verified before the first root ceremony: A17–A20 and A23 — the wrapping
+  carries secrecy, the firmware object gating (A17/A18) hardens instead of
+  guarding, and the on-card OpenPGP key's non-exportability and touch policy
+  (A23, A18) carry the weight.
+- `audit verify` and `roster validate` — as above.
 
 ### 12.3 Audit schema (a security property)
 
 The log is append-only JSON lines, hash-chained: each line carries
 `{ts, actor, action, target, outcome, progress?, detail?, prev_hash, line_hash}`
 with `line_hash = sha256(prev_hash ‖ canonical(line))`, so `audit verify`
-detects edits and truncation. `action` is a closed enum (`init`, `join`,
-`rekey`, `unseal_submit`, `seal_status`, `roster_change`, `error`).
+detects edits, reordering and deletion; a truncated tail is detected only
+against the externally recorded or card-signed head hash (`audit verify
+--head`). `action` is a closed enum (`ceremony_start`, `init`, `join`,
+`rekey`, `unseal_submit`, `seal_status`, `roster_change`, `ca_init`, `ca_sign`,
+`card_write`, `card_read`, `enroll`, `node_cert`, `file_transfer`, `degraded`,
+`error`).
+
+**One file per ceremony**, `<ceremony-id>.jsonl`. Its header records the tool
+version, the host-environment check result (including `DEGRADED`, design 12.6),
+the roster hash and any KDF parameters; every entry for a call over the network
+records the transport, the node and the client-certificate fingerprint. Plain
+hashing proves order and edits but not authorship, so the head hash is signed
+periodically with the officer's card (OpenPGP signature), which also binds the
+log to a person. The Tier 0 and Tier 1 logs of one ceremony reference each other
+by the sha256 of every file crossing the boundary (`file_transfer`).
+
+Sinks are pluggable: the local file is always written, and a finished or
+streaming log can additionally go to object storage with object lock or to
+syslog (`audit push`; a failing sink never blocks a ceremony unless
+`--require-sink` is set, in which case the tool refuses to start). Tier 0 has
+no network, so its log leaves on removable media and is pushed later from a
+Tier 1 host, which re-verifies the chain.
 
 The log **never carries key material** — no share, no root token, no plaintext
 U, and no artifact blobs (design 7.7). Ceremony records carry the
@@ -118,32 +176,58 @@ when the master relays submissions instead of the holders submitting directly �
 the runbook rules apply in full: mlocked buffers only, zeroized on drop (the
 roadmap's "mlock and zeroize"), read from stdin/pipes, never argv or shell
 history. Persistence is only as per-recipient ciphertext handed off out of band
-(design 4.1). The enforcement is structural: secret types live in the core, and
+(design 4.1). With the optional ceremony passphrase layer (design 4.1) the
+passphrase is read through the same no-echo, mlocked, zeroizing prompt, never
+logged (the audit header records only the KDF parameters). The enforcement is
+structural: secret types live in the core, and
 the audit/event payload types are built so they cannot include them, so no
 frontend can log a secret by accident.
 
 ### 12.5 Placement and inventory binding
 
-The node-agnostic protocol — the ceremony driver, the unseal submission and the
-audit log — lives **upstream** under `pkgs/` as the Rust helper the roadmap
-wants: the first Rust crate in this repository. The per-root roster and targets
-are **downstream** site data, bound from the inventory manifest derivation
-(`nix build .#<env>-<site>.inventory`); the tool fails closed when the roster is
-missing. Protocol upstream, roster downstream.
+The node-agnostic protocol — the ceremony drivers, the unseal submission and the
+audit log — lives **upstream** under `pkgs/` as the Rust workspace the roadmap
+wants: the first Rust crate in this repository. The roster and targets are
+**downstream** site data, bound from the inventory manifest derivation
+(`nix build .#<env>-<site>.inventory`) or read from a checked-out manifest file;
+the tool does not care which. It fails closed when the roster is missing, holds
+placeholder fingerprints or fails validation. Protocol upstream, roster
+downstream. The manifest should be verified (signed commit or detached
+signature) before use, especially when read from a checkout.
 
 The roster contract is public data only — the same class as the `adminAccess`
-SSH keys already committed per site: M-of-N custodians per root set (design 11.5; "root set" here is the OpenBao seal's custodian set, not the Tier 0 root CA),
-each operator `{name, role, fingerprint, armored OpenPGP encryption-subkey
-public key}` — plus a `pivObject` id (required for the Tier 0 root-share roster, design
-12.2; optional for unseal artifacts, which are card-held only as a contingency). The runbook's age/PIV binding stays available as a
-secondary anchor, design 12.8. Fingerprints are **unique per root set** — that is what makes
+SSH keys already committed per site. It has two **disjoint** sets:
+
+- **Tier 0 custodians:** per offline CA (`root`, `transport`, `admin`) a record
+  `{ca, threshold, holders[], passphrase_layer}`, each holder
+  `{name, fingerprint, armored OpenPGP encryption-subkey public key,
+  pivObject, card_serial}`. The wrapping key is a **Tier 0** key, never a key
+  that also wraps a Tier 1 unseal artifact.
+- **Tier 1 operators:** the OpenBao seal's custodian set
+  (M-of-N, design 11.5) and the admins, each
+  `{name, role, fingerprint, armored OpenPGP encryption-subkey public key,
+  admin_cert_sha256, ssh_pub, card_serial}`.
+
+Fingerprints are **unique** within a set — that is what makes
 artifact-to-operator assignment deterministic given the server's ordered
 fingerprint echo — and `roster validate` rejects duplicates, malformed or
-non-hex entries. The inventory derivation inlines the armored pubs into the
-JSON manifest the tool consumes: `{root, site, threshold,
-operators[{name, role, fingerprint, public_key_armor}], nodes[{name, ip}],
-targets{health}}`. Private material and wrapped artifacts never enter the
-downstream repository (design 12.3).
+non-hex entries. It also rejects: a threshold below 3 for any CA; a root
+threshold below any sub-CA's; a threshold above the holder count; a person,
+fingerprint or card serial present in both sets; and it warns when the
+surviving cards for a CA minus its threshold fall below 1 (the re-share
+trigger). An explicit `overlap_exceptions` entry with a reason (small teams,
+design 10 item 7) allows one person in both sets, and raises an audit warning;
+that person holds **two physical cards, one per tier**, because a card has one
+OpenPGP decryption key and the two tiers must not share it. A per-CA
+`passphrase_layer` flag (default false) enables the optional ceremony
+passphrase layer (design 4.1). The runbook's age/PIV binding stays available as
+a secondary anchor, design 12.8.
+
+The inventory derivation inlines the armored pubs and the operator listener
+details into the JSON manifest the tool consumes: `{root_of_trust, site,
+env, threshold, operators[...], tier0{cas[...]}, nodes[{name, ip, api_url}],
+api_ca_pem, targets{health}}`. Private material and wrapped artifacts never
+enter the downstream repository (design 12.3).
 
 ### 12.6 Packaging and tests
 
@@ -154,6 +238,19 @@ ceremony state machine and roster parsing; a VM test that rewires the
 downstream `dev-operator` simulator onto the tool's simulate mode to prove
 init → join → unseal → audit end to end (new behaviour ships with a VM test);
 and docs-lint for the citations above.
+
+**Platforms.** The Tier 1 binary supports Linux and macOS operator laptops
+(the repository's checks stay x86_64-linux only); the Tier 0 binary targets the
+ceremony ISO. Hardening differs per OS and lives in one module: `mlock`
+(RLIMIT_MEMLOCK limits on macOS), no core dumps (`setrlimit`), `PT_DENY_ATTACH`
+on macOS, a swap check on Linux. Cards are driven in-process over PC/SC, not
+through `gpg`/`ykman`. The `ssh` of the host is not used (design 12.9).
+
+**Degraded mode.** `--degraded` on Tier 0 bypasses the environment check for
+testing only. It is refused when the inventory environment is prod, stamps
+`DEGRADED` in the audit header and in every artifact and certificate the run
+produces (an extension or OU, so verifiers can reject it), and is printed in
+the transcript. CI uses a build-time `simulate` feature with a software card.
 
 ### 12.7 Ceremony protocol, pinned to OpenBao 2.7.x
 
@@ -204,11 +301,12 @@ the core encodes:
 
 ### 12.8 Open items
 
-Whether mTLS is required on the API listener (an assumptions item like A1/A2),
-and whether FIDO2 attestation binds `actor` to the operator's YubiKey, are both
-open; the async runtime (tokio) and the exact event-stream shape (callback trait
-vs channel) are settled in the crate skeleton. Tracked as open items in
-design 10.
+Whether FIDO2 attestation binds `actor` to the operator's YubiKey is open; the
+async runtime (tokio) and the exact event-stream shape (callback trait vs
+channel) are settled in the crate skeleton. mTLS on the operator listener is now
+the proposed design (design 12.9); the open parts are the assumptions it rests
+on (A24, A25) and the admin certificate TTL and revocation (design 10). Tracked
+as open items in design 10.
 
 Added by the 2.7.3 probe (design 12.7): the `rotate-keys` verification trigger
 (`verification_required` / `-verify`) and the `-backup-retrieve` payload shape;
@@ -220,21 +318,124 @@ fallback for models without it; non-exportability of on-card OpenPGP keys
 OpenPGP-primary — including correcting its "age-plugin-yubikey FIDO2"
 description, as that plugin binds a PIV/P-256 key, not FIDO2.
 
-Added with the root-custody decision (design 10): the M-of-N split
-threshold for the root shares (proposed 3-of-5, mirroring the U escrow —
-open item 9 in design 10) and the touch-gated signing-token import variant
-(assumption A21), rejected by default in favour of RAM-only signing:
-importing would let the root key rest in a token between ceremonies.
+Added with the root-custody decision (design 10): the per-CA split thresholds
+(proposed 8 holders, root 5-of-8, transport and admin 3-of-8 — open item 9 in
+design 10) and the touch-gated signing-token import variant (assumption A21),
+rejected by default in favour of RAM-only signing: importing would let the key
+rest in a token between ceremonies.
 
-Root shares on the custodians' cards (design 4.1 Option A′) are the
-**selected** Tier 0 custody: the ceremony tool generates the keypair in
-mlocked RAM, splits it, PGP-wraps each share to the holder's roster key,
-stages the ciphertext on their card and reconstructs only on the
-air-gapped signing machine at each ceremony — the recombined key never
-rests anywhere (design 12.4). Card-held unseal artifacts remain a
-**contingency**. The share cards are verified before the first root
-ceremony (A17–A20): the wrapping carries secrecy, so firmware object
-gating hardens instead of guarding; persistence (A19) and longevity/spares
-(A22) stay load-bearing. The same `card write|read|attest` commands and
-roster contract serve root shares and unseal artifacts; only the payload
-differs.
+CA shares on the custodians' cards (design 4.1 Option A′) are the **selected**
+Tier 0 custody for all three offline CAs: the ceremony tool generates each
+keypair in mlocked RAM, splits it, PGP-wraps each share to the holder's Tier 0
+key, stages the ciphertext on their card and reconstructs only on the
+air-gapped signing machine at each ceremony — the recombined key never rests
+anywhere (design 12.4). Card-held unseal artifacts remain a **contingency**.
+The share cards are verified before the first root ceremony (A17–A20, A23): the
+wrapping carries secrecy, so firmware object gating hardens instead of
+guarding; persistence (A19) and longevity/spares (A22) stay load-bearing. The
+same `card write|read|attest` commands serve CA shares and unseal artifacts;
+only the payload differs.
+
+### 12.9 Transport, operator identity and enrolment
+
+**Transport.** Nodes accept SSH only from the bastion network with
+`AllowTcpForwarding = false` (design 7.3), so `ssh -L`/`-J` are not available
+and no custom relay runs on the bastions. The tool therefore reaches OpenBao by
+**VPN-direct HTTPS** (rustls) to the operator listener; the client keeps a
+`Transport` trait as the seam, but only VPN-direct is implemented. TLS pins the
+site CA PEM and the node name from the manifest: no trust-on-first-use, no
+system store; the TLS stack is rustls with the aws-lc-rs provider (TLS 1.3 only,
+post-quantum hybrid key exchange offered, used when the server's Go TLS stack
+negotiates it). The software client identity (`--client-cert`/`--client-key`)
+exists for development and tests; the card signer implements the same
+`ClientIdentity` trait. The per-source firewall is split into `bastionSources` (SSH on 22
+only) and `apiSources` (the API ports: Raft peers, plus the VPN operator
+pools), so VPN pools reach OpenBao without being granted SSH.
+
+**Operator listener.** A second listener, on its own port, sets
+`tls_require_and_verify_client_cert = true` with `tls_client_ca_file` = the admin
+CA only; its server certificate comes from the transport CA and is pinned by the
+client. The existing :8200 listener is unchanged for nodes, SPIRE and CI, which
+authenticate with transport-CA certificates; a single listener would have to
+trust both CAs. The client certificate is verified in the TLS handshake, so it
+works while OpenBao is **sealed** and gives `sys/unseal` and `init` a
+hardware-bound caller identity that is otherwise absent; the certificate
+fingerprint is logged by the tool and by node journald. Cert auth (post-unseal)
+is a separate layer and is not reused for the sealed window. Verified by a VM
+test (an unauthenticated client is rejected while sealed, an enrolled card is
+accepted) and assumption A24.
+
+**Client identity on the card.** PIV slot 9a holds a P-384 key generated
+on-card with PIN and touch policies `ALWAYS`, plus the operator's admin
+certificate (offline admin CA, 1 year, CN = person id, EKU `clientAuth`,
+design 7.2). The tool signs the TLS handshake with that key through the PIV
+applet over PC/SC (a custom rustls signing key; no PKCS#11, no OpenSC), one
+connection per ceremony so touch is prompted once. This is the **same**
+certificate used for OpenBao cert auth after unseal.
+
+**Enrolment.** One card ends up with three identities, all generated on-card:
+the OpenPGP decryption key (share artifacts), the PIV 9a key and certificate
+(mTLS and cert auth), and the FIDO2 `ed25519-sk` key (SSH, design 7.3).
+Enrolment of a Tier 1 operator is complete only when all of the following pass,
+in this order:
+
+1. The admin CA and the operator listener exist (Tier 0 ceremony first).
+2. `enroll provision`: the holder sets PINs and a PIN-protected management key,
+   generates the three keys with touch policies, and the tool records the
+   attestation evidence for each.
+3. `enroll check`: two approvers verify the attestation chains, the touch
+   policies and the person's identity.
+4. The CSR (CN, EKU `clientAuth`) goes to Tier 0 on removable media; the admin CA
+   signs it in a signing session (design 12.10); `enroll import` writes the
+   certificate to slot 9a.
+5. A reviewed pull request adds the roster entry (public data only) and the SSH
+   key; CI and NixOS deploy it. The listener already trusts the admin CA; cert
+   auth roles are applied by CI from the roster (CA plus `allowed_common_names`).
+6. `bao init` wraps the shares to the roster's OpenPGP keys (design 12.7), then
+   `enroll verify` checks that the holder decrypts their own artifact, submits
+   over mTLS while sealed, and logs in by certificate after unseal.
+
+A custodian added after day 0 needs a `rotate-keys` run to the new roster
+(existing holders submit their shares), because artifacts are fixed at init; a
+leaving custodian triggers the same run within 30 days. Admin-only enrolment
+(certificate and SSH key) is a light ceremony. Renewal is yearly: the same key,
+a new CSR, a re-issued certificate; a rollover of the admin CA means the old
+and new CA are both trusted on the listener and in cert auth for the
+dual-trust window. The certificate TTL and revocation (the listener checks no
+CRL; removal is the roster plus the cert-auth role, and a stolen card in the
+sealed window needs a CA rollover) are open item 10 in design 10.
+
+### 12.10 CA inventory, custody and certificate issuance
+
+**Offline CAs (three):** the root (10 years), the Bao transport CA and the admin
+CA (1 year each, signed by the root). **Online CAs (three):** `pki-infra`,
+`pki-operators` and `pki-spire` intermediates, keys generated in OpenBao, CSRs
+signed by the root. Signers: the root signs the transport CA, the admin CA and
+the three intermediates (annual ceremony); the transport CA signs node server
+and client certificates; the admin CA signs operator certificates.
+
+**Custody.** All three offline CAs use Option A′ (design 4.1): each has its own
+split, thresholds and PIV object per card. Proposed: eight Tier 0 custodians,
+root 5-of-8 (about one signing a year, ten-year impact), transport and admin
+3-of-8 (occasional mid-year sessions for a new operator or a replaced node). The
+Tier 0 custodians and the Tier 1 operators are disjoint sets (design 12.5):
+a dead card is then recovered within its own tier (Tier 0 by a re-share, Tier 1
+by `rotate-keys`), and a custodian quorum can forge neither an unseal share nor
+SSH access. The optional ceremony passphrase layer (design 4.1) is recommended
+for the 3-of-8 CAs, where the quorum is the thinnest.
+
+**Signing session.** `ca sign` reconstructs only the CA it needs. Before
+signing it validates the CSR against the roster and policy, **applying name
+constraints, EKUs, TTL and the CA flag itself** and never trusting the
+extensions the CSR requests. The person being enrolled may not be among the
+custodians authorising their own certificate (automatic with disjoint sets).
+Requests are batched into a pending-CSR queue to limit the sessions needed.
+Yearly renewal re-signs the same CA key with a new certificate, so the shares
+are unchanged and certificates issued earlier still chain; the key rotates only
+on compromise or card end of life, through a re-share or dual-trust rollover.
+
+**Node certificates.** Each node's listener/Raft server key and client key are
+generated in its TPM (design 4.3); `node-cert csr` emits a CSR (SAN = node name,
+EKU serverAuth and clientAuth) and the transport CA signs it on Tier 0. The
+listener key is today a plain file delivered through `LoadCredential`; whether it
+too becomes TPM-generated is open item 11 in design 10.

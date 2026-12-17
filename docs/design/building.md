@@ -15,10 +15,10 @@ parts of this design.
   10):** the keypair is generated in
   mlocked RAM on the air-gapped ceremony host (live ISO) — outside any
   token, because a PIV key is non-exportable and could not be split — then
-  Shamir-split M-of-N (proposed default 3-of-5, mirroring the U escrow;
-  threshold and holders recorded per root in the roster). Each share is
-  PGP-wrapped to the holder's roster OpenPGP key (the same key that wraps
-  their unseal artifact, design 12.7), and only the ciphertext is written,
+  Shamir-split M-of-N (proposed: eight Tier 0 custodians, root 5-of-8;
+  threshold and holders recorded per CA in the roster). Each share is
+  PGP-wrapped to the holder's roster **Tier 0** OpenPGP key (never a key that
+  also wraps a Tier 1 unseal artifact, design 12.5), and only the ciphertext is written,
   **only** as a PIV data object in the Yubico-writable range
   (`5f0000`–`5fffff`, `ykman piv objects import`, management key + PIN
   where the firmware enforces them, A17), one share per custodian YubiKey;
@@ -59,6 +59,22 @@ parts of this design.
   — load-bearing for the share cards; A17/A18 harden the object layer and
   do not gate the ceremony. Custody and the refresh
   cadence across the 10-year validity: design 7.6 and assumption A22.
+- **Other offline CAs:** the Bao transport CA and the admin CA (1 year each,
+  signed by the root) use the same Option A′ with **their own** split, threshold
+  and PIV object per card — proposed 3-of-8, since they are signed rarely and
+  mid-year sessions (a new operator, a replaced node) must stay feasible. The
+  Tier 0 custodians and the Tier 1 operators are **disjoint sets**; a person in
+  both (an explicit exception) holds two physical cards, one per tier (design
+  12.5, 12.10). Signing reconstructs only the CA needed; the signer applies name
+  constraints, EKUs, TTL and the CA flag itself and never trusts what a CSR
+  requests. Yearly renewal re-signs the same key.
+- **Optional hardening — ceremony passphrase layer** (off by default, per
+  key): the key is AEAD-encrypted under an Argon2id-derived passphrase and
+  the ciphertext is what Option A′ splits, so signing needs the M cards **and**
+  a passphrase held by a role separate from the custodians. It removes
+  "M colluding custodians can sign" and is a documented exception to
+  "nothing is ever written down" when the passphrase is kept on paper;
+  procedure in the Tier 0 ceremony runbook (design 12.5 roster flag).
 - Alternatives considered, not selected — **A**: the same generation and
   split with the shares on offline media (paper, encrypted files) —
   rejected: a file or paper copy of a share is usable without the custodian's
@@ -101,8 +117,9 @@ issued to people on demand, while infrastructure certificates are issued to
 services; a misused operator role must not be able to mint a service identity.
 
 - Intermediate keys are **generated inside OpenBao**
-  (`intermediate/generate/internal`); only the CSR leaves and only the signed
-  certificate is imported. Each is **name-constrained** (infra DNS suffix;
+  (`intermediate/generate/internal`); only the CSR leaves — carried to Tier 0 on
+  removable media, never over a network — and only the signed certificate is
+  imported (`intermediate/set-signed`). Each is **name-constrained** (infra DNS suffix;
   SPIFFE trust domain URI constraint for `pki-spire`; operator name space for
   `pki-operators`; Tier 1 DNS names for the transport CA).
 - Verifiers trust the root plus the active intermediates. Most (rustls, SPIFFE
@@ -212,7 +229,8 @@ stays sealed and alerts; the other two keep quorum.
 listener/Raft certificates from the offline Bao transport CA (1 year, renewed in
 the annual ceremony). The client key is generated **inside the TPM**
 (non-duplicable) with a policy of `PCR 7 + signed PCR 11` (not the PCR 14 lock,
-since runtime renewal needs it), used via a TPM PKCS#11 provider. A root process
+since runtime renewal needs it), used via a TPM PKCS#11 provider; the CSR is signed by the transport CA on
+Tier 0 (`node-cert csr`, design 12.10). A root process
 on a running node can still _use_ it, so the cert-auth role is narrow: issue
 from `pki-infra/issue/node-<hostname>` for that hostname only. **No secrets in
 sops-nix**; it holds non-secret configuration only (any age identity is sealed

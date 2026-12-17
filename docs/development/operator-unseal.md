@@ -51,12 +51,15 @@ real gates are network reachability, share secrecy, the M-of-N threshold and the
 operator's token. Therefore:
 
 - Do **not** expose 8200 or `sys/unseal` outside the management and admin
-  perimeter. Restrict 8200 per source: Raft peers only between the three nodes;
-  operator unseal only from bastion or VPN admin sources. `openFirewall = true`
+  perimeter. Restrict the API per source with a dedicated `apiSources` set
+  (Raft peers between the three nodes, plus the VPN operator pools), separate
+  from `bastionSources`, which gates SSH on 22 only. `openFirewall = true`
   in the Tier 1 profile is a placeholder to tighten (design 4.2).
-- Optionally require mTLS client certificates on the API listener so that even
-  an allowed source needs a valid cert. Verify OpenBao support before relying on
-  it (an assumptions item like A1 or A2).
+- Put operator unseal on a second, operator-only listener that requires an
+  admin-CA client certificate (the operator's PIV 9a certificate), so that even
+  an allowed source needs a valid card; it is enforced in the TLS handshake and
+  so also while sealed (design 12.9, assumption A24). The existing listener stays
+  for nodes, SPIRE and CI.
 - Rate-limit and alert unseal attempts and seal-status changes (design 7.7).
   OpenBao cannot audit `sys/unseal` while sealed, so attribution comes from
   host, bastion and VPN logs plus helper logging.
@@ -94,13 +97,16 @@ box, and the operators are geographically separated.
 
 `AllowTcpForwarding = false` blocks **both** `ssh -L` and ProxyJump (`ssh -J`),
 because ProxyJump opens a `direct-tcpip` channel on the bastion. So the share
-can be neither tunnelled to 8200 nor jumped to the node's SSH. What remains:
-
-| Path                            | How                                                                                                                                          | Bastion sees plaintext?  | Notes                                                                |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | -------------------------------------------------------------------- |
-| **VPN-direct** (if routable)    | The laptop curls `https://<node>:8200/v1/sys/unseal` over the VPN                                                                            | no (not in path)         | cleanest; needs a VPN route and firewall allow                       |
-| **SSH-exec + remote submitter** | `age -d -i <yb> share.age` piped to `ssh bastion` running a submitter that POSTs to 8200                                                     | **yes**                  | exec and stdin, not forwarding; simple                               |
-| **SSH-exec + TLS-over-stdio**   | The bastion runs `nc <node> 8200` as a blind byte shuttle; the laptop runs the TLS client over the channel stdio (end-to-end laptop-to-node) | **no** (ciphertext only) | keeps the bastion blind; confirm relaying is regulatorily acceptable |
+can be neither tunnelled to 8200 nor jumped to the node's SSH, and a custom
+relay on the bastions is not assumed. The supported path is therefore
+**VPN-direct**: the laptop submits `https://<node>:<operator-port>/v1/sys/unseal`
+over the VPN with its mTLS identity, which needs a VPN route and the VPN pool in
+`apiSources`. The runbook previously also described an SSH-exec remote submitter
+(the bastion sees the plaintext share) and a TLS-over-stdio byte shuttle via
+`nc`; neither is provided, because bastions may lack the tools and a relay
+binary is unlikely to be accepted. A site without a VPN route may add one as a
+site-specific transport behind the helper's `Transport` seam, after confirming
+that relaying is regulatorily acceptable.
 
 In every case the submission tool and the CA certificate must be in the closure
 (immutable NixOS: do not assume `curl` or `nc` exist), and the firewall must
@@ -129,9 +135,11 @@ should:
 
 - read the share from the YubiKey or age pipeline into an mlocked buffer and
   zeroize it on drop;
-- support the three transports above (direct TLS, bastion-exec, TLS-over-stdio);
-- shell out to the system `ssh` for FIDO2 auth (robust) rather than assume an
-  SSH library's security-key support;
+- support VPN-direct HTTPS with the operator's mTLS identity (other transports
+  are a later, site-specific addition);
+- shell out to the system `ssh` only for host login (FIDO2 `sk` keys; macOS
+  system ssh often lacks them, so the helper detects that and asks for another
+  OpenSSH), never for transport;
 - parse the unseal progress response, retry, and poll seal-status;
 - log operator, target and result, never the key.
 

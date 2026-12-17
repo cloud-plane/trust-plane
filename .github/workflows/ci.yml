@@ -66,6 +66,15 @@ jobs:
         # Fast host-side protocol check (design 12.7) -- no VM, no KVM;
         # building the check runs the assertions.
         run: nix build .#checks.x86_64-linux.bao-init-pgp
+      - name: Build bao-operator-listener and bao-pgp-key-types
+        # Fast host-side checks (design 12.9, assumptions A24/A26) -- no VM.
+        run: |
+          nix build .#checks.x86_64-linux.bao-operator-listener
+          nix build .#checks.x86_64-linux.bao-pgp-key-types
+      - name: Build trust-ops-e2e (CLI against a real OpenBao)
+        run: nix build .#checks.x86_64-linux.trust-ops-e2e
+      - name: Build trust-ops (cargo test runs in the check phase)
+        run: nix build .#trust-ops
       - name: shellcheck the TPM tools
         # The tools are writeShellApplication scripts (only common.sh is a
         # source file), so check the built package with the devShell's pinned

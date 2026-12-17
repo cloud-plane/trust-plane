@@ -40,6 +40,22 @@ threshold unseal with the raw share content finishes the loop. Building the
 check runs it; [OpenBao bootstrap](../openbao-bootstrap/) is the procedure
 companion.
 
+Two more host-side checks follow the same shape. `bao-operator-listener`
+(assumption A24) proves, against a **sealed** node, that a second listener
+with `tls_require_and_verify_client_cert` and the admin CA as client CA refuses
+a missing certificate and a valid certificate from the transport CA, accepts an
+admin-CA certificate, and carries `init` and the threshold unseal, while the
+ordinary listener needs no client certificate. `bao-pgp-key-types` (assumption
+A26) proves that `init -pgp-keys` wraps shares to RSA-4096, Curve25519 and NIST
+P-384 recipients, each holder opens their own artifact to the 66-hex share, and
+two shares unseal; it also records the artifact sizes (644, 213 and 277 bytes).
+`trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao with the
+operator listener: a refused client without a certificate, `ceremony init` with
+Curve25519 recipients (ciphertext artifacts, key-free manifest, a second init
+refused), a holder-decrypted share piped to `unseal submit` on stdin through the
+threshold, junk and ciphertext refused before the network, and the per-ceremony
+audit logs verifying with no secret in them and tampering detected.
+
 ## How a test is wired
 
 Each node's NixOS config `imports` `self.nixosModules.default` (so a VM runs the
