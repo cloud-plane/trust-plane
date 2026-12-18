@@ -21,6 +21,9 @@
   # your own baseline.
   includeTier1Profile ? true,
   deployUser ? "deploy",
+  # Pinned operator pool (`lib.mkOperatorTrust`). Non-null turns on the optional
+  # operator listener on every Tier 1 node (design 12.9).
+  operatorTrustFile ? null,
 }:
 let
   names = lib.attrNames nodes;
@@ -47,6 +50,12 @@ let
         trust.spireDb.nodes = lib.mapAttrs (n: _: { ip = (nodeOf n).address; }) nodes;
       }
     ]
+    ++ lib.optional (operatorTrustFile != null) {
+      trust.openbaoRoot.operatorListener = {
+        enable = true;
+        clientTrustFile = operatorTrustFile;
+      };
+    }
     ++ extraModules
     ++ (nodeOf name).modules;
 in

@@ -89,11 +89,13 @@ here). **Tier 1 (`trust-ops`, online):**
   certificate (`intermediate/set-signed`); the CSR and the certificate travel
   to and from Tier 0 as files (design 4.1, design 12.10).
 - `unseal submit` — the submit side: share into an mlocked buffer, VPN-direct
-  HTTPS to the operator listener with the operator's mTLS identity (design
-  12.9), progress and polling.
+  HTTPS to the node's API listener, or to the operator listener with the
+  operator's mTLS identity when that hardening is enabled (design 12.9),
+  progress and polling.
 - `enroll provision|check|import|verify|renew` — operator card enrolment
-  (design 12.9): on-card key generation and attestation, the admin-CA CSR, the
-  certificate import, and the post-init binding checks.
+  (design 12.9): on-card key generation, attestation and the self-signed
+  certificate, the post-init binding checks, and under the admin-CA hardening
+  the CSR and the certificate import.
 - `node-cert csr` — a TPM-generated key and a CSR per node (design 12.10).
 - `audit tail|verify|push` and `roster show|validate` — stream and re-derive
   the chained log, upload a finished log to a configured sink, and validate the
@@ -208,7 +210,7 @@ SSH keys already committed per site. It has two **disjoint** sets:
 - **Tier 1 operators:** the OpenBao seal's custodian set
   (M-of-N, design 11.5) and the admins, each
   `{name, role, fingerprint, armored OpenPGP encryption-subkey public key,
-  admin_cert_sha256, ssh_pub, card_serial}`.
+  operator_cert_sha256, ssh_pub, card_serial}`.
 
 Fingerprints are **unique** within a set — that is what makes
 artifact-to-operator assignment deterministic given the server's ordered
@@ -225,8 +227,8 @@ OpenPGP decryption key and the two tiers must not share it. A per-CA
 passphrase layer (design 4.1). The runbook's age/PIV binding stays available as
 a secondary anchor, design 12.8.
 
-The inventory derivation inlines the armored pubs and the operator listener
-details into the JSON manifest the tool consumes: `{root_of_trust, site,
+The inventory derivation inlines the armored pubs and, when the operator
+listener is enabled, its details into the JSON manifest the tool consumes: `{root_of_trust, site,
 env, threshold, operators[...], tier0{cas[...]}, nodes[{name, ip, api_url}],
 api_ca_pem, targets{health}}`. Private material and wrapped artifacts never
 enter the downstream repository (design 12.3).
@@ -312,9 +314,10 @@ the core encodes:
 
 Whether FIDO2 attestation binds `actor` to the operator's YubiKey is open; the
 async runtime (tokio) and the exact event-stream shape (callback trait vs
-channel) are settled in the crate skeleton. mTLS on the operator listener is now
-the proposed design (design 12.9); the open parts are the assumptions it rests
-on (A24, A25) and the admin certificate TTL and revocation (design 10). Tracked
+channel) are settled in the crate skeleton. mTLS on the operator listener is an
+optional hardening with pinned operator certificates (design 12.9); the open
+parts are the assumptions it rests on (A24, A25, A27) and the operator
+certificate TTL (design 10). Tracked
 as open items in design 10.
 
 Added by the 2.7.3 probe (design 12.7): the `rotate-keys` verification trigger
@@ -350,7 +353,8 @@ only the payload differs.
 **Transport.** Nodes accept SSH only from the bastion network with
 `AllowTcpForwarding = false` (design 7.3), so `ssh -L`/`-J` are not available
 and no custom relay runs on the bastions. The tool therefore reaches OpenBao by
-**VPN-direct HTTPS** (rustls) to the operator listener; the client keeps a
+**VPN-direct HTTPS** (rustls) to the node's API listener, or to the operator
+listener when that optional hardening is enabled; the client keeps a
 `Transport` trait as the seam, but only VPN-direct is implemented. TLS pins the
 site CA PEM and the node name from the manifest: no trust-on-first-use, no
 system store; the TLS stack is rustls with the aws-lc-rs provider (TLS 1.3 only,
@@ -361,26 +365,66 @@ exists for development and tests; the card signer implements the same
 only) and `apiSources` (the API ports: Raft peers, plus the VPN operator
 pools), so VPN pools reach OpenBao without being granted SSH.
 
-**Operator listener.** A second listener, on its own port, sets
-`tls_require_and_verify_client_cert = true` with `tls_client_ca_file` = the admin
-CA only; its server certificate comes from the transport CA and is pinned by the
-client. The existing :8200 listener is unchanged for nodes, SPIRE and CI, which
-authenticate with transport-CA certificates; a single listener would have to
-trust both CAs. The client certificate is verified in the TLS handshake, so it
-works while OpenBao is **sealed** and gives `sys/unseal` and `init` a
-hardware-bound caller identity that is otherwise absent; the certificate
-fingerprint is logged by the tool and by node journald. Cert auth (post-unseal)
-is a separate layer and is not reused for the sealed window. Verified by a VM
-test (an unauthenticated client is rejected while sealed, an enrolled card is
-accepted) and assumption A24.
+**Sealed-window exposure (baseline).** While sealed, OpenBao answers only
+`init`, `unseal`, `seal-status` and `health`; everything else needs a token. By
+default the tool sends `init` and `unseal` to the ordinary :8200 listener, which
+requires no client certificate and is reachable only from `apiSources`.
+
+- `unseal` is safe to leave unauthenticated: the share is the credential. It
+  travels only to a server authenticated by the pinned transport CA over TLS 1.3,
+  and a caller without shares can only submit garbage or reset the progress, a
+  nuisance during an attended ceremony that the tool's progress check shows.
+- `init` is a race: whoever calls it first on an uninitialised node chooses the
+  recipient keys and so receives the shares and the root token. The race is
+  detected, not prevented. An "already initialized" refusal fails the ceremony,
+  and the node is rebuilt and never reused; `enroll verify` additionally proves
+  that the roster's holders can decrypt their own artifacts. The window is the
+  attended init ceremony, and `sys/init` is refused for good afterwards.
+
+**Operator listener (optional hardening, off by default).** A deployer who wants
+a hardware-bound caller identity on the sealed endpoints enables a second
+listener, on its own port, with `tls_require_and_verify_client_cert = true` and
+`tls_client_ca_file` = the **pinned operator certificates** (the roster's
+public PIV certificates, rendered into the node configuration). The server
+certificate comes from the transport CA and is pinned by the client. The
+existing :8200 listener is unchanged for nodes, SPIRE and CI, which authenticate
+with transport-CA certificates; a single listener would have to trust both. The
+client certificate is verified in the TLS handshake, so it works while OpenBao is
+**sealed**, and the certificate fingerprint is logged by the tool and by node
+journald. An operator change is a reviewed roster change plus a configuration
+deploy and a listener reload; removing a stolen card from the roster revokes it
+at the next deploy, with no CRL. Cert auth (post-unseal) is a separate layer and
+is not reused for the sealed window. Verified by a host test (an
+unauthenticated client is rejected while sealed, an enrolled card is accepted)
+and assumptions A24 (trust-pool mechanism) and A27 (a pinned leaf is accepted,
+an impostor with the same CN is refused).
+The ordinary listener keeps working without a client certificate, so the tool
+runs unchanged when the hardening is off. The module exposes it as
+`trust.openbaoRoot.operatorListener` (`enable`, `port`, `clusterPort`,
+`clientTrustFile`), and the manifest names it per node as `operator_url` next
+to `api_url`: the tool uses `operator_url` when present and refuses to connect
+without a client identity, and uses `api_url` otherwise. The trust pool is
+rendered from the roster by `lib.mkOperatorTrust`, which refuses any certificate
+that does not match its `operator_cert_sha256` pin.
+
+**Next hardening: an admin CA (documented, not built).** A third offline CA,
+signed by the root, 1 year, with the same Option A′ custody, signs the operator
+PIV certificates. The listener, OpenBao cert auth and etcd/Patroni then trust
+the CA instead of pinned leaves. It buys enrolment and renewal without a
+configuration deploy on every node (a Tier 0 signing session instead) and a
+dual-trust rollover. It costs one more CA key with a custodian quorum, a
+threshold (proposed 3-of-8) and yearly renewal. Adopt it when operator churn or
+node count makes the roster-and-deploy path a burden. The mechanism is the one
+A24 already verifies; only the trust anchor changes from leaves to a CA.
 
 **Client identity on the card.** PIV slot 9a holds a P-384 key generated
-on-card with PIN and touch policies `ALWAYS`, plus the operator's admin
-certificate (offline admin CA, 1 year, CN = person id, EKU `clientAuth`,
-design 7.2). The tool signs the TLS handshake with that key through the PIV
-applet over PC/SC (a custom rustls signing key; no PKCS#11, no OpenSC), one
-connection per ceremony so touch is prompted once. This is the **same**
-certificate used for OpenBao cert auth after unseal.
+on-card with PIN and touch policies `ALWAYS`, plus the operator's certificate
+(self-signed on the card, CN = person id, EKU `clientAuth`, validity 1 year,
+design 7.2; signed by the admin CA instead under the next hardening). The tool
+signs the TLS handshake with that key through the PIV applet over PC/SC (a
+custom rustls signing key; no PKCS#11, no OpenSC), one connection per ceremony
+so touch is prompted once. This is the **same** certificate used for OpenBao cert
+auth after unseal, registered there as a pinned certificate.
 
 **Enrolment.** One card ends up with three identities, all generated on-card:
 the OpenPGP decryption key (share artifacts), the PIV 9a key and certificate
@@ -388,45 +432,57 @@ the OpenPGP decryption key (share artifacts), the PIV 9a key and certificate
 Enrolment of a Tier 1 operator is complete only when all of the following pass,
 in this order:
 
-1. The admin CA and the operator listener exist (Tier 0 ceremony first).
-2. `enroll provision`: the holder sets PINs and a PIN-protected management key,
-   generates the three keys with touch policies, and the tool records the
-   attestation evidence for each.
-3. `enroll check`: two approvers verify the attestation chains, the touch
-   policies and the person's identity.
-4. The CSR (CN, EKU `clientAuth`) goes to Tier 0 on removable media; the admin CA
-   signs it in a signing session (design 12.10); `enroll import` writes the
-   certificate to slot 9a.
-5. A reviewed pull request adds the roster entry (public data only) and the SSH
-   key; CI and NixOS deploy it. The listener already trusts the admin CA; cert
-   auth roles are applied by CI from the roster (CA plus `allowed_common_names`).
-6. `bao init` wraps the shares to the roster's OpenPGP keys (design 12.7), then
+1. `enroll provision`: the holder sets PINs and a PIN-protected management key,
+   generates the three keys with touch policies, has the card self-sign the
+   slot 9a certificate (CN, EKU `clientAuth`), and the tool records the
+   attestation evidence for each key.
+2. `enroll check`: two approvers verify the attestation chains, the touch
+   policies, that the certificate carries the attested 9a public key, and the
+   person's identity.
+3. A reviewed pull request adds the roster entry (public data only: the
+   certificate, its fingerprint, the OpenPGP key) and the SSH key; CI and NixOS
+   deploy it. Cert auth roles are applied by CI from the roster as pinned
+   certificates with `allowed_common_names`; with the operator listener enabled,
+   the same certificate joins its client trust pool.
+4. `bao init` wraps the shares to the roster's OpenPGP keys (design 12.7), then
    `enroll verify` checks that the holder decrypts their own artifact, submits
-   over mTLS while sealed, and logs in by certificate after unseal.
+   its share while sealed (over mTLS when the operator listener is enabled), and
+   logs in by certificate after unseal.
+
+Under the admin-CA hardening there is one more step between 2 and 3: the CSR
+goes to Tier 0 on removable media, the admin CA signs it in a signing session
+(design 12.10), and `enroll import` writes the certificate to slot 9a; the
+roster then pins the CA, not the leaf.
 
 A custodian added after day 0 needs a `rotate-keys` run to the new roster
 (existing holders submit their shares), because artifacts are fixed at init; a
 leaving custodian triggers the same run within 30 days. Admin-only enrolment
-(certificate and SSH key) is a light ceremony. Renewal is yearly: the same key,
-a new CSR, a re-issued certificate; a rollover of the admin CA means the old
-and new CA are both trusted on the listener and in cert auth for the
-dual-trust window. The certificate TTL and revocation (the listener checks no
-CRL; removal is the roster plus the cert-auth role, and a stolen card in the
-sealed window needs a CA rollover) are open item 10 in design 10.
+(certificate and SSH key) is a light roster change in the baseline and a light
+ceremony under the admin-CA hardening. Renewal is yearly: the same key and a new
+self-signed certificate replaced in the roster (a re-issued certificate under
+the admin CA, whose rollover keeps the old and new CA both trusted for the
+dual-trust window). Revocation is removal from the roster and the cert-auth role
+at the next deploy; a stolen card in the sealed window is cut off the same way,
+with no CRL. The remaining question, the certificate TTL, is open item 10 in
+design 10.
 
 ### 12.10 CA inventory, custody and certificate issuance
 
-**Offline CAs (three):** the root (10 years), the Bao transport CA and the admin
-CA (1 year each, signed by the root). **Online CAs (three):** `pki-infra`,
-`pki-operators` and `pki-spire` intermediates, keys generated in OpenBao, CSRs
-signed by the root. Signers: the root signs the transport CA, the admin CA and
-the three intermediates (annual ceremony); the transport CA signs node server
-and client certificates; the admin CA signs operator certificates.
+**Offline CAs (two, plus one optional):** the root (10 years) and the Bao
+transport CA (1 year, signed by the root). The admin CA (1 year, signed by the
+root) exists only under the admin-CA hardening (design 12.9); the baseline has
+no such key. **Online CAs (three):** `pki-infra`, `pki-operators` and
+`pki-spire` intermediates, keys generated in OpenBao, CSRs signed by the root.
+Signers: the root signs the transport CA, the admin CA (when present) and the
+three intermediates (annual ceremony); the transport CA signs node server and
+client certificates; the admin CA, when present, signs operator certificates
+(otherwise the operators' certificates are self-signed and pinned).
 
-**Custody.** All three offline CAs use Option A′ (design 4.1): each has its own
-split, thresholds and PIV object per card. Proposed: eight Tier 0 custodians,
-root 5-of-8 (about one signing a year, ten-year impact), transport and admin
-3-of-8 (occasional mid-year sessions for a new operator or a replaced node). The
+**Custody.** Each offline CA uses Option A′ (design 4.1): its own split,
+thresholds and PIV object per card. Proposed: eight Tier 0 custodians, root
+5-of-8 (about one signing a year, ten-year impact), transport 3-of-8 (occasional
+mid-year sessions for a replaced node) and, when present, admin 3-of-8 (a new
+operator). The
 Tier 0 custodians and the Tier 1 operators are disjoint sets (design 12.5):
 a dead card is then recovered within its own tier (Tier 0 by a re-share, Tier 1
 by `rotate-keys`), and a custodian quorum can forge neither an unseal share nor

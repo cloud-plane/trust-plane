@@ -64,6 +64,37 @@ in
       };
     };
 
+    operatorListener = {
+      enable = lib.mkEnableOption ''
+        the optional operator listener (design 12.9): a second listener that
+        requires a client certificate from `clientTrustFile` in the TLS
+        handshake, so `init` and `unseal` need a pinned operator certificate
+        even while sealed. Off by default; the baseline sends them to the
+        ordinary API listener
+      '';
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 8210;
+        description = "API port of the operator listener.";
+      };
+      clusterPort = lib.mkOption {
+        type = lib.types.port;
+        default = 8211;
+        description = "Cluster port OpenBao requires on every listener (assumption A24).";
+      };
+      clientTrustFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = ''
+          Trust pool for client certificates (PEM bundle): the operators'
+          pinned PIV certificates rendered from the roster (baseline of the
+          hardening, assumption A27), or the admin CA under the admin-CA
+          hardening (assumption A24). Loaded through systemd credentials, so a
+          change takes effect when the service restarts.
+        '';
+      };
+    };
+
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -117,6 +148,23 @@ in
             # the unauthenticated /v1/sys/generate-root endpoints.
             disable_unauthed_generate_root_endpoints = false;
           };
+        }
+        // lib.optionalAttrs cfg.operatorListener.enable {
+          # Optional operator listener (design 12.9): the client certificate
+          # is verified in the handshake, so it also guards `init` and
+          # `unseal` while sealed. Nodes, SPIRE and CI keep using `api`.
+          operator = {
+            type = "tcp";
+            address = "0.0.0.0:${toString cfg.operatorListener.port}";
+            cluster_address = "0.0.0.0:${toString cfg.operatorListener.clusterPort}";
+            tls_cert_file = "${cred}/tls.crt";
+            tls_key_file = "${cred}/tls.key";
+            tls_min_version = "tls13";
+            tls_require_and_verify_client_cert = true;
+            tls_client_ca_file = "${cred}/operator-clients.pem";
+          };
+        }
+        // {
           # Local-only listener used by the unseal helper (design 4.3) and by
           # operator-driven manual unseal (design 11 D); present in both
           # models.
@@ -155,20 +203,34 @@ in
       };
     };
 
+    assertions = [
+      {
+        assertion = !cfg.operatorListener.enable || cfg.operatorListener.clientTrustFile != null;
+        message = "trust.openbaoRoot.operatorListener.enable needs clientTrustFile (the pinned operator certificates).";
+      }
+    ];
+
     systemd.services.openbao.serviceConfig = {
       LoadCredential = [
         "tls.crt:${toString cfg.tls.certFile}"
         "tls.key:${toString cfg.tls.keyFile}"
-      ];
+      ]
+      ++ lib.optional cfg.operatorListener.enable "operator-clients.pem:${toString cfg.operatorListener.clientTrustFile}";
       # Audit devices write here (two devices, see design 7.7).
       LogsDirectory = "openbao";
       LogsDirectoryMode = "0750";
     };
 
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [
-      cfg.apiPort
-      cfg.clusterPort
-    ];
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall (
+      [
+        cfg.apiPort
+        cfg.clusterPort
+      ]
+      ++ lib.optionals cfg.operatorListener.enable [
+        cfg.operatorListener.port
+        cfg.operatorListener.clusterPort
+      ]
+    );
 
     environment.variables = {
       BAO_ADDR = lib.mkDefault "https://${hostName}:${toString cfg.apiPort}";

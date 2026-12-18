@@ -51,9 +51,10 @@ pub struct Operator {
     pub fingerprint: String,
     /// Armored OpenPGP encryption-subkey public key.
     pub public_key_armor: String,
-    /// sha256 of the admin certificate, once enrolled.
+    /// sha256 of the operator's PIV certificate (self-signed on the card, or
+    /// admin-CA signed under that hardening), once enrolled.
     #[serde(default)]
-    pub admin_cert_sha256: Option<String>,
+    pub operator_cert_sha256: Option<String>,
     /// SSH public key (FIDO2 `sk`).
     #[serde(default)]
     pub ssh_pub: Option<String>,
@@ -118,9 +119,14 @@ pub struct Node {
     pub name: String,
     /// Management IP.
     pub ip: String,
-    /// Operator API URL.
+    /// API URL of the ordinary listener (baseline: `init` and `unseal` go here).
     #[serde(default)]
     pub api_url: Option<String>,
+    /// URL of the optional operator listener (design 12.9), which requires a
+    /// pinned operator certificate. When set, the tool uses it instead of
+    /// `api_url` and refuses to connect without a client identity.
+    #[serde(default)]
+    pub operator_url: Option<String>,
 }
 
 /// Health targets.
@@ -324,7 +330,9 @@ fn validate_tier0(m: &Manifest, r: &mut Report) {
             r.err("E_CA_SET", format!("tier 0: CA {:?} listed twice", c.ca));
         }
     }
-    for want in [CaName::Root, CaName::Transport, CaName::Admin] {
+    // The admin CA is the optional next hardening (design 12.9): the baseline
+    // pins self-signed operator certificates and holds no such key.
+    for want in [CaName::Root, CaName::Transport] {
         if !seen.contains_key(&want) {
             r.err("E_CA_SET", format!("tier 0: CA {want:?} is missing"));
         }
@@ -531,12 +539,14 @@ fn validate_misc(m: &Manifest, r: &mut Report) {
         if !seen.insert(n.name.clone()) {
             r.err("E_DUPLICATE", format!("duplicate node {}", n.name));
         }
-        if let Some(u) = &n.api_url {
-            if !u.starts_with("https://") {
-                r.err(
-                    "E_API_URL",
-                    format!("node {}: API URL must be https", n.name),
-                );
+        for (code, what, url) in [
+            ("E_API_URL", "API URL", &n.api_url),
+            ("E_OPERATOR_URL", "operator URL", &n.operator_url),
+        ] {
+            if let Some(u) = url {
+                if !u.starts_with("https://") {
+                    r.err(code, format!("node {}: {what} must be https", n.name));
+                }
             }
         }
     }
@@ -669,8 +679,16 @@ mod tests {
     #[test]
     fn ca_set_must_be_complete() {
         let mut v = good();
-        v["tier0"]["cas"].as_array_mut().unwrap().pop();
+        v["tier0"]["cas"].as_array_mut().unwrap().remove(1);
         assert!(check(&v).has_error("E_CA_SET"));
+    }
+
+    #[test]
+    fn the_admin_ca_is_optional() {
+        let mut v = good();
+        v["tier0"]["cas"].as_array_mut().unwrap().pop();
+        let r = check(&v);
+        assert!(r.ok(), "{:?}", r.errors);
     }
 
     #[test]
@@ -731,6 +749,12 @@ mod tests {
         let mut v = good();
         v["nodes"][0]["api_url"] = "http://10.0.0.1:8200".into();
         assert!(check(&v).has_error("E_API_URL"));
+        let mut v = good();
+        v["nodes"][0]["operator_url"] = "http://10.0.0.1:8210".into();
+        assert!(check(&v).has_error("E_OPERATOR_URL"));
+        let mut v = good();
+        v["nodes"][0]["operator_url"] = "https://10.0.0.1:8210".into();
+        assert!(check(&v).ok());
         let mut v = good();
         v.as_object_mut().unwrap().remove("api_ca_pem");
         assert!(check(&v).has_warning("W_NO_API_CA"));

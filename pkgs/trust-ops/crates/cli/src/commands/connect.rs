@@ -57,6 +57,28 @@ pub fn load_manifest(path: &Path) -> Result<Loaded, String> {
     })
 }
 
+/// Which listener a node is reached on: the optional operator listener when the
+/// manifest has one (it needs a client identity), the ordinary API listener
+/// otherwise (design 12.9).
+fn select_endpoint(
+    node: &trust_ops_core::roster::Node,
+    identity_given: bool,
+) -> Result<&str, String> {
+    if let Some(url) = node.operator_url.as_deref() {
+        if !identity_given {
+            return Err(format!(
+                "node `{}` has an operator listener, which requires a client \
+                 identity (--client-cert/--client-key)",
+                node.name
+            ));
+        }
+        return Ok(url);
+    }
+    node.api_url
+        .as_deref()
+        .ok_or_else(|| format!("node `{}` has no api_url or operator_url", node.name))
+}
+
 /// Build the client for the named node.
 pub fn build_client(args: &ConnectArgs, manifest: &Manifest) -> Result<Client, String> {
     let node = manifest
@@ -64,10 +86,8 @@ pub fn build_client(args: &ConnectArgs, manifest: &Manifest) -> Result<Client, S
         .iter()
         .find(|n| n.name == args.node)
         .ok_or_else(|| format!("node `{}` is not in the manifest", args.node))?;
-    let url = node
-        .api_url
-        .as_deref()
-        .ok_or_else(|| format!("node `{}` has no api_url", args.node))?;
+    let identity_given = args.client_cert.is_some();
+    let url = select_endpoint(node, identity_given)?;
     let ca = manifest
         .api_ca_pem
         .as_deref()
@@ -142,4 +162,44 @@ pub fn start_audit(
     .map_err(|e| e.to_string())?;
     eprintln!("audit log: {}", path.display());
     Ok(log)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_endpoint;
+    use trust_ops_core::roster::Node;
+
+    fn node(api: Option<&str>, operator: Option<&str>) -> Node {
+        Node {
+            name: "node-01".into(),
+            ip: "10.0.0.1".into(),
+            api_url: api.map(Into::into),
+            operator_url: operator.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn baseline_uses_the_api_listener_without_an_identity() {
+        let n = node(Some("https://a:8200"), None);
+        assert_eq!(select_endpoint(&n, false), Ok("https://a:8200"));
+        assert_eq!(select_endpoint(&n, true), Ok("https://a:8200"));
+    }
+
+    #[test]
+    fn the_operator_listener_is_preferred_and_needs_an_identity() {
+        let n = node(Some("https://a:8200"), Some("https://a:8210"));
+        assert_eq!(select_endpoint(&n, true), Ok("https://a:8210"));
+        match select_endpoint(&n, false) {
+            Err(e) => assert!(e.contains("requires a client identity"), "{e}"),
+            Ok(u) => panic!("connected to {u} without an identity"),
+        }
+    }
+
+    #[test]
+    fn a_node_with_no_url_is_refused() {
+        match select_endpoint(&node(None, None), true) {
+            Err(e) => assert!(e.contains("no api_url or operator_url"), "{e}"),
+            Ok(u) => panic!("selected {u} from a node with no URL"),
+        }
+    }
 }

@@ -61,6 +61,7 @@ trust-plane.lib.mkFleet {
   bootstrapNode = "trust-node-01";    # default: first node by name
   includeTier1Profile = true;         # default; false = bring your own baseline
   deployUser = "deploy";              # colmena targetUser
+  operatorTrustFile = null;           # pinned operator pool; non-null enables the operator listener
 }
 ```
 
@@ -81,6 +82,29 @@ Rules of thumb:
   `/var/lib/trust`; the downstream only names those paths.
 - Run the upstream VM tests against a new trust-plane revision before bumping
   the pin; the downstream repository only needs to evaluate and build its hosts.
+
+## `lib.mkOperatorTrust`
+
+Builds the pinned operator pool for the optional operator listener (design
+12.9) from the roster and the operators' public certificates:
+
+```nix
+operatorTrustFile = trust-plane.lib.mkOperatorTrust {
+  inherit pkgs;
+  manifest = ./manifest.json;             # a checked-in file
+  certs = { alice = ./operators/alice.pem; bob = ./operators/bob.pem; };
+};
+```
+
+The manifest is read at evaluation time, so pass a checked-in file or an
+already-parsed attrset, not a derivation output (that would be import from
+derivation, which `nix flake check --no-build` cannot evaluate).
+
+Each certificate must match its `operator_cert_sha256` pin (sha256 of the DER)
+and must be a leaf, or the build fails. A pin without a certificate, a
+certificate without a pin, and a roster with no pinned operator fail at
+evaluation. Operators without a pin are not enrolled yet and stay out of the
+pool. Removing an operator from the roster and redeploying revokes them.
 
 ## The reference fleet
 

@@ -47,14 +47,24 @@ parts of this design.
   artifacts** remains a contingency, not adopted — the `card` commands are
   adopted for the root shares (Option A′), with assumptions A17–A20 and A23 as
   their pre-ceremony verification set (A19, A22 and A23 gate; A17/A18 harden).
-- The Bao transport CA and the admin CA use the same Option A′ custody as the
-  root, each with its own split and threshold (proposed 3-of-8); Tier 0
-  custodians and Tier 1 operators are disjoint sets, one physical card per tier
-  ([4.1](../building/), [12.5](../operator-tooling/), [12.10](../operator-tooling/)).
-- Operators reach OpenBao by VPN-direct HTTPS to a second, operator-only
-  listener that requires an admin-CA client certificate held in PIV slot 9a;
-  no SSH tunnelling and no custom relay; `bastionSources` (SSH) is split from
-  `apiSources` (API) ([12.9](../operator-tooling/)).
+- The Bao transport CA uses the same Option A′ custody as the root, with its own
+  split and threshold (proposed 3-of-8); Tier 0 custodians and Tier 1 operators
+  are disjoint sets, one physical card per tier ([4.1](../building/),
+  [12.5](../operator-tooling/), [12.10](../operator-tooling/)).
+- Operators reach OpenBao by VPN-direct HTTPS; no SSH tunnelling and no custom
+  relay; `bastionSources` (SSH) is split from `apiSources` (API)
+  ([12.9](../operator-tooling/)). The **baseline** sends `init` and `unseal` to
+  the ordinary listener with no client certificate: the share is the credential
+  for `unseal`, and `init` is protected by race detection (a node found already
+  initialised is rebuilt). The operator's PIV 9a certificate is self-signed on the
+  card and pinned in the roster, in OpenBao cert auth and in etcd/Patroni trust;
+  there is no admin CA.
+- A second, operator-only listener that requires a pinned operator certificate
+  while sealed is an **optional hardening**, off by default, enabled per
+  deployment. An offline admin CA that signs the operator certificates is the
+  documented **next hardening**, not built; it trades one more CA key and custody
+  for enrolment without a node configuration deploy
+  ([12.9](../operator-tooling/)).
 - A ceremony passphrase layer on offline CA keys (design 4.1) is an **optional
   hardening**, not the default: a deployer may enable it per key where the
   split threshold is low; the cost is a second custody item (the passphrase
@@ -110,12 +120,13 @@ chosen version and keep a recovery runbook for a node that fails to boot.
    (phase 1).
 9. Root-custody parameters (design 4.1 Option A′): confirm
    the per-CA split thresholds (proposed eight Tier 0 custodians: root 5-of-8,
-   transport and admin CAs 3-of-8) against the roster and the headcount, and whether the touch-gated
+   transport CA 3-of-8) against the roster and the headcount, and whether the touch-gated
    signing-token import variant (assumption A21, design 12.8) is required
    or RAM-only signing suffices.
-10. Admin certificate TTL and revocation: the operator listener checks no CRL;
-    decide between the 1-year admin certificate and short-lived re-issue, and
-    the removal procedure for a stolen card in the sealed window (design 12.9).
+10. Operator certificate TTL: the self-signed PIV certificate is valid for one
+    year and revocation is removal from the roster at the next deploy (no CRL);
+    decide whether a shorter validity with a yearly roster refresh is wanted
+    (design 12.9).
 11. Whether the OpenBao listener/Raft server key becomes TPM-generated like the
     client key (design 4.3), or stays a delivered file.
 12. Optional audit push: the object store and credential model for the
