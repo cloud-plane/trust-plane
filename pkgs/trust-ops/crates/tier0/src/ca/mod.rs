@@ -7,6 +7,7 @@ pub mod card;
 pub mod gpg;
 pub mod hw;
 pub mod key;
+pub mod object;
 pub mod record;
 pub mod share;
 pub mod x509;

@@ -12,6 +12,9 @@
 //! cargo test -p trust-ops-tier0 --features one-card-test -- --ignored --test-threads=1 one_card
 //! ```
 //!
+//! `TRUST_OPS_HW_KEEP=<dir>` also saves the roster the test builds (`tier0.json`,
+//! `export.json`, `tier0.sha256`: public material) there for manual runs.
+//!
 //! The CA is the dev transport CA (default card policy), so no touch setting
 //! of the card has to change. The root is a software key made in the test: it
 //! only signs the transport CA's certificate, which a real ceremony would get
@@ -148,6 +151,14 @@ fn one_real_card_runs_init_and_sign_with_threshold_one() {
     )
     .unwrap();
     let sha = Sha256Hex::of(text.as_bytes());
+    // keep the roster for manual runs: `TRUST_OPS_HW_KEEP=<dir>`
+    if let Ok(keep) = std::env::var("TRUST_OPS_HW_KEEP") {
+        let keep = Path::new(&keep);
+        std::fs::create_dir_all(keep).unwrap();
+        std::fs::copy(&manifest, keep.join("tier0.json")).unwrap();
+        std::fs::copy(&export, keep.join("export.json")).unwrap();
+        std::fs::write(keep.join("tier0.sha256"), format!("{}\n", sha.as_str())).unwrap();
+    }
     let session = |extra: &mut Vec<String>| {
         for a in [
             "--manifest",

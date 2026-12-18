@@ -178,15 +178,21 @@ fn an_object_that_holds_data_is_left_alone_unless_replace_is_given() {
     assert!(!refused.status.success());
     let err = stderr(&refused);
     assert!(
-        err.contains("already holds data") && err.contains("--replace"),
+        err.contains("not a trust-ops share") && err.contains("--replace-foreign"),
         "{err}"
     );
     assert_eq!(
         fs::read(object_on_card(&b, "T0-1", "5f0001")).unwrap(),
         b"first"
     );
+    // the flag for shares does not cover data that is not one
+    assert!(!write(&two, &["--replace"]).status.success());
+    assert_eq!(
+        fs::read(object_on_card(&b, "T0-1", "5f0001")).unwrap(),
+        b"first"
+    );
 
-    assert!(write(&two, &["--replace"]).status.success());
+    assert!(write(&two, &["--replace-foreign"]).status.success());
     assert_eq!(
         fs::read(object_on_card(&b, "T0-1", "5f0001")).unwrap(),
         b"second"
@@ -199,6 +205,29 @@ fn an_object_that_holds_data_is_left_alone_unless_replace_is_given() {
         )),
         "{log}"
     );
+}
+
+#[test]
+fn a_share_on_the_card_is_replaced_with_replace_alone() {
+    let b = Bench::new();
+    let (one, two) = (b.dir.path().join("one.pgp"), b.dir.path().join("two.pgp"));
+    fs::write(&one, b"trust-ops share v1 ca=root set=00ff\nfirst").unwrap();
+    fs::write(&two, b"trust-ops share v1 ca=root set=00ee\nsecond").unwrap();
+    let write = |f: &std::path::Path, extra: &[&str]| {
+        let mut args = vec!["--file", f.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        b.card("write", "T0-1", "5f0100", &args)
+    };
+    assert!(write(&one, &[]).status.success());
+    let refused = write(&two, &[]);
+    assert!(!refused.status.success());
+    let err = stderr(&refused);
+    assert!(
+        err.contains("trust-ops share of root (generation 00ff)") && err.contains("--replace"),
+        "{err}"
+    );
+    assert!(!err.contains("--replace-foreign"), "{err}");
+    assert!(write(&two, &["--replace"]).status.success());
 }
 
 /// A refusal after the session opened is in the log: the file does not end with

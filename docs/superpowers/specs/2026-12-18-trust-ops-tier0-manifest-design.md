@@ -47,11 +47,11 @@ Tier 0 data (`tier0.cas`). That is wrong for four reasons:
       "card_serial": "..." }
   ],
   "root": { "threshold": 5, "passphrase_layer": false,
-            "holders": [ { "name": "carol", "piv_object": "5f0001" } ] },
+            "holders": [ { "name": "carol" } ] },
   "envs": {
     "prod": {
       "transport": { "threshold": 3, "passphrase_layer": true,
-                     "holders": [ { "name": "carol", "piv_object": "5f0002" } ] },
+                     "holders": [ { "name": "carol" } ] },
       "admin":     { "threshold": 3, "passphrase_layer": true, "holders": [] }
     },
     "stage": { "transport": { "threshold": 3, "holders": [] } }
@@ -177,7 +177,8 @@ the ROADMAP tracks it.
 ## Changes made while implementing
 
 - `piv_object` moved from the custodian to the CA holder reference (one card,
-  one object per CA share).
+  one object per CA share), and then became optional: the object is derived
+  from the CA (see the tier0-ca spec), and the field only overrides it.
 - The overlap codes keep their existing names (`E_OVERLAP*`,
   `W_OVERLAP_EXCEPTION`) instead of the `E_CROSS_OVERLAP` / `W_OVERLAP` names
   proposed above, and `E_ENV_SET` was added.

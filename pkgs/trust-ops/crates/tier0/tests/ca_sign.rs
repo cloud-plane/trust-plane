@@ -232,7 +232,7 @@ fn the_audit_log_records_each_signing_and_the_cards_read_without_any_share() {
 #[test]
 fn a_stale_card_from_an_earlier_generation_is_refused() {
     let p = Pki::new();
-    let obj = p.b.cards().join("T0-1/objects/5f0001");
+    let obj = p.b.cards().join("T0-1/objects/5f0100");
     let old = fs::read(&obj).unwrap();
     // Re-generate the root (a new record, new shares), then put the old share back.
     fs::remove_dir_all(p.root_dir()).unwrap();
@@ -250,7 +250,7 @@ fn a_stale_card_from_an_earlier_generation_is_refused() {
 #[test]
 fn a_tampered_card_object_is_refused() {
     let p = Pki::new();
-    let obj = p.b.cards().join("T0-2/objects/5f0001");
+    let obj = p.b.cards().join("T0-2/objects/5f0100");
     let mut bytes = fs::read(&obj).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 1;

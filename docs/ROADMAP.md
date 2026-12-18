@@ -76,7 +76,9 @@
   → node certificate verifies, the profiles' extensions are present, a SHA-256
   request from `openssl req` is accepted, a ticket signs once; an occupied card
   object, a wrongly named CA certificate and an unwritable output directory are
-  refused; holders can present their cards one at a time) and `gpg` (one
+  refused; holders can present their cards one at a time; a share's PIV object is derived
+  from its CA and carries a tag line, and foreign data is replaced only with its
+  own flag) and `gpg` (one
   recipient per share, decrypts to the share header)). The functional tests
   (`crates/tier0/tests/ca_init.rs`, `ca_sign.rs`: shares reconstruct the
   certificate's key, a stale card, a tampered object, a wrong PIN, too few

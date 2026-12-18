@@ -53,12 +53,12 @@ pkgs.runCommand "trust-ops-tier0-ca"
       echo on > "cards/T0-$i/touch"
       echo 3 > "cards/T0-$i/pinretry"
     done
+    # no object is named: the roster derives it from the CA
     holders() {
-      jq -n --arg obj "$1" --argjson n $n \
-        '[range(1; $n+1) | {name: "t0-\(.)", piv_object: $obj}]'
+      jq -n --argjson n $n '[range(1; $n+1) | {name: "t0-\(.)"}]'
     }
     jq -n --slurpfile c custodians.ndjson \
-      --argjson r "$(holders 5f0001)" --argjson t "$(holders 5f0002)" '{
+      --argjson r "$(holders)" --argjson t "$(holders)" '{
         root_of_trust: "example",
         custodians: $c,
         root: {threshold: 3, holders: $r, card_policy: {touch: "on", min_pin_retries: 3}},
@@ -137,7 +137,10 @@ pkgs.runCommand "trust-ops-tier0-ca"
     # the share header and nothing else names the holder's secret.
     for i in $(seq 1 $n); do
       share=out/root/t0-$i.share.pgp
-      cmp "$share" "cards/T0-$i/objects/5f0001"
+      # the card holds a tag line, then the file's share, in the root's object
+      obj="cards/T0-$i/objects/5f0100"
+      head -n1 "$obj" | grep -q '^trust-ops share v1 ca=root set=[0-9a-f]*$'
+      tail -n +2 "$obj" | cmp - "$share"
       packets=$(gpg --list-packets "$share" 2>&1)
       [ "$(echo "$packets" | grep -c 'pubkey enc packet')" -eq 1 ]
       subkey=$(gpg --with-colons --list-keys "t0-$i@example.test" | awk -F: '/^fpr/{n++; if(n==2){print $10; exit}}')

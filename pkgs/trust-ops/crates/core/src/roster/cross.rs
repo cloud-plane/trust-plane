@@ -166,17 +166,13 @@ mod tests {
             })
             .collect();
         let holders: Vec<_> = (1..=8)
-            .map(|i| serde_json::json!({"name": format!("t0-{i}"), "piv_object": "5f0001"}))
+            .map(|i| serde_json::json!({"name": format!("t0-{i}")}))
             .collect();
         let v = serde_json::json!({
             "root_of_trust": "x", "custodians": custodians,
             "root": {"threshold": 5, "holders": holders},
             "envs": {"dev": {"transport": {"threshold": 3, "passphrase_layer": true,
-                                           "holders": holders.iter().map(|h| {
-                                               let mut h = h.clone();
-                                               h["piv_object"] = "5f0002".into();
-                                               h
-                                           }).collect::<Vec<_>>()}}},
+                                           "holders": holders}}},
             "overlap_exceptions": []
         });
         tier0::parse(&v.to_string()).unwrap()

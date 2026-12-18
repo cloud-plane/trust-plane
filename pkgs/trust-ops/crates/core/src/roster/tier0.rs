@@ -29,16 +29,59 @@ pub struct Custodian {
     pub card_serial: String,
 }
 
-/// One holder of one CA: a pool member and the PIV data object that carries
-/// this CA's share on their card (one object per CA per card).
+/// Which CA a share belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaKind {
+    /// The global root.
+    Root,
+    /// An env's transport CA.
+    Transport(Env),
+    /// An env's optional admin CA.
+    Admin(Env),
+}
+
+impl CaKind {
+    /// The PIV data object that carries this CA's share on **every** holder's
+    /// card. It depends on the CA alone, so a card holds one object per CA the
+    /// holder serves (a holder of few CAs leaves the rest empty), two CAs never
+    /// meet in one object, and `ca sign` knows where to look without asking
+    /// the roster per holder. Root `5f0100`, transport `5f011x` and admin
+    /// `5f012x` with x = 1 dev, 2 stage, 3 prod; all outside the ids the card
+    /// itself uses.
+    #[must_use]
+    pub fn piv_object(self) -> &'static str {
+        match self {
+            Self::Root => "5f0100",
+            Self::Transport(Env::Dev) => "5f0111",
+            Self::Transport(Env::Stage) => "5f0112",
+            Self::Transport(Env::Prod) => "5f0113",
+            Self::Admin(Env::Dev) => "5f0121",
+            Self::Admin(Env::Stage) => "5f0122",
+            Self::Admin(Env::Prod) => "5f0123",
+        }
+    }
+}
+
+/// One holder of one CA: a pool member. Their card carries this CA's share in
+/// the object [`CaKind::piv_object`] names, unless the entry overrides it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Holder {
     /// Name of a `custodians` entry.
     pub name: String,
-    /// PIV data object id on the card, `5f0000`..`5fffff` without `5fc1xx` and `5fffxx`, the
-    /// ids the card itself uses.
-    pub piv_object: String,
+    /// Use this PIV data object instead of the derived one, for a card that
+    /// already holds something there: `5f0000`..`5fffff` without `5fc1xx` and
+    /// `5fffxx`, the ids the card itself uses.
+    #[serde(default)]
+    pub piv_object: Option<String>,
+}
+
+impl Holder {
+    /// The PIV data object this holder's card carries `kind`'s share in.
+    #[must_use]
+    pub fn piv_object_for(&self, kind: CaKind) -> &str {
+        self.piv_object.as_deref().unwrap_or(kind.piv_object())
+    }
 }
 
 /// How hard the holder's decryption key makes a physical touch (the OpenPGP
@@ -168,13 +211,16 @@ impl Tier0Manifest {
     }
 
     /// Every CA record with its label, root first.
-    fn records(&self) -> Vec<(String, &CaRecord)> {
-        let mut out = vec![("root".to_owned(), &self.root)];
+    fn records(&self) -> Vec<(String, CaKind, &CaRecord)> {
+        let mut out = vec![("root".to_owned(), CaKind::Root, &self.root)];
         for (env, cas) in &self.envs {
-            for (kind, rec) in [("transport", &cas.transport), ("admin", &cas.admin)] {
-                if let Some(rec) = rec {
-                    out.push((format!("{env:?} {kind}").to_ascii_lowercase(), rec));
-                }
+            if let Some(rec) = &cas.transport {
+                let name = format!("{env:?} transport").to_ascii_lowercase();
+                out.push((name, CaKind::Transport(*env), rec));
+            }
+            if let Some(rec) = &cas.admin {
+                let name = format!("{env:?} admin").to_ascii_lowercase();
+                out.push((name, CaKind::Admin(*env), rec));
             }
         }
         out
@@ -314,7 +360,7 @@ fn validate_records(m: &Tier0Manifest, r: &mut Report) {
     let mut used: BTreeSet<&str> = BTreeSet::new();
     // PIV objects per custodian: one object holds one CA's share.
     let mut objects: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for (label, rec) in m.records() {
+    for (label, kind, rec) in m.records() {
         let label = format!("tier 0 {label}");
         if rec.threshold < MIN_CA_THRESHOLD {
             r.err(
@@ -373,24 +419,25 @@ fn validate_records(m: &Tier0Manifest, r: &mut Report) {
                     format!("{label}: holder {} listed twice", h.name),
                 );
             }
-            if !valid_piv_object(&h.piv_object) {
+            let object = h.piv_object_for(kind);
+            if !valid_piv_object(object) {
                 r.err(
                     "E_PIV_OBJECT",
                     format!(
-                        "{label} {}: `{}` is not an id in 5f0000..5fffff outside 5fc1xx and 5fffxx",
-                        h.name, h.piv_object
+                        "{label} {}: `{object}` is not an id in 5f0000..5fffff outside 5fc1xx and 5fffxx",
+                        h.name
                     ),
                 );
             } else if !objects
                 .entry(h.name.as_str())
                 .or_default()
-                .insert(h.piv_object.to_ascii_lowercase())
+                .insert(object.to_ascii_lowercase())
             {
                 r.err(
                     "E_PIV_OBJECT",
                     format!(
-                        "{}: PIV object {} reused for another CA on the same card",
-                        h.name, h.piv_object
+                        "{}: PIV object {object} reused for another CA on the same card",
+                        h.name
                     ),
                 );
             }
@@ -431,11 +478,11 @@ mod tests {
         })
     }
 
-    fn ca(threshold: u8, n: u32, obj: &str, passphrase: bool) -> serde_json::Value {
+    fn ca(threshold: u8, n: u32, passphrase: bool) -> serde_json::Value {
         serde_json::json!({
             "threshold": threshold, "passphrase_layer": passphrase,
             "holders": (1..=n).map(|i| serde_json::json!({
-                "name": format!("t0-{i}"), "piv_object": obj
+                "name": format!("t0-{i}")
             })).collect::<Vec<_>>()
         })
     }
@@ -450,14 +497,14 @@ mod tests {
         serde_json::json!({
             "root_of_trust": "example",
             "custodians": (1..=8).map(custodian).collect::<Vec<_>>(),
-            "root": root(ca(5, 8, "5f0001", false)),
+            "root": root(ca(5, 8, false)),
             "envs": {
                 "prod": {
                     "card_policy": { "touch": "on", "min_pin_retries": 3 },
-                    "transport": ca(3, 8, "5f0002", true),
-                    "admin": ca(3, 8, "5f0003", true)
+                    "transport": ca(3, 8, true),
+                    "admin": ca(3, 8, true)
                 },
-                "stage": { "transport": ca(3, 8, "5f0004", true) }
+                "stage": { "transport": ca(3, 8, true) }
             }
         })
     }
@@ -558,7 +605,7 @@ mod tests {
     #[test]
     fn spare_and_passphrase_warnings() {
         let mut v = good();
-        v["root"] = root(ca(8, 8, "5f0001", false));
+        v["root"] = root(ca(8, 8, false));
         v["envs"]["stage"]["transport"]["passphrase_layer"] = false.into();
         let r = check(&v);
         assert!(r.ok(), "{:?}", r.errors);
@@ -567,18 +614,41 @@ mod tests {
     }
 
     #[test]
-    fn piv_objects_are_in_range_and_not_reused_across_cas() {
-        let mut v = good();
-        for reserved in ["5fc105", "5FC102", "5fff01", "5fffff"] {
+    fn each_ca_has_its_own_object_and_the_derived_ones_are_valid() {
+        let kinds = [
+            CaKind::Root,
+            CaKind::Transport(Env::Dev),
+            CaKind::Transport(Env::Stage),
+            CaKind::Transport(Env::Prod),
+            CaKind::Admin(Env::Dev),
+            CaKind::Admin(Env::Stage),
+            CaKind::Admin(Env::Prod),
+        ];
+        let mut seen = BTreeSet::new();
+        for k in kinds {
+            assert!(valid_piv_object(k.piv_object()), "{k:?}");
+            assert!(seen.insert(k.piv_object()), "{k:?} shares an object");
+        }
+        // a holder of every CA never meets one object twice: the document is fine
+        assert!(check(&good()).ok());
+    }
+
+    #[test]
+    fn an_override_must_be_in_range_and_not_meet_another_ca() {
+        for reserved in ["5fc105", "5FC102", "5fff01", "5fffff", "5e0001"] {
             let mut r = good();
             r["root"]["holders"][0]["piv_object"] = reserved.into();
             assert!(check(&r).has_error("E_PIV_OBJECT"), "{reserved}");
         }
-        v["root"]["holders"][0]["piv_object"] = "5e0001".into();
-        assert!(check(&v).has_error("E_PIV_OBJECT"));
+        // t0-1 holds the root and prod's transport: the root moved onto the
+        // transport's derived object collides on that card
         let mut v = good();
-        v["envs"]["stage"]["transport"] = ca(3, 8, "5f0001", true);
+        v["root"]["holders"][0]["piv_object"] = CaKind::Transport(Env::Prod).piv_object().into();
         assert!(check(&v).has_error("E_PIV_OBJECT"));
+        // an override elsewhere is allowed
+        let mut v = good();
+        v["root"]["holders"][0]["piv_object"] = "5f0001".into();
+        assert!(check(&v).ok());
     }
 
     #[test]

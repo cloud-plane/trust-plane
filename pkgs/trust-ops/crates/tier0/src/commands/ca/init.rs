@@ -23,12 +23,13 @@ use trust_ops_core::shamir;
 use super::super::audit_log::now_ms;
 use super::super::session::{Session, SessionArgs};
 use super::common::{
-    Resolved, WaitArgs, Which, check_card, create_file, env_name, hardware, holder_keys, occupied,
-    occupied_message, policy_for, resolve, select,
+    ReplaceArgs, Resolved, WaitArgs, Which, check_card, create_file, env_name, hardware,
+    holder_keys, kind_of, occupied, policy_for, resolve, select,
 };
 use crate::ca::card::{Card, CardSet, CardState, Wanted};
 use crate::ca::gpg::Gpg;
 use crate::ca::key::CaKey;
+use crate::ca::object::{self, Held};
 use crate::ca::record::{CaRecordFile, RecordHolder};
 use crate::ca::share::{self, Header, SET_ID_LEN};
 use crate::ca::x509::{self, CaCertParams};
@@ -48,10 +49,8 @@ pub struct Args {
     /// The `gpg` executable used to wrap shares.
     #[arg(long, default_value = "gpg")]
     gpg: PathBuf,
-    /// Overwrite shares already on the cards. Without it, a card whose object
-    /// holds anything stops the ceremony; the replaced hash is audited.
-    #[arg(long)]
-    replace: bool,
+    #[command(flatten)]
+    replace: ReplaceArgs,
     #[command(flatten)]
     wait: WaitArgs,
     /// Directory of simulated cards (one subdirectory per serial). Without
@@ -121,7 +120,7 @@ pub(super) fn execute(
 struct Inspected {
     card: Box<dyn Card>,
     state: CardState,
-    old: Option<Sha256Hex>,
+    old: Option<Held>,
 }
 
 /// One holder's card, as it stands: held to the policy, and what its object
@@ -164,7 +163,7 @@ fn init_ca(
             dir.display()
         ));
     }
-    let holders = resolve(t0, rec)?;
+    let holders = resolve(t0, rec, kind_of(args.session.env, args.ca))?;
     // Round one: every card is looked at and held to the manifest's policy
     // before a key exists, so a card that is too weak or already holds a share
     // stops the ceremony with nothing written. A card is handed back as soon as
@@ -174,12 +173,8 @@ fn init_ca(
     let mut replaced = Vec::new();
     for h in &holders {
         let Inspected { card, state, old } = inspect(cards, h, &policy)?;
-        if let (Some(d), false) = (&old, args.replace) {
-            return Err(format!(
-                "{}: {}",
-                h.name,
-                occupied_message(h.serial, h.piv_object, d)
-            ));
+        if let Some(why) = args.replace.refusal(h.serial, h.piv_object, old.as_ref()) {
+            return Err(format!("{}: {why}", h.name));
         }
         states.push(state);
         replaced.push(old);
@@ -252,7 +247,10 @@ fn init_ca(
     {
         let path = dir.join(format!("{}.share.pgp", h.name));
         create_file(&path, artifact, 0o600)?;
-        let digest = Sha256Hex::of(artifact);
+        let file_digest = Sha256Hex::of(artifact);
+        // the card holds the tag line and the share; the file the share alone
+        let object = object::wrap(label, &set_id, artifact);
+        let digest = Sha256Hex::of(&object);
         // Round two: the card is back in a reader, and must be as it was.
         let Inspected {
             mut card,
@@ -265,12 +263,12 @@ fn init_ca(
                 h.name, h.serial
             ));
         }
-        card.write_object(h.piv_object, artifact)
+        card.write_object(h.piv_object, &object)
             .map_err(|e| format!("{}: {e}", h.name))?;
         let back = card
             .read_object(h.piv_object)
             .map_err(|e| format!("{}: read-back failed: {e}", h.name))?;
-        if back != *artifact {
+        if back != object {
             return Err(format!("{}: the card returned different bytes", h.name));
         }
         let mut detail = Detail::new()
@@ -281,14 +279,14 @@ fn init_ca(
             .map_err(|e| e.to_string())?;
         if let Some(old) = old {
             detail = detail
-                .sha256("replaced_sha256", old)
+                .sha256("replaced_sha256", &old.digest)
                 .map_err(|e| e.to_string())?;
         }
         session.record(Action::CardWrite, h.serial, Outcome::Ok, detail)?;
         cards
             .release(card)
             .map_err(|e| format!("{}: {e}", h.name))?;
-        files.push(("share", path, digest.clone()));
+        files.push(("share", path, file_digest));
         record_holders.push(RecordHolder {
             name: h.name.to_owned(),
             fingerprint: h.fingerprint.to_owned(),
@@ -381,9 +379,10 @@ mod tests {
             .collect()
     }
 
-    fn holders(obj: &str) -> serde_json::Value {
+    /// Holders with no object named: the roster derives it from the CA.
+    fn holders() -> serde_json::Value {
         (1..=4)
-            .map(|i| json!({"name": format!("t0-{i}"), "piv_object": obj}))
+            .map(|i| json!({"name": format!("t0-{i}")}))
             .collect()
     }
 
@@ -399,9 +398,9 @@ mod tests {
                 "name": format!("t0-{}", i + 1), "fingerprint": k.fingerprint,
                 "public_key_armor": k.public_armor, "card_serial": format!("T0-{}", i + 1)
             })).collect::<Vec<_>>(),
-            "root": {"threshold": 3, "holders": holders("5f0001"),
+            "root": {"threshold": 3, "holders": holders(),
                      "card_policy": {"touch": "on", "min_pin_retries": 3}},
-            "envs": {"dev": {"transport": {"threshold": 3, "holders": holders("5f0002")}}}
+            "envs": {"dev": {"transport": {"threshold": 3, "holders": holders()}}}
         });
         let dir = tempfile::tempdir().unwrap();
         let m = dir.path().join("tier0.json");
@@ -427,7 +426,7 @@ mod tests {
             ca: Which::Root,
             out: dir.path().join("out"),
             gpg: "gpg".into(),
-            replace: false,
+            replace: ReplaceArgs::default(),
             wait: WaitArgs::default(),
             #[cfg(feature = "simulate")]
             cards: Some(dir.path().join("cards")),
@@ -482,7 +481,7 @@ mod tests {
             "a check round, then a write round"
         );
         for i in 1..=4 {
-            assert!(cards.store.borrow()[&format!("T0-{i}")].contains_key("5f0001"));
+            assert!(cards.store.borrow()[&format!("T0-{i}")].contains_key("5f0100"));
         }
     }
 
@@ -510,10 +509,23 @@ mod tests {
         let dir = s.args.out.join("root");
         for i in 1..=4 {
             let file = std::fs::read(dir.join(format!("t0-{i}.share.pgp"))).unwrap();
-            let on_card = cards.store.borrow()[&format!("T0-{i}")]["5f0001"].clone();
-            assert_eq!(file, on_card);
+            // the root's share is in the root's derived object, behind a tag
+            let on_card = cards.store.borrow()[&format!("T0-{i}")]["5f0100"].clone();
+            let (tag, share) = object::parse(&on_card).expect("a tagged share");
+            assert_eq!(share, file, "the file holds the share alone");
+            assert_eq!(tag.ca, "root");
+            assert_eq!(tag.set.len(), SET_ID_LEN * 2);
         }
-        assert!(dir.join("ca-record.json").exists());
+        let record =
+            CaRecordFile::parse(&std::fs::read_to_string(dir.join("ca-record.json")).unwrap())
+                .unwrap();
+        let on_card = cards.store.borrow()["T0-1"]["5f0100"].clone();
+        assert_eq!(record.holders[0].piv_object, "5f0100");
+        assert_eq!(
+            record.holders[0].artifact_sha256,
+            Sha256Hex::of(&on_card).as_str(),
+            "the record names the object on the card"
+        );
     }
 
     /// With no card in any reader the hardware backend refuses before a key

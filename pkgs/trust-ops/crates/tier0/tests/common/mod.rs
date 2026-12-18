@@ -105,10 +105,30 @@ pub fn holder_keys() -> &'static Vec<HolderKey> {
     })
 }
 
-pub fn holders(obj: &str) -> Value {
+/// Holders with no object named: the roster derives it from the CA.
+pub fn holders() -> Value {
     (1..=HOLDERS)
-        .map(|i| json!({"name": format!("t0-{i}"), "piv_object": obj}))
+        .map(|i| json!({"name": format!("t0-{i}")}))
         .collect()
+}
+
+/// The PIV object that holds a CA's share, as the roster derives it.
+pub fn object_of(ca: &str) -> &'static str {
+    match ca {
+        "root" => "5f0100",
+        "dev-transport" => "5f0111",
+        "stage-transport" => "5f0112",
+        "dev-admin" => "5f0121",
+        other => panic!("no object for {other}"),
+    }
+}
+
+/// The tag line a share object starts with, and the wrapped share after it.
+pub fn split_tag(object: &[u8]) -> (String, &[u8]) {
+    let end = object.iter().position(|&b| b == b'\n').expect("a tag line");
+    let line = String::from_utf8(object[..end].to_vec()).expect("a text tag");
+    assert!(line.starts_with("trust-ops share v1 "), "{line}");
+    (line, &object[end + 1..])
 }
 
 pub fn custodians(keys: &[&HolderKey]) -> Value {
@@ -128,15 +148,15 @@ pub fn document(passphrase_layer: bool) -> Value {
     json!({
         "root_of_trust": "example",
         "custodians": custodians(&keys),
-        "root": {"threshold": 3, "holders": holders("5f0001"),
+        "root": {"threshold": 3, "holders": holders(),
                  "card_policy": {"touch": "on", "min_pin_retries": 3}},
         "envs": {
             "dev": {
                 "transport": {"threshold": 3, "passphrase_layer": passphrase_layer,
-                              "holders": holders("5f0002")},
-                "admin": {"threshold": 3, "holders": holders("5f0004")}
+                              "holders": holders()},
+                "admin": {"threshold": 3, "holders": holders()}
             },
-            "stage": {"transport": {"threshold": 3, "holders": holders("5f0003")}}
+            "stage": {"transport": {"threshold": 3, "holders": holders()}}
         }
     })
 }
@@ -313,7 +333,8 @@ pub fn assert_nothing_written(b: &Bench) {
 pub fn decrypt_share(card_object: &Path, key: &HolderKey) -> Vec<u8> {
     let home = tempfile::tempdir().unwrap();
     gpg(home.path(), &["--import"], key.secret.as_bytes());
-    let out = gpg(home.path(), &["--decrypt"], &fs::read(card_object).unwrap());
+    let object = fs::read(card_object).unwrap();
+    let out = gpg(home.path(), &["--decrypt"], split_tag(&object).1);
     let _ = Command::new("gpgconf")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())

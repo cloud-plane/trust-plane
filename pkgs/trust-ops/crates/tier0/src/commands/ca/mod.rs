@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
-pub(crate) use common::{WaitArgs, create_file, hardware, holder_keys, occupied, occupied_message};
+pub(crate) use common::{ReplaceArgs, WaitArgs, create_file, hardware, holder_keys, occupied};
 
 /// CA ceremony commands.
 #[derive(Subcommand)]

@@ -222,10 +222,11 @@ tiers have different scopes and different consumers:
   card_serial}`; the wrapping key is a **Tier 0** key, never a key that also
   wraps a Tier 1 unseal artifact. The `root` and every
   `envs.<env>.transport` / `envs.<env>.admin` record is
-  `{threshold, passphrase_layer, holders[{name, piv_object}]}`: CA records
+  `{threshold, passphrase_layer, holders[{name, piv_object?}]}`: CA records
   reference pool members by name, so the same people can serve several CAs with
-  their own subset and threshold, and the PIV object is per CA because one
-  card carries one object per share. `transport` is required per env, `admin`
+  their own subset and threshold, and the PIV object is per CA (derived from
+  the CA, with an optional per-holder override) because one card carries one
+  object per share. `transport` is required per env, `admin`
   is optional (design 12.9). A **card policy** `{touch: off|on|fixed,
   min_pin_retries: 1..3}` states what a share card must be set to: on the
   `root` record for the root, on `envs.<env>` for that env's CAs (not on the

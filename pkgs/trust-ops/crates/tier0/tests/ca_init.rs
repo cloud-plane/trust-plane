@@ -28,9 +28,7 @@ fn reconstructed_public_point(b: &Bench, ca: &str, which: &[usize]) -> Vec<u8> {
     let keys = holder_keys();
     let mut shares = Vec::new();
     for &i in which {
-        let obj = b
-            .cards()
-            .join(format!("T0-{i}/objects/5f000{}", object_digit(ca)));
+        let obj = b.cards().join(format!("T0-{i}/objects/{}", object_of(ca)));
         let (_, label, share) = parse_share(&decrypt_share(&obj, &keys[i - 1]));
         assert_eq!(label, ca);
         shares.push(share);
@@ -47,16 +45,6 @@ fn reconstructed_public_point(b: &Bench, ca: &str, which: &[usize]) -> Vec<u8> {
 const ECDSA_P384_SHA384_ASN1_SIGNING_ALG: &aws_lc_rs::signature::EcdsaSigningAlgorithm =
     &aws_lc_rs::signature::ECDSA_P384_SHA384_ASN1_SIGNING;
 
-fn object_digit(ca: &str) -> char {
-    match ca {
-        "root" => '1',
-        "dev-transport" => '2',
-        "stage-transport" => '3',
-        "dev-admin" => '4',
-        _ => unreachable!(),
-    }
-}
-
 #[test]
 fn init_root_stages_shares_that_reconstruct_the_certificate_key() {
     let b = Bench::new();
@@ -67,8 +55,12 @@ fn init_root_stages_shares_that_reconstruct_the_certificate_key() {
     for i in 1..=HOLDERS {
         let share = dir.join(format!("t0-{i}.share.pgp"));
         assert_eq!(mode(&share), 0o600, "custody material is private");
-        let on_card = b.cards().join(format!("T0-{i}/objects/5f0001"));
-        assert_eq!(fs::read(&share).unwrap(), fs::read(on_card).unwrap());
+        let on_card = b.cards().join(format!("T0-{i}/objects/5f0100"));
+        // the card holds a tag line, then the file's share
+        let object = fs::read(on_card).unwrap();
+        let (tag, wrapped) = split_tag(&object);
+        assert_eq!(wrapped, fs::read(&share).unwrap());
+        assert!(tag.contains("ca=root set="), "{tag}");
     }
     let cert = Certificate::from_der(&pem_der(
         &fs::read_to_string(dir.join("root.crt.pem")).unwrap(),
@@ -110,7 +102,11 @@ fn init_root_stages_shares_that_reconstruct_the_certificate_key() {
     );
     for (i, h) in record["holders"].as_array().unwrap().iter().enumerate() {
         let share = fs::read(dir.join(format!("t0-{}.share.pgp", i + 1))).unwrap();
-        assert_eq!(h["artifact_sha256"], Sha256Hex::of(&share).as_str());
+        // the record names the object on the card: the tag line and the share
+        let object = fs::read(b.cards().join(format!("T0-{}/objects/5f0100", i + 1))).unwrap();
+        assert_eq!(h["piv_object"], "5f0100");
+        assert_eq!(h["artifact_sha256"], Sha256Hex::of(&object).as_str());
+        assert!(object.ends_with(&share));
     }
     let text = fs::read_to_string(dir.join("ca-record.json")).unwrap();
     assert!(!text.contains("PGP MESSAGE"), "no ciphertext in the record");
@@ -122,14 +118,14 @@ fn every_share_carries_the_same_generation_and_a_second_run_gets_a_new_one() {
     assert!(b.init("root", "dev", &[]).status.success());
     let ids: Vec<[u8; 16]> = (1..=HOLDERS)
         .map(|i| {
-            let obj = b.cards().join(format!("T0-{i}/objects/5f0001"));
+            let obj = b.cards().join(format!("T0-{i}/objects/5f0100"));
             parse_share(&decrypt_share(&obj, &holder_keys()[i - 1])).0
         })
         .collect();
     assert!(ids.windows(2).all(|w| w[0] == w[1]), "one set_id per run");
     let other = Bench::new();
     assert!(other.init("root", "dev", &[]).status.success());
-    let obj = other.cards().join("T0-1/objects/5f0001");
+    let obj = other.cards().join("T0-1/objects/5f0100");
     let other_id = parse_share(&decrypt_share(&obj, &holder_keys()[0])).0;
     assert_ne!(ids[0], other_id, "a re-generation is distinguishable");
 }
@@ -202,7 +198,7 @@ fn the_audit_log_records_the_ceremony_without_any_share() {
 fn a_second_init_of_the_same_ca_is_refused_and_changes_nothing() {
     let b = Bench::new();
     assert!(b.init("root", "dev", &[]).status.success());
-    let card = b.cards().join("T0-1/objects/5f0001");
+    let card = b.cards().join("T0-1/objects/5f0100");
     let before = fs::read(&card).unwrap();
     let o = b.init("root", "dev", &[]);
     assert!(!o.status.success());
@@ -359,7 +355,7 @@ fn a_card_that_already_holds_a_share_stops_the_ceremony_unless_replace_is_given(
     let b = Bench::new();
     let o = b.init("root", "dev", &[]);
     assert!(o.status.success(), "{}", stderr(&o));
-    let card = b.cards().join("T0-3/objects/5f0001");
+    let card = b.cards().join("T0-3/objects/5f0100");
     let first = fs::read(&card).unwrap();
     // a fresh --out, as an operator rerunning the ceremony would use
     fs::remove_dir_all(b.out()).unwrap();
@@ -368,7 +364,7 @@ fn a_card_that_already_holds_a_share_stops_the_ceremony_unless_replace_is_given(
     assert!(!o.status.success());
     let err = stderr(&o);
     assert!(
-        err.contains("already holds data") && err.contains("--replace"),
+        err.contains("already holds a trust-ops share of root") && err.contains("--replace"),
         "{err}"
     );
     assert_eq!(fs::read(&card).unwrap(), first, "the share is untouched");
@@ -389,4 +385,83 @@ fn a_card_that_already_holds_a_share_stops_the_ceremony_unless_replace_is_given(
         )),
         "{log}"
     );
+}
+
+/// Another program's data in the object is not a share: `--replace` is for
+/// shares, `--replace-foreign` for the rest, and the refusal says what it found.
+#[test]
+fn foreign_data_in_the_object_needs_its_own_flag_to_be_replaced() {
+    let b = Bench::new();
+    let card = b.cards().join("T0-2/objects/5f0100");
+    fs::create_dir_all(card.parent().unwrap()).unwrap();
+    fs::write(&card, b"someone else's certificate").unwrap();
+
+    let o = b.init("root", "dev", &[]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("t0-2")
+            && err.contains("not a trust-ops share")
+            && err.contains("--replace-foreign"),
+        "{err}"
+    );
+    // the flag for shares does not cover it
+    let o = b.init("root", "dev", &["--replace"]);
+    assert!(!o.status.success(), "{}", stderr(&o));
+    assert_eq!(fs::read(&card).unwrap(), b"someone else's certificate");
+    assert!(!b.out().exists(), "nothing written");
+
+    let o = b.init("root", "dev", &["--replace-foreign"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let object = fs::read(&card).unwrap();
+    assert!(split_tag(&object).0.contains("ca=root"));
+}
+
+/// The roster may move one holder's share to another object, for a card that
+/// already uses the derived one; the record says where it went.
+#[test]
+fn a_holder_with_an_override_gets_the_share_there() {
+    let mut doc = document(false);
+    doc["root"]["holders"][0]["piv_object"] = "5f0042".into();
+    let b = Bench::with(&doc);
+    let o = b.init("root", "dev", &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(b.cards().join("T0-1/objects/5f0042").exists());
+    assert!(!b.cards().join("T0-1/objects/5f0100").exists());
+    assert!(
+        b.cards().join("T0-2/objects/5f0100").exists(),
+        "the others use the derived one"
+    );
+    let record: Value =
+        serde_json::from_str(&fs::read_to_string(b.out().join("root/ca-record.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["holders"][0]["piv_object"], "5f0042");
+    assert_eq!(record["holders"][1]["piv_object"], "5f0100");
+}
+
+/// One card holds a share per CA its holder serves, each in its own object.
+#[test]
+fn every_ca_of_a_holder_has_its_own_object_on_the_card() {
+    let b = Bench::new();
+    for ca in ["root", "dev-transport", "dev-admin", "stage-transport"] {
+        let (which, env) = match ca {
+            "root" => ("root", "dev"),
+            "dev-transport" => ("transport", "dev"),
+            "dev-admin" => ("admin", "dev"),
+            _ => ("transport", "stage"),
+        };
+        let o = b.init(which, env, &[]);
+        assert!(o.status.success(), "{ca}: {}", stderr(&o));
+    }
+    let objects = b.cards().join("T0-1/objects");
+    let mut names: Vec<String> = fs::read_dir(objects)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["5f0100", "5f0111", "5f0112", "5f0121"]);
+    for (ca, obj) in [("dev-admin", "5f0121"), ("stage-transport", "5f0112")] {
+        let object = fs::read(b.cards().join(format!("T0-1/objects/{obj}"))).unwrap();
+        assert!(split_tag(&object).0.contains(&format!("ca={ca} ")), "{ca}");
+    }
 }

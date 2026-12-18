@@ -18,7 +18,9 @@ pub struct RecordHolder {
     pub fingerprint: String,
     /// PIV object the share is stored in.
     pub piv_object: String,
-    /// sha256 of the wrapped share (the artifact on the card).
+    /// sha256 of the object on the card: the tag line and the wrapped share
+    /// (`ca::object`). The `.share.pgp` file next to the record holds the
+    /// wrapped share alone.
     pub artifact_sha256: String,
 }
 

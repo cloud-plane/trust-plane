@@ -13,7 +13,7 @@ use trust_ops_core::audit::{Action, Outcome, Sha256Hex};
 
 use super::common::{Target, audit, card_set, open};
 use crate::ca::card::CardSet;
-use crate::commands::ca::{occupied, occupied_message};
+use crate::commands::ca::{ReplaceArgs, occupied};
 use crate::hostcheck::{HostProbe, LinuxProbe};
 
 /// Arguments of `card write`.
@@ -24,10 +24,8 @@ pub struct Args {
     /// The file to write (a wrapped share, for instance).
     #[arg(long)]
     file: PathBuf,
-    /// Overwrite what the object holds. Without it, an object that holds
-    /// anything is left alone; the replaced hash is audited.
-    #[arg(long)]
-    replace: bool,
+    #[command(flatten)]
+    replace: ReplaceArgs,
 }
 
 /// Run the command.
@@ -60,8 +58,10 @@ fn execute(
         cards,
     )?;
     let old = occupied(card.as_ref(), &args.target.object)?;
-    if let (Some(d), false) = (&old, args.replace) {
-        let reason = occupied_message(&args.target.serial, &args.target.object, d);
+    if let Some(reason) =
+        args.replace
+            .refusal(&args.target.serial, &args.target.object, old.as_ref())
+    {
         audit(
             &mut session,
             Action::CardWrite,
@@ -96,7 +96,7 @@ fn execute(
         &digest,
         bytes.len(),
         outcome,
-        old.as_ref(),
+        old.as_ref().map(|h| &h.digest),
     )?;
     result.map(|()| digest)
 }

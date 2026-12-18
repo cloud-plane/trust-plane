@@ -9,7 +9,7 @@ use std::path::Path;
 
 use clap::{Args as ClapArgs, ValueEnum};
 use trust_ops_core::roster::Env;
-use trust_ops_core::roster::tier0::{CaRecord, CardPolicy, Tier0Manifest};
+use trust_ops_core::roster::tier0::{CaKind, CaRecord, CardPolicy, Tier0Manifest};
 
 /// Which CA a run is about.
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq, Debug)]
@@ -25,6 +25,15 @@ pub enum Which {
 /// `dev`, `stage`, `prod`.
 pub fn env_name(env: Env) -> String {
     format!("{env:?}").to_ascii_lowercase()
+}
+
+/// Which CA of the roster `which` names in `env`.
+pub fn kind_of(env: Env, which: Which) -> CaKind {
+    match which {
+        Which::Root => CaKind::Root,
+        Which::Transport => CaKind::Transport(env),
+        Which::Admin => CaKind::Admin(env),
+    }
 }
 
 /// The CA's label and roster entry for `env`.
@@ -71,32 +80,57 @@ pub fn check_card(
 }
 
 /// What a card's object holds now: `None` when it was never written or is
-/// empty, else the sha256 of the content. A write replaces it, so every command
-/// that writes asks first.
+/// empty. A write replaces it, so every command that writes asks first.
 pub fn occupied(
     card: &dyn crate::ca::card::Card,
     object: &str,
-) -> Result<Option<trust_ops_core::audit::Sha256Hex>, String> {
+) -> Result<Option<crate::ca::object::Held>, String> {
     use crate::ca::card::CardError;
     match card.read_object(object) {
         Ok(b) if b.is_empty() => Ok(None),
-        Ok(b) => Ok(Some(trust_ops_core::audit::Sha256Hex::of(&b))),
+        Ok(b) => Ok(Some(crate::ca::object::Held::of(&b))),
         Err(CardError::NoObject { .. }) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
-/// The refusal for an object that already holds something.
-pub fn occupied_message(
-    serial: &str,
-    object: &str,
-    digest: &trust_ops_core::audit::Sha256Hex,
-) -> String {
-    format!(
-        "card {serial} object {object} already holds data (sha256 {}); writing replaces it for \
-         good, so rerun with --replace only if that share is meant to go",
-        digest.as_str()
-    )
+/// Whether a write may replace what an object holds. A share of this tool and
+/// foreign data are different risks, so each has its own flag.
+#[derive(ClapArgs, Debug, Clone, Copy, Default)]
+pub struct ReplaceArgs {
+    /// Replace a trust-ops share already on the card. Without it, an object
+    /// that holds anything is left alone; the replaced hash is audited.
+    #[arg(long)]
+    pub replace: bool,
+    /// Replace data that is not a trust-ops share (another program's).
+    #[arg(long)]
+    pub replace_foreign: bool,
+}
+
+impl ReplaceArgs {
+    /// The refusal for an object that holds something this run may not
+    /// replace, or `None` when it may (or holds nothing).
+    pub fn refusal(
+        &self,
+        serial: &str,
+        object: &str,
+        held: Option<&crate::ca::object::Held>,
+    ) -> Option<String> {
+        let held = held?;
+        let (allowed, flag) = if held.tag.is_some() {
+            (self.replace, "--replace")
+        } else {
+            (self.replace_foreign, "--replace-foreign")
+        };
+        (!allowed).then(|| {
+            format!(
+                "card {serial} object {object} already holds {} (sha256 {}); writing replaces \
+                 it for good, so rerun with {flag} only if that is meant to go",
+                held.describe(),
+                held.digest.as_str()
+            )
+        })
+    }
 }
 
 /// A holder name becomes a file name.
@@ -130,12 +164,17 @@ pub struct Resolved<'a> {
     pub armor: &'a str,
     /// Card serial.
     pub serial: &'a str,
-    /// PIV object holding this CA's share.
+    /// PIV object holding this CA's share (derived from the CA, unless the
+    /// roster overrides it).
     pub piv_object: &'a str,
 }
 
 /// The holders of `rec`, in roster order.
-pub fn resolve<'a>(t0: &'a Tier0Manifest, rec: &'a CaRecord) -> Result<Vec<Resolved<'a>>, String> {
+pub fn resolve<'a>(
+    t0: &'a Tier0Manifest,
+    rec: &'a CaRecord,
+    kind: CaKind,
+) -> Result<Vec<Resolved<'a>>, String> {
     rec.holders
         .iter()
         .map(|h| {
@@ -155,7 +194,7 @@ pub fn resolve<'a>(t0: &'a Tier0Manifest, rec: &'a CaRecord) -> Result<Vec<Resol
                 fingerprint: &c.fingerprint,
                 armor: &c.public_key_armor,
                 serial: &c.card_serial,
-                piv_object: &h.piv_object,
+                piv_object: h.piv_object_for(kind),
             })
         })
         .collect()

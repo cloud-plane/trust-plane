@@ -17,19 +17,20 @@ use std::process::ExitCode;
 use clap::Args as ClapArgs;
 use serde::Deserialize;
 use trust_ops_core::audit::{Action, Detail, Outcome, Sha256Hex};
-use trust_ops_core::roster::tier0::{CaRecord, CardPolicy, Tier0Manifest};
+use trust_ops_core::roster::tier0::{CaKind, CaRecord, CardPolicy, Tier0Manifest};
 use trust_ops_core::shamir::{self, Share};
 
 use super::super::audit_log::now_ms;
 use super::super::session::{Input, Session, SessionArgs, load};
 use super::common::{
-    WaitArgs, Which, check_card, create_file, env_name, file_safe, hardware, holder_keys,
+    WaitArgs, Which, check_card, create_file, env_name, file_safe, hardware, holder_keys, kind_of,
     policy_for, resolve, select,
 };
 use crate::ca::card::{Card, CardError, CardSet, Wanted};
 #[cfg(feature = "simulate")]
 use crate::ca::gpg::Gpg;
 use crate::ca::key::CaKey;
+use crate::ca::object;
 use crate::ca::record::CaRecordFile;
 use crate::ca::share;
 use crate::ca::x509::{self, IssueParams, Profile};
@@ -222,6 +223,7 @@ fn check_record(
     rec: &CaRecord,
     label: &str,
     env: &str,
+    kind: CaKind,
 ) -> Result<(), String> {
     if record.ca != label {
         return Err(format!("the record is for {}, not {label}", record.ca));
@@ -238,7 +240,7 @@ fn check_record(
             record.threshold, rec.threshold
         ));
     }
-    let holders = resolve(t0, rec)?;
+    let holders = resolve(t0, rec, kind)?;
     if record.holders.len() != holders.len() {
         return Err("the record's holders differ from the roster's".into());
     }
@@ -378,7 +380,23 @@ impl Generation<'_> {
             .and_then(|d| d.number("card_pin_retries", u64::from(state.pin_retries)))
             .map_err(|e| e.to_string())?;
         session.record(Action::CardRead, card.serial(), Outcome::Ok, detail)?;
-        self.take_share(holder, card, &artifact, have)
+        // the hash matched, so this is what `ca init` wrote; the tag is still
+        // read, not assumed, because only the wrapped share goes to the card
+        let (tag, wrapped) = object::parse(&artifact).ok_or_else(|| {
+            format!(
+                "{}: the object carries no trust-ops share tag; the record names another \
+                 layout (re-stage the card with `ca init`)",
+                h.name
+            )
+        })?;
+        if tag.ca != self.label || tag.set != self.record.set_id.to_ascii_lowercase() {
+            return Err(format!(
+                "{}: the object is {tag}, which is another generation or CA than the record's \
+                 {} {}",
+                h.name, self.label, self.record.set_id
+            ));
+        }
+        self.take_share(holder, card, wrapped, have)
     }
 
     /// Decrypt one card's share and check it belongs to this generation of
@@ -441,7 +459,8 @@ fn sign(
     let signer = profile_of(args.ca);
 
     // Everything checkable without the key.
-    check_record(&loaded.record, t0, rec, label, &env)?;
+    let kind = kind_of(args.session.env, args.ca);
+    check_record(&loaded.record, t0, rec, label, &env, kind)?;
     let profile = check_ticket(&loaded.ticket, &loaded.csr, label, &env, signer)?;
     let csr_der = x509::pem_decode("CERTIFICATE REQUEST", &loaded.csr.text)
         .map_err(|e| format!("{}: {e}", args.csr.display()))?;
@@ -477,7 +496,7 @@ fn sign(
     let set_id = hex::decode(&loaded.record.set_id)
         .map_err(|_| "the record's set_id is not hex".to_owned())?;
 
-    let holders = resolve(t0, rec)?;
+    let holders = resolve(t0, rec, kind)?;
     let serials: Vec<&str> = holders.iter().map(|h| h.serial).collect();
     let policy = policy_for(t0, args.session.env, args.ca)?;
     // The quorum, one card at a time: each is read, held to the policy and

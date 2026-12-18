@@ -93,7 +93,7 @@ memory of the `gpg` process while it encrypts, which the same gate covers.
   never committed).
 - `--out/<ca>/ca-record.json` is **public**: `{ca, env, set_id, curve,
   public_key_sha256, threshold, holders[{name, fingerprint, piv_object,
-  artifact_sha256}], certificate_sha256}`. `ca sign` takes it as its trust
+  artifact_sha256}] (the hash of the object on the card, tag line included), certificate_sha256}`. `ca sign` takes it as its trust
   anchor for the artifact hashes. It is checked against the pinned Tier 0
   document, so a record naming other holders is refused.
 - The optional passphrase layer is **not** implemented here. `ca init` refuses
@@ -289,6 +289,30 @@ ceremony's artifacts.
   created and checked before any card is read, so a bad output place costs no
   PIN tries; the certificate is removed again if its audit entries cannot be
   written.
+- **Where a share lives on the card.** A holder serves several CAs, so a card
+  holds a varying number of share objects. The PIV object is derived from the
+  CA alone (`CaKind::piv_object`): root `5f0100`; transport `5f0111` dev,
+  `5f0112` stage, `5f0113` prod; admin `5f0121`, `5f0122`, `5f0123`. It is the
+  same on every holder's card, a holder with fewer CAs leaves objects empty, and
+  two CAs cannot meet in one object. A holder entry may carry `piv_object` to
+  override it (a card that already uses the derived id for something else); the
+  validator checks the effective ids against the reserved ranges and against
+  every other CA the same holder serves (`E_PIV_OBJECT`), and the record names
+  the id used.
+- **The object tag.** A card's objects cannot be listed, and another program
+  may have used the id. So the object is one text line, then the wrapped share:
+  `trust-ops share v1 ca=<label> set=<hex>\n<OpenPGP message>`. The line is not
+  secret (both values are in the public record) and not trusted: `ca sign`
+  still checks the object's hash against the record and the decrypted header
+  against the record, and refuses an object whose tag names another CA or
+  generation. The tag is what lets a write say what it would replace. The
+  `<holder>.share.pgp` file next to the record holds the wrapped share alone
+  (so `gpg` reads it as it is); `artifact_sha256` is the hash of the object on
+  the card.
+- **Replacing what a card holds.** `--replace` replaces a trust-ops share and
+  the refusal names it (CA and generation); data that carries no tag needs
+  `--replace-foreign`, and `--replace` does not cover it. Both apply to `ca
+  init` and `card write`, and the audit records the replaced hash.
 - **Cards one at a time.** The holders' cards are rarely all plugged in at
   once. The card set hands out a card with `fetch` (any one of several wanted
   serials) and takes it back with `release`. The hardware backend, when it
