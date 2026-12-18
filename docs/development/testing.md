@@ -27,52 +27,119 @@ weight: 4
   unseal key to every TPM, unseal without a human, 3-node raft ring, lock PCR,
   two audit devices (one sink broken), root-token revocation + `generate-root`
   through the unauthenticated endpoints, cold start, voter-loss failover with
-  ring healing, a tampered node staying sealed while quorum survives, clean
-  boot unsealing again.
+  ring healing, a tampered node staying sealed while quorum survives, clean boot
+  unsealing again.
 
 **The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
 test: a host-side script derivation, no KVM, built by the CI lint job. It pins
 the wrapped-init bootstrap protocol (design 12.7) against OpenBao 2.7.3 — test
 PGP keys stand in for the roster operator keys (design 12.5 inventory shape),
-the ceremony writes out the encrypted artifacts plus a key-free manifest, a
-3×3 binding matrix proves per-recipient encryption and roster order, and
-threshold unseal with the raw share content finishes the loop. Building the
-check runs it; [OpenBao bootstrap](../openbao-bootstrap/) is the procedure
-companion.
+the ceremony writes out the encrypted artifacts plus a key-free manifest, a 3×3
+binding matrix proves per-recipient encryption and roster order, and threshold
+unseal with the raw share content finishes the loop. Building the check runs it;
+[OpenBao bootstrap](../openbao-bootstrap/) is the procedure companion.
 
 Two more host-side checks follow the same shape. `bao-operator-listener`
-(assumption A24) proves, against a **sealed** node, that a second listener
-with `tls_require_and_verify_client_cert` and a client CA refuses a missing
-certificate and a valid certificate from the transport CA, accepts a
-certificate from that CA, and carries `init` and the threshold unseal, while
-the ordinary listener needs no client certificate. A third listener whose
-trust pool is one pinned self-signed leaf (A27) accepts that certificate while
-sealed and refuses a same-CN impostor and an unpinned CA-signed certificate,
-and OpenBao cert auth logs the pinned leaf in and refuses the impostor. `bao-pgp-key-types` (assumption
-A26) proves that `init -pgp-keys` wraps shares to RSA-4096, Curve25519 and NIST
-P-384 recipients, each holder opens their own artifact to the 66-hex share, and
-two shares unseal; it also records the artifact sizes (644, 213 and 277 bytes).
-`openbao-operator-option` evaluates the root OpenBao module and asserts that the
-operator listener is absent by default, renders as a second listener requiring
-a client certificate (its own ports, trust pool as a systemd credential,
-firewall ports) when enabled, never changes the ordinary API listener, and that
-enabling it without a trust pool is an assertion failure.
+(assumption A24) proves, against a **sealed** node, that a second listener with
+`tls_require_and_verify_client_cert` and a client CA refuses a missing
+certificate and a valid certificate from the transport CA, accepts a certificate
+from that CA, and carries `init` and the threshold unseal, while the ordinary
+listener needs no client certificate. A third listener whose trust pool is one
+pinned self-signed leaf (A27) accepts that certificate while sealed and refuses
+a same-CN impostor and an unpinned CA-signed certificate, and OpenBao cert auth
+logs the pinned leaf in and refuses the impostor. `bao-pgp-key-types`
+(assumption A26) proves that `init -pgp-keys` wraps shares to RSA-4096,
+Curve25519 and NIST P-384 recipients, each holder opens their own artifact to
+the 66-hex share, and two shares unseal; it also records the artifact sizes
+(644, 213 and 277 bytes). `openbao-operator-option` evaluates the root OpenBao
+module and asserts that the operator listener is absent by default, renders as a
+second listener requiring a client certificate (its own ports, trust pool as a
+systemd credential, firewall ports) when enabled, never changes the ordinary API
+listener, and that enabling it without a trust pool is an assertion failure.
 `operator-trust` builds the trust pool with `lib.mkOperatorTrust`: only pinned
 operators' certificates, pins with colons or upper case accepted, a mismatching
 certificate or a CA certificate fails the build, a missing, extra or empty set
 fails evaluation, and `lib.mkFleet` `operatorTrustFile` enables the listener.
+`trust-ops-tier0-offline` is the one Nix-level check of the offline binary: it
+reads `Cargo.lock` and fails if the `trust-ops-tier0` crate's dependency closure
+holds a network client crate or the online crate. The behaviour of the tools is
+tested in Rust, where it runs with `cargo test` and in the package builds:
+`crates/tier0/tests/cli.rs` drives the built `trust-ops-tier0` (pinned
+validation against the exports with a chained audit log whose header carries the
+hash of every input, refusals without the pin, the exports, the actor or the
+ceremony directory, a stray file among the exports, a dev build refusing prod,
+the shipped build having no `--degraded` or `--cards` option, unknown-holder and
+overlap failures with the verdict audited, an overlap exception that warns), and
+`crates/cli/tests/roster.rs` drives `trust-ops roster` (a leftover Tier 0
+section refused, the identity-only export, no overwrite, no export from an
+invalid roster). The host check is unit-tested against a fake probe and a fake
+`/proc` and `/sys` tree, because a build sandbox is not a ceremony host.
+`crates/tier0/tests/ca_init.rs` drives `ca init` over the software card software
+cards (a `dev` build, which the `trust-ops-tier0-ca` check builds and tests, and
+the shipped binary is not) with real `gpg` holder keys: the shares on the cards
+decrypt with the holders' keys, any threshold-sized quorum reconstructs exactly
+the key of the certificate, and a missing card, an RSA holder, an existing
+output, a passphrase layer, a wrong pin, an overlap or a card weaker than the
+manifest's card policy (touch off or cached, too few PIN tries, a blocked PIN)
+each leave nothing behind. `crates/tier0/tests/ca_sign.rs` drives `ca sign`
+against CAs made by `ca init`: the chain root → transport CA → node certificate
+verifies with each profile's extensions, and a stale card, a tampered object, a
+wrong PIN, too few cards, a weak card among the quorum, a record that names
+another generation or disagrees with the roster, tickets that do not match the
+request or the signer, a broken proof of possession, the wrong CA certificate
+and a repeated ticket are each refused with no certificate written; the tree a run leaves is public, complete and findable by name (a CA's record and certificate are found without flags, each issuance keeps its ticket, request and chain, the log names no host path, each run's header names the run before it), and `verify` accepts that tree with no card and finds a changed certificate, request, record or audit line and a removed run; unit tests
+cover the reconstruction checks (another generation, header, duplicate share,
+wrong key). `trust-ops-tier0-ca` re-reads the same artifacts with `openssl` and
+`gpg`, independent of the tool's own parsers. `crates/tier0/tests/card_cmds.rs`
+drives `card write|read|attest|list|clear` over the software cards: the round
+trip, a hash that is not the object's, a card that is not a custodian's, bad
+object names, an existing output, a listing that tells a share from foreign data
+and flags a share in the wrong object, a clear that needs `--replace` or
+`--replace-foreign` and audits what it removed. `ca_sign.rs` also checks that
+`ca_names` reach the root, the transport CA's request and certificate and its
+node certificates' issuer, and that a CA made before the section existed is
+refused.
+
+The card layer (`crates/card`) is tested against an in-memory PIV card that
+checks the framing a real card checks (chaining, TLV, the mutual management-key
+handshake, write authentication), and the AES step against the FIPS 197 vector.
+They run in the offline package's check (`trust-ops-tier0`), which links the
+crate. Tests against a real YubiKey are `#[ignore]`d and need
+`TRUST_OPS_HW_SERIAL` (and, for writing, `TRUST_OPS_HW_WRITE=1` and the
+management key; for the decrypt path, a holder key whose encryption subkey is on
+the card and its PIN); see the comments in `crates/card/tests/hardware.rs` and
+in `gpg.rs` and `card/hw.rs`. They are not part of the Nix checks, because the
+sandbox has no card. The `gnupg` the tests use is the dev shell's: the Ubuntu
+2.4.8 `gpg` was seen to fail a software-key decrypt once `scdaemon` was
+installed, and the package pins the Nix one. A whole flow on one real card
+runs as `one_real_card_runs_the_whole_flow_with_threshold_one` in
+`commands/ca/one_card.rs`. It needs `--features dev`, which lowers the threshold
+floor to 1 (the roster validator and Shamir) and makes the Tier 0 binary refuse
+prod; it is never in a release build. The test makes the root and a dev
+transport CA on two PIV objects of the card (`TRUST_OPS_HW_ROOT_OBJECT`,
+`TRUST_OPS_HW_OBJECT`), has the root sign the transport CA's request through a
+`for_ca` ticket, has the transport CA sign a node, runs `verify` on the tree,
+then `card list` and `card clear` on both objects. The card's decryption key
+must be set to touch `on` (the root's policy), and the card is touched for the
+root's signature. It changes no key, PIN or touch setting, and puts the old
+content of both objects back. A run on the
+root is gated as prod whatever `--env` says, so `--degraded` is refused for its
+cards, and so does a dev build. A dev build may run the root's own `ca init` and
+`ca sign`, and marks the certificate `(DEV)`, which the shipped `ca sign`
+refuses. The functional tests run the software cards' root ceremonies with the
+`TRUST_OPS_SIMULATED_ROOT_OK` hook, which only a `dev` build reads.
 `trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao in two
-modes. With the operator listener (trust pool: the operator's pinned
-self-signed certificate; the manifest names it as `operator_url`): a client
-without a certificate refused by the tool, `ceremony init` with
-Curve25519 recipients (ciphertext artifacts, key-free manifest, a second init
-refused, owner-only artifact and audit modes, a reserved operator name
-refused before any file exists), a holder-decrypted share piped to `unseal submit` on stdin through the
+modes. With the operator listener (trust pool: the operator's pinned self-signed
+certificate; the manifest names it as `operator_url`): a client without a
+certificate refused by the tool, `ceremony init` with Curve25519 recipients
+(ciphertext artifacts, key-free manifest, a second init refused, owner-only
+artifact and audit modes, a reserved operator name refused before any file
+exists), a holder-decrypted share piped to `unseal submit` on stdin through the
 threshold, junk and ciphertext refused before the network, and the per-ceremony
 audit logs verifying with no secret in them and tampering detected. In the
-baseline mode a second node with only the ordinary listener takes `ceremony
-init`, a refused re-init and the threshold unseal with no client certificate at
-all, and its audit log records identity `none`.
+baseline mode a second node with only the ordinary listener takes
+`ceremony init`, a refused re-init and the threshold unseal with no client
+certificate at all, and its audit log records identity `none`.
 
 ## How a test is wired
 
@@ -117,12 +184,12 @@ Other useful driver calls: `node.succeed("...")`, `node.crash()`,
 - **SSH from the host:** each VM forwards its sshd to host loopback, root with
   an empty password. Throw-away VMs only; never copy this to a real host.
 
-  | VM | Host port |
-  | --- | --- |
-  | `node1` | 2201 |
-  | `node2` | 2202 |
-  | `node3` | 2203 |
-  | `admin` | 2204 |
+  | VM      | Host port |
+  | ------- | --------- |
+  | `node1` | 2201      |
+  | `node2` | 2202      |
+  | `node3` | 2203      |
+  | `admin` | 2204      |
 
   ```
   ssh -p 2201 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1
@@ -143,8 +210,8 @@ tmux attach -t playground     # detach again with Ctrl-b d
 tmux kill-session -t playground   # tears the VMs down
 ```
 
-Only one playground (or other interactive driver) can run at a time: all
-drivers share `/run/user/$UID/vm-state-*` and the vde switch.
+Only one playground (or other interactive driver) can run at a time: all drivers
+share `/run/user/$UID/vm-state-*` and the vde switch.
 
 The real `trust-node-0*` configurations do not boot in a plain VM (lanzaboote,
 placeholder hardware, real TPM and PKI), which is why the test VMs are the

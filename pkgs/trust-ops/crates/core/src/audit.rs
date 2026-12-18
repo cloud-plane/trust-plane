@@ -41,6 +41,8 @@ pub enum Action {
     SealStatus,
     /// Roster change.
     RosterChange,
+    /// A roster document was validated (the verdict of a validation run).
+    RosterValidate,
     /// Offline CA key generation and share staging.
     CaInit,
     /// Offline CA signing session.
@@ -49,6 +51,10 @@ pub enum Action {
     CardWrite,
     /// Card object read.
     CardRead,
+    /// A card's objects were listed (by tag and hash, nothing exported).
+    CardList,
+    /// A card object was cleared (overwritten with nothing; PIV has no delete).
+    CardClear,
     /// Operator enrolment step.
     Enroll,
     /// Node certificate CSR or issuance.

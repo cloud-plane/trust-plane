@@ -77,17 +77,35 @@ artifacts do not depend on these items.
   fresh session without a PIN, then PUT without the management key. Under
   wrapped shares (design 4.1) a negative result degrades the object layer
   to possession-only plus integrity hashes — friction, not secrecy.
+  *Verified on a YubiKey 5 (firmware 5.8.0):* every probed id from `5f0000`
+  to `5f8000` accepts a write after management-key authentication and refuses
+  one without it (`SW 6982`); reads need neither PIN nor key. The object layer
+  therefore gates writes and not reads, which wrapped shares tolerate. An
+  object holds up to 3052 bytes, and writing an empty object deletes it.
 - **A18.** Touch policy applicability to data objects (PIV touch is a
   key-usage feature; objects may be PIN-only). The control that matters is
   the OpenPGP decryption key's own touch policy (`ykman openpgp keys
   set-touch dec on|fixed`; touch is supported on the YubiKey 4/5 OpenPGP
   applet): verify it on the chosen model, and require `fixed` or `on`.
+  *Verified on a YubiKey 5 (firmware 5.8.0):* PIV data objects need no touch
+  to read or write. With the decryption key's touch policy `on`, a decrypt
+  through `scdaemon` with no touch fails with a timeout after about 14 s, and
+  succeeds once the card is touched. `fixed` was not tried, because it cannot
+  be undone.
 - **A19.** Object persistence across firmware upgrades, and token model
   longevity plus spare handling across the 10-year root validity
   ([4.1](../building/)).
+  *Verified on a YubiKey 5 (firmware 5.8.0):* an object of 1500 bytes and
+  the on-card OpenPGP key (same fingerprint) survived unplugging and
+  re-inserting the card. A firmware upgrade could not be tested: YubiKey
+  firmware is not field-upgradable, so what matters is the model and firmware
+  generation of the spares (A22).
 - **A20.** `ykman piv objects` surface stability in the pinned toolchain:
   import/export of arbitrary objects, stdin/stdout piping and PIN flags
-  (verified on yubikey-manager 5.9.2 from nixpkgs).
+  (verified on yubikey-manager 5.9.2 from nixpkgs). The tool no longer drives
+  `ykman piv objects`: `trust-ops-card` speaks the PIV applet over PC/SC, and
+  its APDU layer is tested against an in-memory card and on a real YubiKey
+  (a smaller rewrite of a 3052-byte object leaves no tail).
 
 ### Root signing and share cards (design 4.1)
 
@@ -107,6 +125,15 @@ artifacts do not depend on these items.
   Load-bearing under A′: the wrapped share and its key share one card, so
   secrecy depends on the key never leaving it. Keys must be generated
   on-card, not imported, since an imported key has an off-card copy.
+  *Verified on a YubiKey 5 (firmware 5.8.0):* a key made with `gpg
+  --card-edit generate` reports `Origin: GENERATED`; one loaded from software
+  reports `IMPORTED` and fails attestation. The attestation certificate of the
+  generated key verifies under the card's OpenPGP attestation certificate
+  (issued by Yubico's OPGP attestation CA; the chain to Yubico's root was not
+  checked), and its public key equals the key `gpg` encrypts to. `gpg` can
+  export only `gnu-divert-to-card` stubs for it, and a decrypt needs the PIN
+  (a wrong one fails). Provisioning must therefore generate the key on the card
+  and keep the attestation certificate with the roster.
 
 ### Operator listener and card identity (design 12.9)
 
