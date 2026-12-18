@@ -11,11 +11,94 @@ parts of this design.
 
 ### 4.1 Tier 0: root CA, hierarchy and escrow
 
-- **Root CA:** ECC P-384, 10-year validity. Option A: generated on an air-gapped
-  live ISO and Shamir-split (M-of-N) onto offline media, existing whole only in
-  ceremony RAM. Option B: generated inside an HSM with M-of-N authentication
-  (e.g. YubiHSM 2 or quorum-card HSM) and kept offline. PIV tokens with
-  touch-always are for the offline root only.
+- **Root CA:** ECC P-384, 10-year validity. **Option A′ (selected, design
+  10):** the keypair is generated in
+  mlocked RAM on the air-gapped ceremony host (live ISO) — outside any
+  token, because a PIV key is non-exportable and could not be split — then
+  Shamir-split M-of-N (proposed: eight Tier 0 custodians, root 5-of-8;
+  threshold and holders recorded per CA in the roster). Each share is
+  PGP-wrapped to the holder's roster **Tier 0** OpenPGP key (never a key that
+  also wraps a Tier 1 unseal artifact, design 12.5), and only the ciphertext is written,
+  **only** as a PIV data object in the Yubico-writable range
+  (`5f0000`–`5fffff`, `ykman piv objects import`, management key + PIN
+  where the firmware enforces them, A17), one share per custodian YubiKey;
+  the same dual-applet card holds the OpenPGP decryption key. Objects are
+  hash-attested at write and re-attested at every read, the plaintext
+  share after decryption (`card write`, `card attest`, `card read` —
+  design 12.2). Nothing is ever written down: no paper, no files, no disk
+  copies — the cards are the only resting place and the escrow. Secrecy
+  does not ride on unverified firmware object gating: an unprotected
+  export yields ciphertext only, and decryption needs the holder's card
+  and OpenPGP PIN, with touch required on the OpenPGP decryption key
+  (A18; gating A17 hardens the object layer instead of guarding it).
+  Provisioning generates that key **on the card** (never imported, so it
+  is non-exportable, A23), sets the touch policy and unique non-default
+  PINs per card — design 7.6. The ceremony host and live ISO are fully
+  trusted with the whole key while it exists in RAM: the recombine-and-sign
+  step runs in-process in the ceremony tool's mlocked memory (design 12.4),
+  never through a shell-out that would place the key in a file or another
+  process. Signing (annual intermediate
+  signing, transport and admin CA renewal, rollover) is a ceremony on the
+  air-gapped signing machine: verify the quorum approvals, export the M
+  ciphertext objects, decrypt each on-card with the holder's PIN into
+  mlocked buffers, recombine, sign, and wipe — software signing, because
+  the recombined key lives in RAM and not in a token (ykman exposes no
+  signing operation); RAM signing carries no touch approval — the
+  touch-gated import variant stays an open option (design 12.8,
+  assumption A21). Loss below threshold is answered by a new root ceremony
+  plus dual-trust rollover ([8.1](../resilience/), [8.2](../resilience/));
+  a dead card above threshold is a re-share (re-import) ceremony, not a
+  rekey. A card also holds its custodian's key for the externally stored
+  unseal artifact (design 12.7), so one dead card costs that holder both
+  the root share and their U share, and the on-card key has no backup:
+  the U share is recoverable only through a new `rotate-keys` (design 8.3),
+  and roster design must keep the root and U quorums from failing together
+  (do not assume independent failures; spares and re-share cadence, A22).
+  Verified before the first root ceremony: A19/A22 (object persistence,
+  token longevity and spares) and A23 (non-exportable on-card OpenPGP key)
+  — load-bearing for the share cards; A17/A18 harden the object layer and
+  do not gate the ceremony. Custody and the refresh
+  cadence across the 10-year validity: design 7.6 and assumption A22.
+- **Other offline CAs:** the Bao transport CA and the admin CA (1 year each,
+  signed by the root) use the same Option A′ with **their own** split, threshold
+  and PIV object per card — proposed 3-of-8, since they are signed rarely and
+  mid-year sessions (a new operator, a replaced node) must stay feasible. The
+  Tier 0 custodians and the Tier 1 operators are **disjoint sets**; a person in
+  both (an explicit exception) holds two physical cards, one per tier (design
+  12.5, 12.10). Signing reconstructs only the CA needed; the signer applies name
+  constraints, EKUs, TTL and the CA flag itself and never trusts what a CSR
+  requests. Yearly renewal re-signs the same key.
+- **Optional hardening — ceremony passphrase layer** (off by default, per
+  key): the key is AEAD-encrypted under an Argon2id-derived passphrase and
+  the ciphertext is what Option A′ splits, so signing needs the M cards **and**
+  a passphrase held by a role separate from the custodians. It removes
+  "M colluding custodians can sign" and is a documented exception to
+  "nothing is ever written down" when the passphrase is kept on paper;
+  procedure in the Tier 0 ceremony runbook (design 12.5 roster flag).
+- Alternatives considered, not selected — **A**: the same generation and
+  split with the shares on offline media (paper, encrypted files) —
+  rejected: a file or paper copy of a share is usable without the custodian's
+  card and key, so it needs its own custody chain; A′ binds each wrapped share
+  to a non-exportable key on the custodian's own card and writes nothing down. **A″**: a non-exportable touch-always P-384 PIV key generated
+  inside a dedicated token, nothing written anywhere — rejected because
+  non-exportability forbids any share: one dead or locked token takes the
+  root with it, and the only recovery is a full rollover. **B**: generated inside an HSM with
+  M-of-N authentication (e.g. YubiHSM 2 or quorum-card HSM), kept offline —
+  the only option with execution-time quorum over a non-exportable key. PIV
+  tokens with touch-always remain the offline root's share store (and the
+  optional signing target).
+- **Why not threshold signatures on the tokens:** the YubiKey PIV and OpenPGP
+  applets implement standard single-key operations on non-exportable keys only
+  — no partial-signature or MPC primitive — so no scheme lets M tokens jointly
+  produce a key or a signature without each holding a share of it. Persistence
+  of the root between ceremonies therefore requires shares in a store or a
+  device holding the whole key (Option B); by decision (design 10) that
+  store is token objects holding wrapped shares — never paper or files — so
+  the custodians' YubiKeys are both the escrow and the custody. Encrypting
+  the whole key to every token (multi-recipient) is possible but weaker
+  than M-of-N: one token plus its PIN unlocks everything; the per-share
+  wrapping of A′ is not that scheme — the split comes first and each
+  recipient holds exactly one share.
 - **Runtime HSM** (optional, for FIPS or HSM-sealed barrier): a network HSM or
   YubiHSM-class device without a touch policy; nothing at runtime needs a touch.
 - **PKI hierarchy:**
@@ -34,17 +117,23 @@ issued to people on demand, while infrastructure certificates are issued to
 services; a misused operator role must not be able to mint a service identity.
 
 - Intermediate keys are **generated inside OpenBao**
-  (`intermediate/generate/internal`); only the CSR leaves and only the signed
-  certificate is imported. Each is **name-constrained** (infra DNS suffix;
+  (`intermediate/generate/internal`); only the CSR leaves — carried to Tier 0 on
+  removable media, never over a network — and only the signed certificate is
+  imported (`intermediate/set-signed`). Each is **name-constrained** (infra DNS suffix;
   SPIFFE trust domain URI constraint for `pki-spire`; operator name space for
   `pki-operators`; Tier 1 DNS names for the transport CA).
 - Verifiers trust the root plus the active intermediates. Most (rustls, SPIFFE
   libraries, PostgreSQL) do not check CRLs, so a compromised intermediate is
   handled by **dual-trust rollover ([8.2](../resilience/))**, not CRL. Short
   leaf TTLs bound the exposure meanwhile.
-- **Escrow set**, reviewed annually: 3-of-5 shares of unseal key U; offline root
-  shares; PCR-policy signing key backup (same quorum as U, see 4.2); LUKS
-  recovery passphrases; location and credentials of the OpenBao snapshots.
+- **Escrow set**, reviewed annually: 3-of-5 shares of unseal key U; PCR-policy
+  signing key backup (same quorum as U, see 4.2); LUKS recovery passphrases;
+  location and credentials of the OpenBao snapshots. The Tier 0 root CA
+  escrows itself: its M-of-N card-held shares (4.1) are the recovery path —
+  at or above threshold the root is reconstructible from the surviving
+  cards, below it, rollover (design 8.2); the annual review re-attests
+  every share object and retires cards near end of life via re-share
+  ceremonies (A22).
 
 ### 4.2 The OpenBao cluster
 
@@ -140,7 +229,8 @@ stays sealed and alerts; the other two keep quorum.
 listener/Raft certificates from the offline Bao transport CA (1 year, renewed in
 the annual ceremony). The client key is generated **inside the TPM**
 (non-duplicable) with a policy of `PCR 7 + signed PCR 11` (not the PCR 14 lock,
-since runtime renewal needs it), used via a TPM PKCS#11 provider. A root process
+since runtime renewal needs it), used via a TPM PKCS#11 provider; the CSR is signed by the transport CA on
+Tier 0 (`node-cert csr`, design 12.10). A root process
 on a running node can still _use_ it, so the cert-auth role is narrow: issue
 from `pki-infra/issue/node-<hostname>` for that hostname only. **No secrets in
 sops-nix**; it holds non-secret configuration only (any age identity is sealed

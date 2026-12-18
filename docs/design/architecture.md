@@ -13,7 +13,7 @@ parts of this design.
 
 ```text
 TIER 0  OFFLINE (ceremonies only)
-  Root CA (HSM, or Shamir-split on air-gapped ISO)   Escrow of unseal key U (3-of-5)
+  Root CA (P-384, Shamir M-of-N, design 4.1 A′)      Escrow of unseal key U (3-of-5)
   Bao-transport CA, admin CA                          PCR-policy signing key (HSM)
         | signs intermediates, transport and admin certs (annual)
         v

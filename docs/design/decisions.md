@@ -21,10 +21,45 @@ parts of this design.
   hosts first, leader-side rewrap with no root access later
   ([5.3](../identity-perimeter/)).
 - The post-unseal TPM lock uses PCR 14 (non-resettable, unused by systemd), not PCR 15 or the resettable PCR 23 ([4.3](../building/)).
+- Operator-driven unseal (design 11 option D) is a supported opt-in operating
+  mode: a site may disable the TPM path (`trust.tpmUnseal.enable = false`) and
+  unseal per node with M-of-N operator shares, sacrificing unattended reboot by
+  design; TPM auto-unseal (A) remains the baseline default
+  ([4.3](../building/), [11.5](../unseal-models/)).
 - The SPIRE VM attestor's dependency on keystone-rs is the single, scoped
   exception to rule [2.2.1](../trust-model/) (rule [2.2.3](../trust-model/)).
 - KMS OpenBao seal tokens: per node, 7-day period, re-provisioned by a
   two-person light step ([4.2](../building/)).
+- The Tier 0 root CA key is Shamir-split (M-of-N, proposed 5-of-8),
+  each share PGP-wrapped to the holder's roster Tier 0 OpenPGP key, and only the
+  ciphertext lives **on** the custodians' YubiKeys — as a PIV data object
+  next to that holder's OpenPGP decryption key (design 4.1 Option A′,
+  design 12.2 `card write|read|attest`, design 12.7): nothing is ever
+  written to paper, files or disk, and the recombined key exists only in
+  mlocked ceremony RAM at signing time, re-attested per object. Secrecy
+  does not ride on unverified firmware object gating (A17): an unprotected
+  export yields ciphertext only, and decryption needs the holder's card
+  and OpenPGP PIN. Loss below threshold is a new root ceremony plus
+  dual-trust rollover ([8.1](../resilience/), [8.2](../resilience/)).
+- Unseal shares stay PGP-wrapped by OpenBao (design 12.7) and are stored
+  externally by the operators, decryptable only with their YubiKey
+  ([12.3](../operator-tooling/)); card-held custody **of the unseal
+  artifacts** remains a contingency, not adopted — the `card` commands are
+  adopted for the root shares (Option A′), with assumptions A17–A20 and A23 as
+  their pre-ceremony verification set (A19, A22 and A23 gate; A17/A18 harden).
+- The Bao transport CA and the admin CA use the same Option A′ custody as the
+  root, each with its own split and threshold (proposed 3-of-8); Tier 0
+  custodians and Tier 1 operators are disjoint sets, one physical card per tier
+  ([4.1](../building/), [12.5](../operator-tooling/), [12.10](../operator-tooling/)).
+- Operators reach OpenBao by VPN-direct HTTPS to a second, operator-only
+  listener that requires an admin-CA client certificate held in PIV slot 9a;
+  no SSH tunnelling and no custom relay; `bastionSources` (SSH) is split from
+  `apiSources` (API) ([12.9](../operator-tooling/)).
+- A ceremony passphrase layer on offline CA keys (design 4.1) is an **optional
+  hardening**, not the default: a deployer may enable it per key where the
+  split threshold is low; the cost is a second custody item (the passphrase
+  held by a separate role) and a recorded exception to "nothing is ever
+  written down" if it is kept on paper.
 
 ### Boot chain options
 
@@ -73,3 +108,15 @@ chosen version and keep a recovery runbook for a node that fails to boot.
    team size can satisfy the separation-of-duties rules without exceptions.
 8. Capacity test for N concurrent Transit decrypts at the target fleet size
    (phase 1).
+9. Root-custody parameters (design 4.1 Option A′): confirm
+   the per-CA split thresholds (proposed eight Tier 0 custodians: root 5-of-8,
+   transport and admin CAs 3-of-8) against the roster and the headcount, and whether the touch-gated
+   signing-token import variant (assumption A21, design 12.8) is required
+   or RAM-only signing suffices.
+10. Admin certificate TTL and revocation: the operator listener checks no CRL;
+    decide between the 1-year admin certificate and short-lived re-issue, and
+    the removal procedure for a stolen card in the sealed window (design 12.9).
+11. Whether the OpenBao listener/Raft server key becomes TPM-generated like the
+    client key (design 4.3), or stays a delivered file.
+12. Optional audit push: the object store and credential model for the
+    per-ceremony log sinks (design 12.3).

@@ -117,7 +117,9 @@ in
             # the unauthenticated /v1/sys/generate-root endpoints.
             disable_unauthed_generate_root_endpoints = false;
           };
-          # Local-only listener used by the unseal helper (design 4.3).
+          # Local-only listener used by the unseal helper (design 4.3) and by
+          # operator-driven manual unseal (design 11 D); present in both
+          # models.
           local = {
             type = "unix";
             address = config.trust.tpmUnseal.openbaoSocket;
@@ -135,18 +137,21 @@ in
             leader_ca_cert_file = toString cfg.tls.caFile;
           }) cfg.joinPeers;
         };
-
-        # Declarative audit devices (design 7.7). Each device body needs at
-        # least two keys in the rendered JSON, so `description` is set even
-        # though it only labels the device.
-        audit = lib.optionals (cfg.auditDevices != [ ]) (
-          map (d: {
-            file.${d.name} = {
-              description = "file audit device";
-              options.file_path = d.filePath;
-            };
-          }) cfg.auditDevices
-        );
+      }
+      # Declarative audit devices (design 7.7). OpenBao 2.7 parses `audit` as
+      # a list of { type, description, path, options } objects and rejects the
+      # key when present but empty, so it is merged only when a device is
+      # configured; an empty object is rejected the same way. `path` is the
+      # device's mount name (unique per device); the log file itself is
+      # `options.file_path`, which the file backend requires (probed on 2.7.3:
+      # `path` alone fails init with "file_path is required").
+      // lib.optionalAttrs (cfg.auditDevices != [ ]) {
+        audit = map (d: {
+          type = "file";
+          description = "file audit device ${d.name}";
+          path = d.name;
+          options.file_path = d.filePath;
+        }) cfg.auditDevices;
       };
     };
 

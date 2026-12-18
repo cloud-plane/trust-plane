@@ -30,6 +30,33 @@ weight: 4
   ring healing, a tampered node staying sealed while quorum survives, clean
   boot unsealing again.
 
+**The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
+test: a host-side script derivation, no KVM, built by the CI lint job. It pins
+the wrapped-init bootstrap protocol (design 12.7) against OpenBao 2.7.3 — test
+PGP keys stand in for the roster operator keys (design 12.5 inventory shape),
+the ceremony writes out the encrypted artifacts plus a key-free manifest, a
+3×3 binding matrix proves per-recipient encryption and roster order, and
+threshold unseal with the raw share content finishes the loop. Building the
+check runs it; [OpenBao bootstrap](../openbao-bootstrap/) is the procedure
+companion.
+
+Two more host-side checks follow the same shape. `bao-operator-listener`
+(assumption A24) proves, against a **sealed** node, that a second listener
+with `tls_require_and_verify_client_cert` and the admin CA as client CA refuses
+a missing certificate and a valid certificate from the transport CA, accepts an
+admin-CA certificate, and carries `init` and the threshold unseal, while the
+ordinary listener needs no client certificate. `bao-pgp-key-types` (assumption
+A26) proves that `init -pgp-keys` wraps shares to RSA-4096, Curve25519 and NIST
+P-384 recipients, each holder opens their own artifact to the 66-hex share, and
+two shares unseal; it also records the artifact sizes (644, 213 and 277 bytes).
+`trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao with the
+operator listener: a refused client without a certificate, `ceremony init` with
+Curve25519 recipients (ciphertext artifacts, key-free manifest, a second init
+refused, owner-only artifact and audit modes, a reserved operator name
+refused before any file exists), a holder-decrypted share piped to `unseal submit` on stdin through the
+threshold, junk and ciphertext refused before the network, and the per-ceremony
+audit logs verifying with no secret in them and tampering detected.
+
 ## How a test is wired
 
 Each node's NixOS config `imports` `self.nixosModules.default` (so a VM runs the
@@ -50,15 +77,57 @@ as `packages.x86_64-linux.playground`, not as a check.
 
 ```
 nix build -L .#playground && ./result/bin/nixos-test-driver
->>> test_script()      # defines helpers only; boots nothing
+>>> exec(driver.tests) # defines bootstrap() and friends in the REPL; boots nothing
 >>> start_all()
 >>> bootstrap()        # init node1, TPM-deliver the key, wait unsealed
 >>> node1.shell_interact()
 ```
 
+Use `exec(driver.tests)`, not `test_script()`: the driver runs the script in a
+private namespace, so helpers such as `bootstrap` would never reach the REPL.
+Boot logs print over the prompt after `start_all()`; the REPL still accepts
+input, so type the next call and press Enter.
+
 Other useful driver calls: `node.succeed("...")`, `node.crash()`,
 `node.start()`. The same works for any test:
-`nix build .#checks.x86_64-linux.<name>.driverInteractive`.
+`nix build .#checks.x86_64-linux.<name>.driverInteractive`. There, call
+`exec(driver.tests)` to run the whole scenario and keep the VMs up afterwards.
+
+### Logging in
+
+- **REPL:** `node1.shell_interact()` gives a root shell (leave with Ctrl-D).
+- **QEMU console:** user `root`, empty password (set by the test driver).
+- **SSH from the host:** each VM forwards its sshd to host loopback, root with
+  an empty password. Throw-away VMs only; never copy this to a real host.
+
+  | VM | Host port |
+  | --- | --- |
+  | `node1` | 2201 |
+  | `node2` | 2202 |
+  | `node3` | 2203 |
+  | `admin` | 2204 |
+
+  ```
+  ssh -p 2201 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1
+  ```
+
+  Inside a node, point the CLI at the cluster:
+  `export BAO_ADDR=https://node1:8200 BAO_CACERT=<CA path>` (`bootstrap()`
+  prints the root token).
+
+### Keeping it running in tmux
+
+The VMs live exactly as long as the driver process, so run it in tmux and
+detach:
+
+```
+tmux new-session -d -s playground './result/bin/nixos-test-driver'
+tmux attach -t playground     # detach again with Ctrl-b d
+tmux kill-session -t playground   # tears the VMs down
+```
+
+Only one playground (or other interactive driver) can run at a time: all
+drivers share `/run/user/$UID/vm-state-*` and the vde switch.
 
 The real `trust-node-0*` configurations do not boot in a plain VM (lanzaboote,
 placeholder hardware, real TPM and PKI), which is why the test VMs are the
