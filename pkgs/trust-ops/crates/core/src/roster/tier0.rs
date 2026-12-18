@@ -1,0 +1,470 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The global Tier 0 custody document (design 12.5, 12.10): who holds a share
+//! of which offline CA. One document for the whole root of trust, because the
+//! root is global and the transport and optional admin CAs are per env.
+//!
+//! Each person is defined once in the `custodians` pool; CA records reference
+//! them by name with their own PIV object, threshold and holder subset, so the
+//! same people can serve several CAs without the definitions drifting.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+
+use super::{
+    Env, MIN_CA_THRESHOLD, Report, check_fingerprint, looks_armored_public_key, valid_piv_object,
+};
+
+/// A person in the Tier 0 pool.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Custodian {
+    /// Person name.
+    pub name: String,
+    /// OpenPGP fingerprint (hex) of the Tier 0 key.
+    pub fingerprint: String,
+    /// Armored OpenPGP encryption-subkey public key.
+    pub public_key_armor: String,
+    /// Serial of the custodian's Tier 0 card.
+    pub card_serial: String,
+}
+
+/// One holder of one CA: a pool member and the PIV data object that carries
+/// this CA's share on their card (one object per CA per card).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Holder {
+    /// Name of a `custodians` entry.
+    pub name: String,
+    /// PIV data object id on the card, `5f0000`..`5fffff`.
+    pub piv_object: String,
+}
+
+/// One offline CA's split.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaRecord {
+    /// Shares needed to reconstruct.
+    pub threshold: u8,
+    /// Optional ceremony passphrase layer (design 4.1).
+    #[serde(default)]
+    pub passphrase_layer: bool,
+    /// Holders, one share each.
+    pub holders: Vec<Holder>,
+}
+
+/// The CAs of one environment.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvCas {
+    /// Bao transport CA (required; its absence is a validation error so the
+    /// finding is reported with the others).
+    #[serde(default)]
+    pub transport: Option<CaRecord>,
+    /// Admin CA: the optional next hardening (design 12.9). The baseline pins
+    /// self-signed operator certificates and holds no such key.
+    #[serde(default)]
+    pub admin: Option<CaRecord>,
+}
+
+/// A person allowed in both tiers, with a reason.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlapException {
+    /// Person name.
+    pub name: String,
+    /// Why (design 10 item 7).
+    pub reason: String,
+}
+
+/// The Tier 0 document.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tier0Manifest {
+    /// Name of the root of trust.
+    pub root_of_trust: String,
+    /// The pool of Tier 0 people.
+    pub custodians: Vec<Custodian>,
+    /// The global 10-year root.
+    pub root: CaRecord,
+    /// Per-env CAs.
+    pub envs: BTreeMap<Env, EnvCas>,
+    /// Allowed overlaps with Tier 1.
+    #[serde(default)]
+    pub overlap_exceptions: Vec<OverlapException>,
+}
+
+impl Tier0Manifest {
+    /// The CAs of `env`, if the document has that env.
+    #[must_use]
+    pub fn env(&self, env: Env) -> Option<&EnvCas> {
+        self.envs.get(&env)
+    }
+
+    /// Every CA record with its label, root first.
+    fn records(&self) -> Vec<(String, &CaRecord)> {
+        let mut out = vec![("root".to_owned(), &self.root)];
+        for (env, cas) in &self.envs {
+            for (kind, rec) in [("transport", &cas.transport), ("admin", &cas.admin)] {
+                if let Some(rec) = rec {
+                    out.push((format!("{env:?} {kind}").to_ascii_lowercase(), rec));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Parse the Tier 0 document from JSON.
+///
+/// # Errors
+/// On malformed JSON or unknown fields.
+pub fn parse(json: &str) -> Result<Tier0Manifest, serde_json::Error> {
+    serde_json::from_str(json)
+}
+
+/// Validate the whole document (every env, not only the one a run selects).
+#[must_use]
+pub fn validate(m: &Tier0Manifest) -> Report {
+    let mut r = Report::default();
+    validate_pool(m, &mut r);
+    validate_envs(m, &mut r);
+    validate_records(m, &mut r);
+    validate_exceptions(m, &mut r);
+    r
+}
+
+fn validate_pool(m: &Tier0Manifest, r: &mut Report) {
+    let mut names = BTreeSet::new();
+    let mut fps = BTreeSet::new();
+    let mut serials = BTreeSet::new();
+    for c in &m.custodians {
+        if c.name.trim().is_empty() {
+            r.err("E_NAME", "tier 0: a custodian has an empty name".into());
+        } else if !names.insert(c.name.clone()) {
+            r.err(
+                "E_DUP_CUSTODIAN",
+                format!("tier 0: custodian {} defined twice", c.name),
+            );
+        }
+        if let Some(fp) = check_fingerprint(r, &format!("tier 0 {}", c.name), &c.fingerprint) {
+            if !fps.insert(fp) {
+                r.err(
+                    "E_DUP_CUSTODIAN",
+                    format!("tier 0: duplicate fingerprint ({})", c.name),
+                );
+            }
+        }
+        if c.card_serial.trim().is_empty() {
+            r.err(
+                "E_CARD_SERIAL",
+                format!("tier 0 {}: empty card serial", c.name),
+            );
+        } else if !serials.insert(c.card_serial.clone()) {
+            r.err(
+                "E_DUP_CUSTODIAN",
+                format!("tier 0: card serial {} used twice", c.card_serial),
+            );
+        }
+        if !looks_armored_public_key(&c.public_key_armor) {
+            r.err(
+                "E_PUBKEY",
+                format!(
+                    "tier 0 {}: public key is not an armored OpenPGP key",
+                    c.name
+                ),
+            );
+        }
+    }
+}
+
+fn validate_envs(m: &Tier0Manifest, r: &mut Report) {
+    if m.envs.is_empty() {
+        r.err("E_ENV_SET", "tier 0: no env is defined".into());
+    }
+    for (env, cas) in &m.envs {
+        if cas.transport.is_none() {
+            r.err(
+                "E_ENV_TRANSPORT",
+                format!("tier 0 {env:?}: the transport CA is missing"),
+            );
+        }
+    }
+}
+
+fn validate_records(m: &Tier0Manifest, r: &mut Report) {
+    let pool: BTreeSet<&str> = m.custodians.iter().map(|c| c.name.as_str()).collect();
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    // PIV objects per custodian: one object holds one CA's share.
+    let mut objects: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (label, rec) in m.records() {
+        let label = format!("tier 0 {label}");
+        if rec.threshold < MIN_CA_THRESHOLD {
+            r.err(
+                "E_THRESHOLD_LOW",
+                format!(
+                    "{label}: threshold {} is below {MIN_CA_THRESHOLD}",
+                    rec.threshold
+                ),
+            );
+        }
+        if usize::from(rec.threshold) > rec.holders.len() {
+            r.err(
+                "E_THRESHOLD_HIGH",
+                format!(
+                    "{label}: threshold {} exceeds {} holders",
+                    rec.threshold,
+                    rec.holders.len()
+                ),
+            );
+        } else if usize::from(rec.threshold) == rec.holders.len() {
+            r.warn(
+                "W_NO_SPARE",
+                format!("{label}: no spare holder; the first lost card loses the CA"),
+            );
+        }
+        if label != "tier 0 root" {
+            if m.root.threshold < rec.threshold {
+                r.err(
+                    "E_ROOT_BELOW_SUB",
+                    format!(
+                        "root threshold {} is below {label} threshold {}",
+                        m.root.threshold, rec.threshold
+                    ),
+                );
+            }
+            if !rec.passphrase_layer {
+                r.warn(
+                    "W_NO_PASSPHRASE_LAYER",
+                    format!("{label}: low-threshold CA without the passphrase layer (recommended)"),
+                );
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for h in &rec.holders {
+            if !pool.contains(h.name.as_str()) {
+                r.err(
+                    "E_UNKNOWN_HOLDER",
+                    format!("{label}: holder {} is not in the custodians pool", h.name),
+                );
+                continue;
+            }
+            used.insert(h.name.as_str());
+            if !seen.insert(h.name.as_str()) {
+                r.err(
+                    "E_DUP_HOLDER",
+                    format!("{label}: holder {} listed twice", h.name),
+                );
+            }
+            if !valid_piv_object(&h.piv_object) {
+                r.err(
+                    "E_PIV_OBJECT",
+                    format!(
+                        "{label} {}: `{}` is not an id in 5f0000..5fffff",
+                        h.name, h.piv_object
+                    ),
+                );
+            } else if !objects
+                .entry(h.name.as_str())
+                .or_default()
+                .insert(h.piv_object.to_ascii_lowercase())
+            {
+                r.err(
+                    "E_PIV_OBJECT",
+                    format!(
+                        "{}: PIV object {} reused for another CA on the same card",
+                        h.name, h.piv_object
+                    ),
+                );
+            }
+        }
+    }
+    for c in &m.custodians {
+        if !used.contains(c.name.as_str()) {
+            r.warn(
+                "W_UNUSED_CUSTODIAN",
+                format!("tier 0: custodian {} holds no CA share", c.name),
+            );
+        }
+    }
+}
+
+fn validate_exceptions(m: &Tier0Manifest, r: &mut Report) {
+    for e in &m.overlap_exceptions {
+        if e.reason.trim().is_empty() {
+            r.err(
+                "E_EXCEPTION_REASON",
+                format!("overlap exception for {} has no reason", e.name),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ARMOR: &str =
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----";
+
+    fn custodian(i: u32) -> serde_json::Value {
+        serde_json::json!({
+            "name": format!("t0-{i}"), "fingerprint": format!("{:040X}", 0x1000 + i),
+            "public_key_armor": ARMOR, "card_serial": format!("T0-{i}")
+        })
+    }
+
+    fn ca(threshold: u8, n: u32, obj: &str, passphrase: bool) -> serde_json::Value {
+        serde_json::json!({
+            "threshold": threshold, "passphrase_layer": passphrase,
+            "holders": (1..=n).map(|i| serde_json::json!({
+                "name": format!("t0-{i}"), "piv_object": obj
+            })).collect::<Vec<_>>()
+        })
+    }
+
+    pub(crate) fn good() -> serde_json::Value {
+        serde_json::json!({
+            "root_of_trust": "example",
+            "custodians": (1..=8).map(custodian).collect::<Vec<_>>(),
+            "root": ca(5, 8, "5f0001", false),
+            "envs": {
+                "prod": {
+                    "transport": ca(3, 8, "5f0002", true),
+                    "admin": ca(3, 8, "5f0003", true)
+                },
+                "stage": { "transport": ca(3, 8, "5f0004", true) }
+            }
+        })
+    }
+
+    fn check(v: &serde_json::Value) -> Report {
+        validate(&parse(&v.to_string()).unwrap())
+    }
+
+    #[test]
+    fn good_document_has_no_findings() {
+        let r = check(&good());
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let mut v = good();
+        v["surprise"] = true.into();
+        assert!(parse(&v.to_string()).is_err());
+        let mut v = good();
+        v["custodians"][0]["piv_object"] = "5f0001".into();
+        assert!(parse(&v.to_string()).is_err(), "the object is per CA");
+    }
+
+    #[test]
+    fn the_admin_ca_is_optional_but_transport_is_not() {
+        let mut v = good();
+        v["envs"]["prod"].as_object_mut().unwrap().remove("admin");
+        assert!(check(&v).ok());
+        let mut v = good();
+        v["envs"]["stage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("transport");
+        assert!(check(&v).has_error("E_ENV_TRANSPORT"));
+        let mut v = good();
+        v["envs"] = serde_json::json!({});
+        assert!(check(&v).has_error("E_ENV_SET"));
+    }
+
+    #[test]
+    fn pool_identities_are_unique_and_well_formed() {
+        let mut v = good();
+        v["custodians"][1]["name"] = "t0-1".into();
+        assert!(check(&v).has_error("E_DUP_CUSTODIAN"));
+        let mut v = good();
+        v["custodians"][1]["fingerprint"] = v["custodians"][0]["fingerprint"].clone();
+        assert!(check(&v).has_error("E_DUP_CUSTODIAN"));
+        let mut v = good();
+        v["custodians"][1]["card_serial"] = "T0-1".into();
+        assert!(check(&v).has_error("E_DUP_CUSTODIAN"));
+        let mut v = good();
+        v["custodians"][0]["fingerprint"] = "PLACEHOLDER-1".into();
+        assert!(check(&v).has_error("E_FINGERPRINT"));
+        let mut v = good();
+        v["custodians"][0]["public_key_armor"] = "nope".into();
+        assert!(check(&v).has_error("E_PUBKEY"));
+        let mut v = good();
+        v["custodians"][0]["card_serial"] = " ".into();
+        assert!(check(&v).has_error("E_CARD_SERIAL"));
+    }
+
+    #[test]
+    fn holders_must_come_from_the_pool_once() {
+        let mut v = good();
+        v["root"]["holders"][0]["name"] = "ghost".into();
+        assert!(check(&v).has_error("E_UNKNOWN_HOLDER"));
+        let mut v = good();
+        v["root"]["holders"][1]["name"] = "t0-1".into();
+        assert!(check(&v).has_error("E_DUP_HOLDER"));
+    }
+
+    #[test]
+    fn an_unused_custodian_is_a_warning() {
+        let mut v = good();
+        v["custodians"].as_array_mut().unwrap().push(custodian(9));
+        let r = check(&v);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.has_warning("W_UNUSED_CUSTODIAN"));
+    }
+
+    #[test]
+    fn thresholds() {
+        let mut v = good();
+        v["envs"]["prod"]["transport"]["threshold"] = 2.into();
+        assert!(check(&v).has_error("E_THRESHOLD_LOW"));
+        let mut v = good();
+        v["root"]["threshold"] = 9.into();
+        assert!(check(&v).has_error("E_THRESHOLD_HIGH"));
+        let mut v = good();
+        v["root"]["threshold"] = 3.into();
+        v["envs"]["stage"]["transport"]["threshold"] = 4.into();
+        assert!(check(&v).has_error("E_ROOT_BELOW_SUB"));
+    }
+
+    #[test]
+    fn spare_and_passphrase_warnings() {
+        let mut v = good();
+        v["root"] = ca(8, 8, "5f0001", false);
+        v["envs"]["stage"]["transport"]["passphrase_layer"] = false.into();
+        let r = check(&v);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.has_warning("W_NO_SPARE"));
+        assert!(r.has_warning("W_NO_PASSPHRASE_LAYER"));
+    }
+
+    #[test]
+    fn piv_objects_are_in_range_and_not_reused_across_cas() {
+        let mut v = good();
+        v["root"]["holders"][0]["piv_object"] = "5e0001".into();
+        assert!(check(&v).has_error("E_PIV_OBJECT"));
+        let mut v = good();
+        v["envs"]["stage"]["transport"] = ca(3, 8, "5f0001", true);
+        assert!(check(&v).has_error("E_PIV_OBJECT"));
+    }
+
+    #[test]
+    fn a_broken_env_fails_a_run_for_another_env() {
+        // The whole document is judged, not the selected env alone.
+        let mut v = good();
+        v["envs"]["stage"]["transport"]["threshold"] = 9.into();
+        let m = parse(&v.to_string()).unwrap();
+        assert!(m.env(Env::Prod).is_some());
+        assert!(validate(&m).has_error("E_THRESHOLD_HIGH"));
+    }
+
+    #[test]
+    fn an_exception_needs_a_reason() {
+        let mut v = good();
+        v["overlap_exceptions"] = serde_json::json!([{"name": "t0-1", "reason": " "}]);
+        assert!(check(&v).has_error("E_EXCEPTION_REASON"));
+    }
+}

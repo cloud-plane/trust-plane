@@ -41,6 +41,8 @@ pub enum Action {
     SealStatus,
     /// Roster change.
     RosterChange,
+    /// A roster document was validated (the verdict of a validation run).
+    RosterValidate,
     /// Offline CA key generation and share staging.
     CaInit,
     /// Offline CA signing session.

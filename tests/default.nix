@@ -42,4 +42,9 @@ in
   # `trust-ops` Tier 1 CLI against a real OpenBao: mTLS operator listener,
   # wrapped init, artifacts, stdin unseal, audit logs. Host-side, no VM.
   trust-ops-e2e = import ./trust-ops-e2e.nix { inherit pkgs; };
+
+  # Packaging property of the offline `trust-ops-tier0` binary: no network
+  # crate in its dependency closure. Its behaviour is tested in Rust
+  # (crates/tier0/tests). Host-side, no VM.
+  trust-ops-tier0-offline = import ./trust-ops-tier0.nix { inherit pkgs; };
 }

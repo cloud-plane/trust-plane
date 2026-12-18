@@ -19,8 +19,9 @@ limit):
 - **`nix-checks`**: `pre-commit run --all-files` (typos, nixfmt, shellcheck),
   nixfmt, `nix flake check --no-build`, build `.#trust-tpm-tools`, shellcheck
   the tools, build the host-side protocol checks `bao-init-pgp`,
-  `bao-operator-listener`, `bao-pgp-key-types` and `trust-ops-e2e` (fast — no VM) and the
-  `trust-ops` package (its `cargo test` runs in the build), evaluate the colmena hive.
+  `bao-operator-listener`, `bao-pgp-key-types`, `trust-ops-e2e` and
+  `trust-ops-tier0-offline` (fast — no VM) and the `trust-ops` and
+  `trust-ops-tier0` packages (their `cargo test` runs in the build), evaluate the colmena hive.
 - **`host-closures`**: build all three `nixosConfigurations.*` toplevels
   (includes the lanzaboote boot closure).
 - **`vm-tests`**: `nix build` of the three `checks.x86_64-linux.*` tests,

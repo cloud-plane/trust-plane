@@ -61,6 +61,19 @@ enabling it without a trust pool is an assertion failure.
 operators' certificates, pins with colons or upper case accepted, a mismatching
 certificate or a CA certificate fails the build, a missing, extra or empty set
 fails evaluation, and `lib.mkFleet` `operatorTrustFile` enables the listener.
+`trust-ops-tier0-offline` is the one Nix-level check of the offline binary: it
+reads `Cargo.lock` and fails if the `trust-ops-tier0` crate's dependency
+closure holds a network client crate or the online crate. The behaviour of the
+tools is tested in Rust, where it runs with `cargo test` and in the package
+builds: `crates/tier0/tests/cli.rs` drives the built `trust-ops-tier0` (pinned
+validation against the exports with a chained audit log whose header carries
+the hash of every input, refusals without the pin, the exports or the audit
+options, prod refusing `--degraded`, unknown-holder and overlap failures with
+the verdict audited, an overlap exception that warns), and
+`crates/cli/tests/roster.rs` drives `trust-ops roster` (a leftover Tier 0
+section refused, the identity-only export, no overwrite, no export from an
+invalid roster). The host check is unit-tested against a fake probe and a fake
+`/proc` and `/sys` tree, because a build sandbox is not a ceremony host.
 `trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao in two
 modes. With the operator listener (trust pool: the operator's pinned
 self-signed certificate; the manifest names it as `operator_url`): a client

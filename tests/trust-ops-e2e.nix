@@ -14,7 +14,8 @@
 #
 # The hardened run covers:
 #
-#  - `roster validate` accepts the inventory-shaped manifest (no admin CA);
+#  - `roster validate` accepts the inventory-shaped Tier 1 manifest (the Tier 0
+#    custody document is separate, see the `trust-ops-tier0` tests);
 #  - `node seal-status` is refused without a client certificate (by the tool,
 #    before the network) and works with one (software identity standing in
 #    for the PIV card);
@@ -75,15 +76,8 @@ let
       echo "$f" > "fingerprint$i"
     done
 
-    echo "== inventory-shaped manifest (tier 0 section synthetic) =="
-    holders() { # ca-index
-      "$JQ" -n --arg obj "5f000$1" '[range(1;9) | {
-        name: "t0-\(.)", fingerprint: (1000 + . | tostring | ("0" * (40 - length)) + .),
-        public_key_armor: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----",
-        piv_object: $obj, card_serial: "T0-\(.)" }]'
-    }
+    echo "== inventory-shaped manifest (Tier 1 only; Tier 0 is a separate document) =="
     "$JQ" -n \
-      --argjson h1 "$(holders 1)" --argjson h2 "$(holders 2)" \
       --rawfile ca transport.pem \
       --rawfile a1 pub1.asc --rawfile a2 pub2.asc --rawfile a3 pub3.asc \
       --arg f1 "$(cat fingerprint1)" --arg f2 "$(cat fingerprint2)" --arg f3 "$(cat fingerprint3)" '
@@ -92,9 +86,6 @@ let
          {name:"op1",role:"custodian",fingerprint:$f1,public_key_armor:$a1,card_serial:"T1-1"},
          {name:"op2",role:"custodian",fingerprint:$f2,public_key_armor:$a2,card_serial:"T1-2"},
          {name:"op3",role:"custodian",fingerprint:$f3,public_key_armor:$a3,card_serial:"T1-3"}],
-       tier0:{cas:[
-         {ca:"root",threshold:5,holders:$h1},
-         {ca:"transport",threshold:3,passphrase_layer:true,holders:$h2}]},
        nodes:[{name:"node-01",ip:"127.0.0.1",
                api_url:"https://127.0.0.1:18200",operator_url:"https://127.0.0.1:18210"}],
        api_ca_pem:$ca}' > manifest.json

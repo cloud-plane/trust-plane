@@ -83,6 +83,7 @@
         {
           trust-tpm-tools = pkgs.callPackage ./pkgs/trust-tpm-tools { };
           trust-ops = pkgs.callPackage ./pkgs/trust-ops { };
+          trust-ops-tier0 = pkgs.callPackage ./pkgs/trust-ops { crate = "trust-ops-tier0"; };
           default = pkgs.callPackage ./pkgs/trust-tpm-tools { };
           docs = (docsFor pkgs.stdenv.hostPlatform.system).site;
         }
@@ -153,6 +154,7 @@
         // {
           docs = self.packages.${system}.docs;
           trust-ops = self.packages.${system}.trust-ops;
+          trust-ops-tier0 = self.packages.${system}.trust-ops-tier0;
           docs-lint = (docsFor system).lint;
         }
       );

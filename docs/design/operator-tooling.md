@@ -97,9 +97,11 @@ here). **Tier 1 (`trust-ops`, online):**
   certificate, the post-init binding checks, and under the admin-CA hardening
   the CSR and the certificate import.
 - `node-cert csr` — a TPM-generated key and a CSR per node (design 12.10).
-- `audit tail|verify|push` and `roster show|validate` — stream and re-derive
-  the chained log, upload a finished log to a configured sink, and validate the
-  roster and the key-free artifact manifest (design 12.5).
+- `audit tail|verify|push` and `roster show|validate|export-operators` — stream
+  and re-derive the chained log, upload a finished log to a configured sink,
+  validate the roster and the key-free artifact manifest, and export the
+  operators' identities (name, fingerprint, card serial; no keys) for the
+  offline disjointness check (design 12.5).
 
 **Tier 0 (`trust-ops-tier0`, offline):**
 
@@ -120,7 +122,11 @@ here). **Tier 1 (`trust-ops`, online):**
   carries secrecy, the firmware object gating (A17/A18) hardens instead of
   guarding, and the on-card OpenPGP key's non-exportability and touch policy
   (A23, A18) carry the weight.
-- `audit verify` and `roster validate` — as above.
+- `roster validate` — validate the global Tier 0 custody document against the
+  Tier 1 exports, with the manifest pinned by sha256 and every input hash
+  recorded in the audit header (design 12.5). Implemented.
+- `env check` — the host environment check alone (design 12.6). Implemented.
+- `audit verify` — as above.
 
 ### 12.3 Audit schema (a security property)
 
@@ -132,7 +138,8 @@ followed by a reused sequence number), so `audit verify`
 detects edits, reordering and deletion; a truncated tail is detected only
 against the externally recorded or card-signed head hash (`audit verify
 --head`). `action` is a closed enum (`ceremony_start`, `init`, `join`,
-`rekey`, `unseal_submit`, `seal_status`, `roster_change`, `ca_init`, `ca_sign`,
+`rekey`, `unseal_submit`, `seal_status`, `roster_change`, `roster_validate`,
+`ca_init`, `ca_sign`,
 `card_write`, `card_read`, `enroll`, `node_cert`, `file_transfer`, `degraded`,
 `error`).
 
@@ -200,38 +207,64 @@ downstream. The manifest should be verified (signed commit or detached
 signature) before use, especially when read from a checkout.
 
 The roster contract is public data only — the same class as the `adminAccess`
-SSH keys already committed per site. It has two **disjoint** sets:
+SSH keys already committed per site. It is **two documents**, because the two
+tiers have different scopes and different consumers:
 
-- **Tier 0 custodians:** per offline CA (`root`, `transport`, `admin`) a record
-  `{ca, threshold, holders[], passphrase_layer}`, each holder
+- **Tier 0 custody document** (`tier0.json`, global; read only by
+  `trust-ops-tier0`). There is one root for the whole root of trust, and the
+  transport and optional admin CAs are per env, so one document covers all of
+  them. A `custodians` pool defines each person once
   `{name, fingerprint, armored OpenPGP encryption-subkey public key,
-  pivObject, card_serial}`. The wrapping key is a **Tier 0** key, never a key
-  that also wraps a Tier 1 unseal artifact.
-- **Tier 1 operators:** the OpenBao seal's custodian set
-  (M-of-N, design 11.5) and the admins, each
+  card_serial}`; the wrapping key is a **Tier 0** key, never a key that also
+  wraps a Tier 1 unseal artifact. The `root` and every
+  `envs.<env>.transport` / `envs.<env>.admin` record is
+  `{threshold, passphrase_layer, holders[{name, piv_object}]}`: CA records
+  reference pool members by name, so the same people can serve several CAs with
+  their own subset and threshold, and the PIV object is per CA because one
+  card carries one object per share. `transport` is required per env, `admin`
+  is optional (design 12.9).
+- **Tier 1 manifest** (per env and site; read by `trust-ops`): the OpenBao
+  seal's custodian set (M-of-N, design 11.5) and the admins, each
   `{name, role, fingerprint, armored OpenPGP encryption-subkey public key,
-  operator_cert_sha256, ssh_pub, card_serial}`.
+  operator_cert_sha256, ssh_pub, card_serial}`, plus the nodes. It has no Tier 0
+  section (a leftover one fails to parse).
 
 Fingerprints are **unique** within a set — that is what makes
 artifact-to-operator assignment deterministic given the server's ordered
 fingerprint echo — and `roster validate` rejects duplicates, malformed or
-non-hex entries. It also rejects: a threshold below 3 for any CA; a root
-threshold below any sub-CA's; a threshold above the holder count; a person,
-fingerprint or card serial present in both sets; and it warns when the
-surviving cards for a CA minus its threshold fall below 1 (the re-share
-trigger). An explicit `overlap_exceptions` entry with a reason (small teams,
-design 10 item 7) allows one person in both sets, and raises an audit warning;
-that person holds **two physical cards, one per tier**, because a card has one
-OpenPGP decryption key and the two tiers must not share it. A per-CA
-`passphrase_layer` flag (default false) enables the optional ceremony
-passphrase layer (design 4.1). The runbook's age/PIV binding stays available as
-a secondary anchor, design 12.8.
+non-hex entries. For Tier 0 it also rejects: a threshold below 3 for any CA; a
+root threshold below any sub-CA's; a threshold above the holder count; a holder
+that is not in the pool or is listed twice; a PIV object reused for another CA
+on the same card; an env without a transport CA; and it warns on a custodian
+who holds no share and when the surviving cards for a CA minus its threshold
+fall below 1 (the re-share trigger). The whole document is validated whatever
+env a run selects.
 
-The inventory derivation inlines the armored pubs and, when the operator
-listener is enabled, its details into the JSON manifest the tool consumes: `{root_of_trust, site,
-env, threshold, operators[...], tier0{cas[...]}, nodes[{name, ip, api_url}],
-api_ca_pem, targets{health}}`. Private material and wrapped artifacts never
-enter the downstream repository (design 12.3).
+**Disjointness across the split.** The offline tool never sees the Tier 1
+manifests, so each site's `roster export-operators` writes a version-1 export
+of `{name, fingerprint, card_serial}` per operator, and `trust-ops-tier0
+roster validate --tier1-operators <export>...` rejects a person, fingerprint or
+card serial present in both sets. An explicit `overlap_exceptions` entry with a
+reason (in the Tier 0 document; small teams, design 10 item 7) allows one
+person in both sets and raises an audit warning; a shared fingerprint or card
+is rejected even then, because that person holds **two physical cards, one per
+tier** (a card has one OpenPGP decryption key and the two tiers must not share
+it). A per-CA `passphrase_layer` flag (default false) enables the optional
+ceremony passphrase layer (design 4.1). The runbook's age/PIV binding stays
+available as a secondary anchor, design 12.8.
+
+**Provenance.** Outside `--degraded`, Tier 0 refuses to start without
+`--manifest-sha256` (the operators compare the printed hash with the signed
+commit), without at least one export and without `--audit-dir`; the audit
+header records the sha256 of the document and of every export, and each input
+is also recorded as a `file_transfer` entry (design 12.3). The verdict is the
+`roster_validate` entry.
+
+The Tier 1 inventory derivation inlines the armored pubs and, when the operator
+listener is enabled, its details into the JSON manifest the tool consumes:
+`{root_of_trust, site, env, threshold, operators[...], nodes[{name, ip, api_url,
+operator_url}], api_ca_pem, targets{health}}`. Private material and wrapped
+artifacts never enter the downstream repository (design 12.3).
 
 ### 12.6 Packaging and tests
 
@@ -249,6 +282,12 @@ ceremony ISO. Hardening differs per OS and lives in one module: `mlock`
 (RLIMIT_MEMLOCK limits on macOS), no core dumps (`setrlimit`), `PT_DENY_ATTACH`
 on macOS, a swap check on Linux. Cards are driven in-process over PC/SC, not
 through `gpg`/`ykman`. The `ssh` of the host is not used (design 12.9).
+
+**Host check.** `trust-ops-tier0` probes the Linux host before it trusts any
+input: no network interface up (loopback excluded), no active swap, a zero
+core-dump limit and Yama `ptrace_scope` of at least 2. A fact that cannot be
+determined counts as a failure. The ceremony ISO hash check is not implemented
+yet: the audit header records `iso: unchecked`.
 
 **Degraded mode.** `--degraded` on Tier 0 bypasses the environment check for
 testing only. It is refused when the inventory environment is prod, stamps
