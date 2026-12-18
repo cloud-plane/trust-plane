@@ -14,11 +14,33 @@ path = "src/main.rs"
 # (design 12.1). The `offline-deps` Nix check asserts it on the dependency tree.
 [dependencies]
 trust-ops-core = { path = "../core" }
+trust-ops-card = { path = "../card" }
+rpassword = "7"
 clap.workspace = true
-
-[dev-dependencies]
+aws-lc-rs.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
 tempfile.workspace = true
+x509-cert = { version = "0.3.0", default-features = false, features = ["std"] }
+der = { version = "0.8.3", features = ["alloc", "oid", "derive"] }
+sha2.workspace = true
+base64.workspace = true
+hex.workspace = true
+getrandom.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# A directory-backed software card, for tests and rehearsals. A binary built
+# with it stamps SIMULATED in the audit header and refuses prod.
+simulate = []
+# Test-only: a CA may have threshold 1, so one real card runs a whole
+# ceremony (`cargo test --features one-card-test -- --ignored`). A binary
+# built with it refuses prod.
+one-card-test = ["trust-ops-core/one-card-test"]
+
+[dev-dependencies]
+trust-ops-card = { path = "../card", features = ["fake"] }

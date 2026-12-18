@@ -5,6 +5,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod ca;
 mod commands;
 mod hostcheck;
 
@@ -28,6 +29,12 @@ enum Command {
     /// Validate the Tier 0 custody document.
     #[command(subcommand)]
     Roster(commands::roster::Roster),
+    /// CA ceremony commands.
+    #[command(subcommand)]
+    Ca(commands::ca::Ca),
+    /// Card object commands.
+    #[command(subcommand)]
+    Card(commands::card::Card),
     /// Host environment check.
     #[command(subcommand)]
     Env(commands::env::Env),
@@ -36,6 +43,8 @@ enum Command {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Roster(cmd) => cmd.run(),
+        Command::Ca(cmd) => cmd.run(),
+        Command::Card(cmd) => cmd.run(),
         Command::Env(cmd) => cmd.run(),
     }
 }

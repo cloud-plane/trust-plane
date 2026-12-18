@@ -1,50 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `trust-ops-tier0 roster validate` (design 12.5, 12.6).
 //!
-//! Order matters: the host gate and the provenance checks come before anything
-//! is trusted, the audit header records exactly what was loaded, and the
-//! verdict is appended after the validation.
+//! The shared start (provenance, host gate, audit header) is the session; this
+//! command renders the verdict and appends it to the log.
 
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use trust_ops_core::audit::{Action, AuditLog, Detail, Outcome, Sha256Hex};
-use trust_ops_core::roster::cross::{self, Tier1Export};
-use trust_ops_core::roster::tier0::{self, Tier0Manifest};
-use trust_ops_core::roster::{self, Env, Report};
+use trust_ops_core::audit::{Action, Detail, Outcome};
+use trust_ops_core::roster::Report;
 
-use super::super::audit_log;
-use crate::hostcheck::{self, HostProbe, LinuxProbe};
+use super::super::session::SessionArgs;
+use crate::hostcheck::{HostProbe, LinuxProbe};
 
 /// Arguments.
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The Tier 0 custody document (JSON).
-    #[arg(long)]
-    manifest: PathBuf,
-    /// Environment of this run (selects the CAs; `--degraded` is refused for
-    /// prod). The whole document is validated regardless.
-    #[arg(long)]
-    env: Env,
-    /// Tier 1 operator exports (`trust-ops roster export-operators`), one per
-    /// site, for the disjointness check. Required outside `--degraded`.
-    #[arg(long = "tier1-operators", num_args = 1.., value_name = "FILE")]
-    tier1_operators: Vec<PathBuf>,
-    /// sha256 the operators pinned for the manifest (compare it with the signed
-    /// commit). Required outside `--degraded`.
-    #[arg(long)]
-    manifest_sha256: Option<String>,
-    /// Bypass a failing host check, for tests only. Refused for prod.
-    #[arg(long)]
-    degraded: bool,
-    /// Directory for the per-ceremony audit file. Required outside
-    /// `--degraded`.
-    #[arg(long, requires = "actor")]
-    audit_dir: Option<PathBuf>,
-    /// Name recorded as the actor.
-    #[arg(long)]
-    actor: Option<String>,
+    #[command(flatten)]
+    session: SessionArgs,
 }
 
 /// Run the command.
@@ -59,199 +32,25 @@ pub fn run(args: &Args) -> ExitCode {
     }
 }
 
-/// An input file as loaded.
-struct Input {
-    path: PathBuf,
-    text: String,
-    sha256: Sha256Hex,
-}
-
-fn load(path: &Path) -> Result<Input, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let sha256 = Sha256Hex::of(text.as_bytes());
-    Ok(Input {
-        path: path.to_path_buf(),
-        text,
-        sha256,
-    })
-}
-
-fn require_outside_degraded(args: &Args) -> Result<(), String> {
-    if args.degraded {
-        return Ok(());
-    }
-    if args.manifest_sha256.is_none() {
-        return Err(
-            "--manifest-sha256 is required (compare the hash with the signed commit)".into(),
-        );
-    }
-    if args.tier1_operators.is_empty() {
-        return Err("--tier1-operators is required for the disjointness check".into());
-    }
-    if args.audit_dir.is_none() {
-        return Err("--audit-dir and --actor are required (every ceremony is audited)".into());
-    }
-    Ok(())
-}
-
 /// Returns whether the roster is valid; `Err` means the tool refused to run.
 fn execute(args: &Args, probe: &dyn HostProbe) -> Result<bool, String> {
-    require_outside_degraded(args)?;
-
-    let manifest = load(&args.manifest)?;
-    if let Some(pin) = &args.manifest_sha256 {
-        roster::verify_pin(manifest.text.as_bytes(), pin)
-            .map_err(|e| format!("{}: {e}", args.manifest.display()))?;
-    }
-    let host = hostcheck::run(probe);
-    let admission = hostcheck::admit(&host, Some(args.env), args.degraded)?;
-    for c in host.failures() {
-        eprintln!("warning host {}: {}", c.name, c.detail);
-    }
-
-    let t0: Tier0Manifest = tier0::parse(&manifest.text)
-        .map_err(|e| format!("{} does not parse: {e}", args.manifest.display()))?;
-    if t0.env(args.env).is_none() {
-        return Err(format!("the manifest defines no {:?} env", args.env));
-    }
-    let mut exports: Vec<(Input, Tier1Export)> = Vec::new();
-    for path in &args.tier1_operators {
-        let input = load(path)?;
-        let export = cross::parse_export(&input.text)
-            .map_err(|e| format!("{} does not parse: {e}", path.display()))?;
-        exports.push((input, export));
-    }
-
-    let mut log = match (&args.audit_dir, &args.actor) {
-        (Some(dir), Some(actor)) => Some(start_log(
-            args,
-            &t0,
-            &manifest,
-            &exports,
-            &host,
-            admission.degraded,
-            dir,
-            actor,
-        )?),
-        _ => None,
+    let mut session = args.session.open("tier0-validate", probe)?;
+    render(&session.report);
+    let verdict = if session.report.ok() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed
     };
-    if let Some((log, _)) = log.as_mut() {
-        record_inputs(log, &args.actor, &manifest, &exports, admission.degraded)?;
-    }
-
-    let mut report = tier0::validate(&t0);
-    let only: Vec<Tier1Export> = exports.into_iter().map(|(_, e)| e).collect();
-    let crossed = cross::check(&t0, &only);
-    report.errors.extend(crossed.errors);
-    report.warnings.extend(crossed.warnings);
-    render(&report);
-
-    if let Some((log, path)) = log.as_mut() {
-        let verdict = if report.ok() {
-            Outcome::Ok
-        } else {
-            Outcome::Failed
-        };
-        let detail = Detail::new()
-            .number("errors", report.errors.len() as u64)
-            .and_then(|d| d.number("warnings", report.warnings.len() as u64))
-            .map_err(|e| e.to_string())?;
-        log.append(
-            actor_name(&args.actor),
-            Action::RosterValidate,
-            &args.manifest.display().to_string(),
-            verdict,
-            None,
-            Some(detail),
-        )
+    let detail = Detail::new()
+        .number("errors", session.report.errors.len() as u64)
+        .and_then(|d| d.number("warnings", session.report.warnings.len() as u64))
         .map_err(|e| e.to_string())?;
+    let target = args.session.manifest.display().to_string();
+    session.record(Action::RosterValidate, &target, verdict, detail)?;
+    if let Some((_, path)) = &session.log {
         eprintln!("audit log: {}", path.display());
     }
-    Ok(report.ok())
-}
-
-fn actor_name(actor: &Option<String>) -> &str {
-    actor.as_deref().unwrap_or("unknown")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn start_log(
-    args: &Args,
-    t0: &Tier0Manifest,
-    manifest: &Input,
-    exports: &[(Input, Tier1Export)],
-    host: &hostcheck::HostReport,
-    degraded: bool,
-    dir: &Path,
-    actor: &str,
-) -> Result<(AuditLog, PathBuf), String> {
-    let failed: Vec<&str> = host.failures().map(|c| c.name).collect();
-    let mut header = Detail::new()
-        .text("tool_version", env!("CARGO_PKG_VERSION"))
-        .and_then(|d| d.text("tier", "0"))
-        .and_then(|d| d.text("env", &format!("{:?}", args.env).to_ascii_lowercase()))
-        .and_then(|d| d.flag("degraded", degraded))
-        .and_then(|d| {
-            d.text(
-                "host_check",
-                if failed.is_empty() { "pass" } else { "fail" },
-            )
-        })
-        .and_then(|d| d.text("host_check_failed", &failed.join(",")))
-        .and_then(|d| d.text("iso", "unchecked"))
-        .and_then(|d| d.sha256("tier0_sha256", &manifest.sha256))
-        .and_then(|d| d.number("tier1_exports", exports.len() as u64))
-        .map_err(|e| e.to_string())?;
-    for (i, (input, _)) in exports.iter().enumerate() {
-        header = header
-            .sha256(&format!("tier1_export_{i}_sha256"), &input.sha256)
-            .map_err(|e| e.to_string())?;
-    }
-    audit_log::start(dir, actor, &t0.root_of_trust, "tier0-validate", header)
-}
-
-fn record_inputs(
-    log: &mut AuditLog,
-    actor: &Option<String>,
-    manifest: &Input,
-    exports: &[(Input, Tier1Export)],
-    degraded: bool,
-) -> Result<(), String> {
-    let actor = actor_name(actor);
-    let mut files = vec![("tier0-manifest", manifest)];
-    files.extend(exports.iter().map(|(i, _)| ("tier1-operators", i)));
-    for (role, input) in files {
-        let detail = Detail::new()
-            .text("role", role)
-            .and_then(|d| d.sha256("sha256", &input.sha256))
-            .map_err(|e| e.to_string())?;
-        log.append(
-            actor,
-            Action::FileTransfer,
-            &input.path.display().to_string(),
-            Outcome::Ok,
-            None,
-            Some(detail),
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    if degraded {
-        log.append(
-            actor,
-            Action::Degraded,
-            "host-check",
-            Outcome::Ok,
-            None,
-            Some(
-                Detail::new()
-                    .flag("degraded", true)
-                    .map_err(|e| e.to_string())?,
-            ),
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    Ok(session.report.ok())
 }
 
 fn render(report: &Report) {
@@ -273,6 +72,9 @@ mod tests {
     use super::*;
     use crate::hostcheck::testing::Fake;
     use std::fs;
+    use std::path::PathBuf;
+    use trust_ops_core::audit::Sha256Hex;
+    use trust_ops_core::roster::Env;
 
     const ARMOR: &str =
         "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----";
@@ -295,9 +97,10 @@ mod tests {
         };
         format!(
             r#"{{"root_of_trust":"example","custodians":[{}],
-            "root":{{"threshold":5,"holders":[{}]}},
+            "root":{{"threshold":5,"holders":[{}],"card_policy":{{"touch":"on","min_pin_retries":3}}}},
             "envs":{{"dev":{{"transport":{{"threshold":3,"passphrase_layer":true,"holders":[{}]}}}},
-                     "prod":{{"transport":{{"threshold":3,"passphrase_layer":true,"holders":[{}]}}}}}}}}"#,
+                     "prod":{{"card_policy":{{"touch":"on","min_pin_retries":3}},
+                              "transport":{{"threshold":3,"passphrase_layer":true,"holders":[{}]}}}}}}}}"#,
             custodians.join(","),
             holders("5f0001"),
             holders("5f0002"),
@@ -325,13 +128,16 @@ mod tests {
         fs::write(&e, export_text).unwrap();
         let audit = dir.path().join("audit");
         let args = Args {
-            manifest: m,
-            env,
-            tier1_operators: vec![e],
-            manifest_sha256: pin.then(|| Sha256Hex::of(manifest.as_bytes()).as_str().to_owned()),
-            degraded,
-            audit_dir: Some(audit.clone()),
-            actor: Some("tester".into()),
+            session: SessionArgs {
+                manifest: m,
+                env,
+                tier1_operators: vec![e],
+                manifest_sha256: pin
+                    .then(|| Sha256Hex::of(manifest.as_bytes()).as_str().to_owned()),
+                degraded,
+                audit_dir: Some(audit.clone()),
+                actor: Some("tester".into()),
+            },
         };
         Setup {
             _dir: dir,
@@ -368,7 +174,7 @@ mod tests {
     #[test]
     fn a_wrong_pin_refuses_before_anything_is_written() {
         let mut s = setup(&doc(), &export(0x2001, "T1-1"), Env::Dev, false, true);
-        s.args.manifest_sha256 = Some("0".repeat(64));
+        s.args.session.manifest_sha256 = Some("0".repeat(64));
         assert!(execute(&s.args, &Fake::good()).is_err());
         assert!(!s.audit.exists());
     }
@@ -377,12 +183,12 @@ mod tests {
     fn the_pin_exports_and_audit_are_required_outside_degraded() {
         let mut s = setup(&doc(), &export(0x2001, "T1-1"), Env::Dev, false, false);
         assert!(execute(&s.args, &Fake::good()).is_err(), "no pin");
-        s.args.manifest_sha256 = Some(Sha256Hex::of(doc().as_bytes()).as_str().to_owned());
-        s.args.tier1_operators.clear();
+        s.args.session.manifest_sha256 = Some(Sha256Hex::of(doc().as_bytes()).as_str().to_owned());
+        s.args.session.tier1_operators.clear();
         assert!(execute(&s.args, &Fake::good()).is_err(), "no exports");
         let mut s = setup(&doc(), &export(0x2001, "T1-1"), Env::Dev, false, true);
-        s.args.audit_dir = None;
-        s.args.actor = None;
+        s.args.session.audit_dir = None;
+        s.args.session.actor = None;
         assert!(execute(&s.args, &Fake::good()).is_err(), "no audit");
     }
 

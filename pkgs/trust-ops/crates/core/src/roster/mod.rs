@@ -46,8 +46,13 @@ impl std::str::FromStr for Env {
     }
 }
 
-/// Minimum threshold for any offline CA (no pair collusion).
-pub const MIN_CA_THRESHOLD: u8 = 3;
+/// Minimum threshold for any offline CA (no pair collusion). The test-only
+/// `one-card-test` feature lowers it to 1.
+pub const MIN_CA_THRESHOLD: u8 = if cfg!(feature = "one-card-test") {
+    1
+} else {
+    3
+};
 /// Minimum unseal threshold for the OpenBao seal custodians.
 pub const MIN_UNSEAL_THRESHOLD: u8 = 2;
 
@@ -107,8 +112,14 @@ pub(crate) fn normalise_fingerprint(s: &str) -> Option<String> {
     }
 }
 
+/// `5fxxxx`, but not the ids the card uses itself: `5fc1xx` (NIST PIV objects,
+/// among them the certificates) and `5fffxx` (Yubico's).
 fn valid_piv_object(s: &str) -> bool {
-    s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()) && s[..2].eq_ignore_ascii_case("5f")
+    s.len() == 6
+        && s.bytes().all(|b| b.is_ascii_hexdigit())
+        && s[..2].eq_ignore_ascii_case("5f")
+        && !s[2..4].eq_ignore_ascii_case("c1")
+        && !s[2..4].eq_ignore_ascii_case("ff")
 }
 
 fn looks_armored_public_key(s: &str) -> bool {

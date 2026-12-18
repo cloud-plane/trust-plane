@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/bao", "crates/cli", "crates/tier0"]
+members = ["crates/core", "crates/bao", "crates/card", "crates/cli", "crates/tier0"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
+aws-lc-rs = "1"
 base64 = "0.22"
 getrandom = "0.3"
 hex = "0.4"

@@ -6,7 +6,11 @@
 # The offline tool must link no HTTP, TLS or SSH client: the tier boundary is
 # files only. This reads `Cargo.lock`, walks the dependency closure of the
 # `trust-ops-tier0` crate and fails if it reaches the online crate or a
-# network client crate. The behaviour of the binary (pinned validation, the
+# network client crate. Crypto primitive crates (`aws-lc-rs`) are deliberately
+# not listed: they open no connections, and the CA key path prefers the most
+# scrutinised implementation over a pure-Rust one. `pcsc` is not listed either:
+# it talks to the local `pcscd` socket for the cards (design 12.7), not to a
+# network. The behaviour of the binary (pinned validation, the
 # audit header, the refusals, degraded mode) is covered by its functional
 # tests in `crates/tier0/tests`, which run in the package build.
 { pkgs, ... }:
@@ -27,9 +31,8 @@ let
         # entries may carry a version suffix: "name 1.2.3 (registry...)"
         todo += [d.split(" ")[0] for d in pkgs.get(n, [])]
     banned = {
-        "trust-ops-bao", "rustls", "aws-lc-rs", "aws-lc-sys", "ring", "hyper",
-        "reqwest", "openssl", "openssl-sys", "native-tls", "ureq", "ssh2",
-        "russh", "tokio", "mio", "socket2",
+        "trust-ops-bao", "rustls", "hyper", "reqwest", "openssl", "openssl-sys",
+        "native-tls", "ureq", "ssh2", "russh", "tokio", "mio", "socket2",
     }
     if "trust-ops-tier0" not in pkgs:
         print("trust-ops-tier0 is not in Cargo.lock")

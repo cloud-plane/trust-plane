@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What `ca init` and `ca sign` share: which CA a run is about, its roster
+//! entry, its holders resolved against the custodian pool, and the creation of
+//! output files that never overwrite.
+
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use clap::{Args as ClapArgs, ValueEnum};
+use trust_ops_core::roster::Env;
+use trust_ops_core::roster::tier0::{CaRecord, CardPolicy, Tier0Manifest};
+
+/// Which CA a run is about.
+#[derive(Clone, Copy, ValueEnum, PartialEq, Eq, Debug)]
+pub enum Which {
+    /// The global root.
+    Root,
+    /// The env's transport CA.
+    Transport,
+    /// The env's optional admin CA.
+    Admin,
+}
+
+/// `dev`, `stage`, `prod`.
+pub fn env_name(env: Env) -> String {
+    format!("{env:?}").to_ascii_lowercase()
+}
+
+/// The CA's label and roster entry for `env`.
+pub fn select(t0: &Tier0Manifest, env: Env, which: Which) -> Result<(String, CaRecord), String> {
+    let name = env_name(env);
+    let envcas = t0
+        .env(env)
+        .ok_or_else(|| format!("the manifest defines no {name} env"))?;
+    match which {
+        Which::Root => Ok(("root".into(), t0.root.clone())),
+        Which::Transport => envcas
+            .transport
+            .clone()
+            .map(|r| (format!("{name}-transport"), r))
+            .ok_or_else(|| format!("{name} has no transport CA in the roster")),
+        Which::Admin => envcas
+            .admin
+            .clone()
+            .map(|r| (format!("{name}-admin"), r))
+            .ok_or_else(|| format!("{name} has no admin CA in the roster")),
+    }
+}
+
+/// The card policy the manifest sets for this CA: the root has its own, an
+/// env's transport and admin CAs share their env's.
+pub fn policy_for(t0: &Tier0Manifest, env: Env, which: Which) -> Result<CardPolicy, String> {
+    match which {
+        Which::Root => Ok(t0.root_policy()),
+        Which::Transport | Which::Admin => t0
+            .env_policy(env)
+            .ok_or_else(|| format!("the manifest defines no {} env", env_name(env))),
+    }
+}
+
+/// Read what a card reports and refuse it if it is weaker than `policy`. The
+/// check comes before the card is written to or sent a PIN.
+pub fn check_card(
+    card: &dyn crate::ca::card::Card,
+    policy: &CardPolicy,
+) -> Result<crate::ca::card::CardState, String> {
+    let state = card.state().map_err(|e| e.to_string())?;
+    crate::ca::card::enforce(card.serial(), &state, policy)?;
+    Ok(state)
+}
+
+/// What a card's object holds now: `None` when it was never written or is
+/// empty, else the sha256 of the content. A write replaces it, so every command
+/// that writes asks first.
+pub fn occupied(
+    card: &dyn crate::ca::card::Card,
+    object: &str,
+) -> Result<Option<trust_ops_core::audit::Sha256Hex>, String> {
+    use crate::ca::card::CardError;
+    match card.read_object(object) {
+        Ok(b) if b.is_empty() => Ok(None),
+        Ok(b) => Ok(Some(trust_ops_core::audit::Sha256Hex::of(&b))),
+        Err(CardError::NoObject { .. }) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The refusal for an object that already holds something.
+pub fn occupied_message(
+    serial: &str,
+    object: &str,
+    digest: &trust_ops_core::audit::Sha256Hex,
+) -> String {
+    format!(
+        "card {serial} object {object} already holds data (sha256 {}); writing replaces it for \
+         good, so rerun with --replace only if that share is meant to go",
+        digest.as_str()
+    )
+}
+
+/// A holder name becomes a file name.
+pub fn file_safe(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Create `path`, which must not exist, with `mode`.
+pub fn create_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A holder resolved against the custodian pool.
+pub struct Resolved<'a> {
+    /// Custodian name.
+    pub name: &'a str,
+    /// OpenPGP fingerprint.
+    pub fingerprint: &'a str,
+    /// Armored public key.
+    pub armor: &'a str,
+    /// Card serial.
+    pub serial: &'a str,
+    /// PIV object holding this CA's share.
+    pub piv_object: &'a str,
+}
+
+/// The holders of `rec`, in roster order.
+pub fn resolve<'a>(t0: &'a Tier0Manifest, rec: &'a CaRecord) -> Result<Vec<Resolved<'a>>, String> {
+    rec.holders
+        .iter()
+        .map(|h| {
+            let c = t0
+                .custodians
+                .iter()
+                .find(|c| c.name == h.name)
+                .ok_or_else(|| format!("holder {} is not a custodian", h.name))?;
+            if !file_safe(&h.name) {
+                return Err(format!(
+                    "holder name {:?} cannot be used as a file name",
+                    h.name
+                ));
+            }
+            Ok(Resolved {
+                name: &h.name,
+                fingerprint: &c.fingerprint,
+                armor: &c.public_key_armor,
+                serial: &c.card_serial,
+                piv_object: &h.piv_object,
+            })
+        })
+        .collect()
+}
+
+/// The holder key for each card serial, from the custodian pool.
+pub fn holder_keys(
+    t0: &Tier0Manifest,
+) -> std::collections::HashMap<String, crate::ca::card::HolderKey> {
+    t0.custodians
+        .iter()
+        .map(|c| {
+            (
+                c.card_serial.clone(),
+                crate::ca::card::HolderKey {
+                    fingerprint: c.fingerprint.clone(),
+                    armor: c.public_key_armor.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Whether, and for how long, to ask the operator to insert a card that is
+/// not in a reader. A fleet of cards is rarely plugged in at once.
+#[derive(ClapArgs, Debug, Clone)]
+pub struct WaitArgs {
+    /// Fail at once when a card is not inserted, instead of asking the
+    /// operator to insert it.
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Minutes to wait for each card to be inserted or removed.
+    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=240))]
+    pub wait_minutes: u64,
+}
+
+impl Default for WaitArgs {
+    fn default() -> Self {
+        Self {
+            no_wait: false,
+            wait_minutes: 15,
+        }
+    }
+}
+
+impl WaitArgs {
+    /// The wait, or `None` to fail at once.
+    pub fn duration(&self) -> Option<std::time::Duration> {
+        (!self.no_wait).then(|| std::time::Duration::from_secs(self.wait_minutes * 60))
+    }
+}
+
+/// The YubiKeys on this machine, with the operator prompted at the terminal.
+pub fn hardware(gpg: &Path, wait: &WaitArgs) -> crate::ca::hw::HwCards {
+    let cards = crate::ca::hw::HwCards::new(
+        crate::ca::gpg::Gpg::new(gpg),
+        std::rc::Rc::new(crate::ca::hw::TtyPrompt),
+    );
+    match wait.duration() {
+        Some(d) => cards.waiting(d),
+        None => cards,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_from_holder_names_are_restricted() {
+        assert!(file_safe("t0-1"));
+        for bad in ["", ".hidden", "a/b", "..", "a b", "a\\b"] {
+            assert!(!file_safe(bad), "{bad:?}");
+        }
+    }
+}

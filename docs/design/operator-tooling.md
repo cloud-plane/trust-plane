@@ -33,9 +33,10 @@ holds CA keys has no network capability at all.
   its sinks, secret types, Shamir, Argon2id/AEAD, the host-hardening module and
   the ceremony state machines. It is **frontend-agnostic** — no argv parsing, no
   `stdout`/`stderr`/TTY assumptions, no CLI framework.
-- `trust-ops-card` (lib) talks to the cards over PC/SC in-process (PIV and
-  OpenPGP applets) so behaviour is identical on Linux and macOS and no `gpg` or
-  `ykman` is found through `PATH`.
+- `trust-ops-card` (lib) talks to the cards' PIV applet over PC/SC in-process,
+  so behaviour is identical on Linux and macOS and no `ykman` is found through
+  `PATH`. The OpenPGP applet is reached through `gpg` and `scdaemon`, not here
+  (design 12.7).
 - `trust-ops-bao` (lib) is the OpenBao client and transports (rustls). It is
   linked **only** into the online binary.
 - `trust-ops` (bin, online) is a thin **clap** adapter for the Tier 1 commands
@@ -105,9 +106,12 @@ here). **Tier 1 (`trust-ops`, online):**
 
 **Tier 0 (`trust-ops-tier0`, offline):**
 
-- `ca init <root|transport|admin>` — generate the CA keypair in mlocked RAM,
-  split it per that CA's roster entry, PGP-wrap each share to the holder's
-  **Tier 0** key and stage it with `card write`; optionally AEAD-encrypt the key
+- `ca init <root|transport|admin>` — generate the CA keypair in memory (page
+  locking belongs to the host-hardening module; until it lands the host check
+  refuses swap and core dumps), split it per that CA's roster entry, PGP-wrap
+  each share to the holder's **Tier 0** key with `gpg` and stage it with `card
+  write`; the root self-signs, a transport or admin CA emits a CSR for the
+  root; optionally AEAD-encrypt the key
   first when the ceremony passphrase layer is enabled (design 4.1).
 - `ca sign <name>` — reconstruct only the named CA's key (the root only for the
   annual CA and intermediate signing), verify the quorum and the artifact hash
@@ -222,7 +226,14 @@ tiers have different scopes and different consumers:
   reference pool members by name, so the same people can serve several CAs with
   their own subset and threshold, and the PIV object is per CA because one
   card carries one object per share. `transport` is required per env, `admin`
-  is optional (design 12.9).
+  is optional (design 12.9). A **card policy** `{touch: off|on|fixed,
+  min_pin_retries: 1..3}` states what a share card must be set to: on the
+  `root` record for the root, on `envs.<env>` for that env's CAs (not on the
+  CA records). The root and `prod` must declare one with touch `on` or
+  `fixed`; `dev` and `stage` default to touch `off`, one retry. The OpenPGP
+  applet always asks for the PIN, so the PIN part of the policy is how many
+  tries must remain. The tool refuses a card weaker than the policy before it
+  sends the card a PIN or a share (A18).
 - **Tier 1 manifest** (per env and site; read by `trust-ops`): the OpenBao
   seal's custodian set (M-of-N, design 11.5) and the admins, each
   `{name, role, fingerprint, armored OpenPGP encryption-subkey public key,
@@ -280,8 +291,22 @@ and docs-lint for the citations above.
 (the repository's checks stay x86_64-linux only); the Tier 0 binary targets the
 ceremony ISO. Hardening differs per OS and lives in one module: `mlock`
 (RLIMIT_MEMLOCK limits on macOS), no core dumps (`setrlimit`), `PT_DENY_ATTACH`
-on macOS, a swap check on Linux. Cards are driven in-process over PC/SC, not
-through `gpg`/`ykman`. The `ssh` of the host is not used (design 12.9).
+on macOS, a swap check on Linux. PIV data objects on the cards are driven
+in-process over PC/SC, not through `ykman`; the OpenPGP wrapping and decryption
+of shares go through `gpg` (below). The `ssh` of the host is not used (design
+12.9).
+
+**Crypto choices.** CA keys, signing and CSR signature checks use AWS-LC
+(`aws-lc-rs`: FIPS 140-3 validated, fuzzed, partly formally verified), not
+pure-Rust curve crates, which have no comparable public audit. X.509 and
+PKCS#10 DER structures come from the `x509-cert` and `der` types, and the
+output is checked against `openssl` in a Nix interop check. Shares are wrapped
+by `gpg`, the most scrutinised OpenPGP implementation, run as a subprocess with
+a cleared environment, a fresh 0700 `GNUPGHOME` removed on every exit, no
+dirmngr or key lookup, the plaintext on stdin and the ciphertext on stdout, and
+the holder key pinned by fingerprint and limited to Curve25519 or P-384
+encryption subkeys. The offline closure check bans network and TLS crates (the
+tier boundary), not crypto crates.
 
 **Host check.** `trust-ops-tier0` probes the Linux host before it trusts any
 input: no network interface up (loopback excluded), no active swap, a zero

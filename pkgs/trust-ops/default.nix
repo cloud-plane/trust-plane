@@ -10,7 +10,14 @@
   lib,
   rustPlatform,
   cmake,
+  pkg-config,
+  pcsclite,
+  gnupg,
+  makeWrapper,
   crate ? "trust-ops",
+  # Build the offline binary with the software card simulator. Only the
+  # interop check does this; it is never a shipped package.
+  simulate ? false,
 }:
 let
   offline = crate == "trust-ops-tier0";
@@ -33,22 +40,50 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [
     "--package"
     crate
+  ]
+  ++ lib.optionals simulate [
+    "--features"
+    "simulate"
   ];
   cargoTestFlags =
     if offline then
       [
         "--package"
         crate
+        # the card layer's framing tests run here too: the offline package is
+        # the one that links it
+        "--package"
+        "trust-ops-card"
       ]
     else
       [
         "--workspace"
         "--exclude"
         "trust-ops-tier0"
+        "--exclude"
+        "trust-ops-card"
       ];
 
-  # rustls' aws-lc-rs provider (TLS 1.3 with post-quantum hybrid key exchange).
-  nativeBuildInputs = [ cmake ];
+  # The online binary: rustls' aws-lc-rs provider (TLS 1.3 with post-quantum
+  # hybrid key exchange). The offline one: AWS-LC for the CA key, and `gpg` for
+  # wrapping shares (design 12.7), found on a pinned PATH.
+  # The offline binary reaches the cards over PC/SC (libpcsclite talks to the
+  # local pcscd socket); the online one has no card access.
+  nativeBuildInputs = [
+    cmake
+  ]
+  ++ lib.optionals offline [
+    makeWrapper
+    pkg-config
+  ];
+  buildInputs = lib.optionals offline [ pcsclite ];
+  nativeCheckInputs = lib.optionals offline [ gnupg ];
+  postInstall = lib.optionalString offline ''
+    wrapProgram $out/bin/trust-ops-tier0 --prefix PATH : ${lib.makeBinPath [ gnupg ]}
+  '';
+  # The functional tests of `ca` run over the software card simulator; the
+  # shipped binary is built without it.
+  checkFeatures = lib.optionals offline [ "simulate" ];
   dontUseCmakeConfigure = true;
   # nixpkgs defaults aws-lc-sys to a system AWS-LC that is not provided here;
   # build the vendored source instead.

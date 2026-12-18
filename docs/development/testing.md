@@ -74,6 +74,44 @@ the verdict audited, an overlap exception that warns), and
 section refused, the identity-only export, no overwrite, no export from an
 invalid roster). The host check is unit-tested against a fake probe and a fake
 `/proc` and `/sys` tree, because a build sandbox is not a ceremony host.
+`crates/tier0/tests/ca_init.rs` drives `ca init` over the software card
+simulator (a `simulate` build, which the package build enables for its tests
+and the shipped binary does not have) with real `gpg` holder keys: the shares
+on the cards decrypt with the holders' keys, any threshold-sized quorum
+reconstructs exactly the key of the certificate, and a missing card, an RSA
+holder, an existing output, a passphrase layer, a wrong pin, an overlap or a
+card weaker than the manifest's card policy (touch off or cached, too few PIN
+tries, a blocked PIN) each leave nothing behind. `crates/tier0/tests/ca_sign.rs` drives `ca sign` against
+CAs made by `ca init`: the chain root → transport CA → node certificate
+verifies with each profile's extensions, and a stale card, a tampered object, a
+wrong PIN, too few cards, a weak card among the quorum, a record that names another generation or disagrees
+with the roster, tickets that do not match the request or the signer, a broken
+proof of possession, the wrong CA certificate and a repeated ticket are each
+refused with no certificate written; unit tests cover the reconstruction checks
+(another generation, header, duplicate share, wrong key). `trust-ops-tier0-ca`
+re-reads the same artifacts with `openssl` and `gpg`, independent of the tool's
+own parsers. `crates/tier0/tests/card_cmds.rs` drives `card write|read|attest`
+over the simulator: the round trip, a hash that is not the object's, a card
+that is not a custodian's, bad object names, an existing output.
+
+The card layer (`crates/card`) is tested against an in-memory PIV card that
+checks the framing a real card checks (chaining, TLV, the mutual management-key
+handshake, write authentication), and the AES step against the FIPS 197 vector.
+They run in the offline package's check (`trust-ops-tier0`), which links the crate.
+Tests against a real YubiKey are `#[ignore]`d and need `TRUST_OPS_HW_SERIAL`
+(and, for writing, `TRUST_OPS_HW_WRITE=1` and the management key; for the
+decrypt path, a holder key whose encryption subkey is on the card and its PIN);
+see the comments in `crates/card/tests/hardware.rs` and in `ca/gpg.rs` and
+`ca/hw.rs`. They are not part of the Nix checks, because the sandbox has no
+card. The `gnupg` the tests use is the dev shell's: the Ubuntu 2.4.8 `gpg` was
+seen to fail a software-key decrypt once `scdaemon` was installed, and the
+package pins the Nix one.
+A whole ceremony on one real card runs as `one_real_card_runs_init_and_sign_with_threshold_one`
+in `commands/ca/one_card.rs`. It needs `--features one-card-test`, which lowers
+the threshold floor to 1 (the roster validator and Shamir) and makes the Tier 0
+binary refuse prod; it is never in a release build. The test runs `ca init` and
+`ca sign` for a dev transport CA (so no touch setting changes), signs the CA's
+request with a software root, and restores the PIV object it wrote.
 `trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao in two
 modes. With the operator listener (trust pool: the operator's pinned
 self-signed certificate; the manifest names it as `operator_url`): a client

@@ -67,6 +67,15 @@ Tier 0 data (`tier0.cas`). That is wrong for four reasons:
   share.
 - `envs.<env>.transport` is required. `envs.<env>.admin` is optional (design
   12.10). The env keys are `prod`, `stage`, `dev`.
+- `card_policy` (`{touch: "off"|"on"|"fixed", min_pin_retries: 1..3}`) sits on
+  the `root` record and on each `envs.<env>` (shared by that env's transport
+  and admin CAs). It states the minimum settings of the holders' cards: the
+  touch flag of the OpenPGP decryption key, and how many PIN tries must be
+  left. The root and `prod` must declare one with touch `on` or `fixed`
+  (`E_CARD_POLICY`); `dev` and `stage` default to touch `off`, one retry. A
+  card that reports more touch than required passes; `cached` modes count as
+  `off`. There is no PIN switch, because the OpenPGP applet always asks for the
+  PIN to decrypt.
 - `degraded` is **not** a field of the document: it is a CLI flag only.
 
 **Tier 1 manifest** (per env and site) loses `tier0`. Everything else stays.
@@ -100,6 +109,7 @@ New rules:
 | `W_UNUSED_CUSTODIAN` | warning | A custodian belongs to no CA record. |
 | `E_ENV_TRANSPORT` | error | An env entry has no `transport` CA. |
 | `E_ENV_SET` | error | The document defines no env. |
+| `E_CARD_POLICY` | error | The root or `prod` has no `card_policy`, or one with touch `off`; `min_pin_retries` is outside 1..3; or a transport or admin record carries its own `card_policy` (it belongs on the env). |
 | `E_OVERLAP` | error | A custodian's name also appears in any Tier 1 export, with no matching `overlap_exceptions` entry. |
 | `E_OVERLAP_KEY`, `E_OVERLAP_CARD` | error | A fingerprint or card serial is shared between the tiers, exception or not. |
 | `W_OVERLAP_EXCEPTION` | warning | An excepted name overlap exists (audited; two cards required). |

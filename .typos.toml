@@ -2,3 +2,6 @@
 [default.extend-words]
 # TUI library named in the operator tooling design (design 12.1).
 ratatui = "ratatui"
+# Short for "fingerprint" in shell variables and environment names.
+FPR = "FPR"
+fpr = "fpr"

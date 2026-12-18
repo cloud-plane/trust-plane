@@ -29,9 +29,15 @@
   `unseal submit`, `node seal-status`) over VPN-direct mTLS with a software
   identity, and the offline `trust-ops-tier0` skeleton (`roster validate` with
   the pinned manifest, Tier 1 exports and audit header; `env check`; degraded
-  mode, refused for prod); still to build: `ca init` and `ca sign` over a
-  software card, the PC/SC card crate and `card write|read|attest`, the
-  ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
+  mode, refused for prod; `ca init` and `ca sign` over a software card: AWS-LC
+  key, shares wrapped by `gpg`, root self-signed, transport and admin CSRs,
+  public record, quorum reconstruction with generation and key checks,
+  certificates built from a ticket and a profile, audited), the PC/SC card crate
+  (`trust-ops-card`: PIV objects and the management-key handshake, tested
+  against an in-memory card and on a real YubiKey), decryption on the card
+  through `gpg` and `scdaemon`, and `card write|read|attest`; hardware spikes A17-A20 and A23 are
+  verified on a YubiKey 5 (firmware 5.8.0); still to build: the PIV signer for the
+  operator identity, the ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
   node certificate flow.
 - Forward audit logs off-host; session recording on bastions.
 - VM tests for `spire-db` (Patroni/etcd failover), `spire` (vault
@@ -65,6 +71,19 @@
   options, prod refusing `--degraded`, overlap and unknown-holder failures) and
   the Tier 1 export are covered by Rust functional tests that run in the
   `trust-ops` and `trust-ops-tier0` package builds.
+- `trust-ops-tier0-ca`: passes (host-side, no VM — `ca init` and `ca sign` over
+  the software card simulator, read by `openssl` (the chain root → transport CA
+  → node certificate verifies, the profiles' extensions are present, a SHA-256
+  request from `openssl req` is accepted, a ticket signs once; an occupied card
+  object, a wrongly named CA certificate and an unwritable output directory are
+  refused; holders can present their cards one at a time) and `gpg` (one
+  recipient per share, decrypts to the share header)). The functional tests
+  (`crates/tier0/tests/ca_init.rs`, `ca_sign.rs`: shares reconstruct the
+  certificate's key, a stale card, a tampered object, a wrong PIN, too few
+  cards, a forged record, ticket and request mismatches, an overlap and a card
+  weaker than the manifest's card policy (touch, PIN tries) each refused with
+  nothing written, the audit log carrying no share) run in the
+  `trust-ops-tier0` package build.
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init

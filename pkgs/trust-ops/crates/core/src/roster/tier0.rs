@@ -36,8 +36,52 @@ pub struct Custodian {
 pub struct Holder {
     /// Name of a `custodians` entry.
     pub name: String,
-    /// PIV data object id on the card, `5f0000`..`5fffff`.
+    /// PIV data object id on the card, `5f0000`..`5fffff` without `5fc1xx` and `5fffxx`, the
+    /// ids the card itself uses.
     pub piv_object: String,
+}
+
+/// How hard the holder's decryption key makes a physical touch (the OpenPGP
+/// applet's user-interaction flag, design assumption A18).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Touch {
+    /// No touch needed.
+    #[default]
+    Off,
+    /// A touch for every decryption.
+    On,
+    /// Like `on`, and the setting cannot be changed on the card.
+    Fixed,
+}
+
+/// What a share card must be set to before the tool sends it a PIN or a share.
+///
+/// The OpenPGP applet always asks for the PIN to decrypt, so there is no
+/// switch for it; the PIN part of the policy is how many tries must be left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardPolicy {
+    /// Minimum touch setting of the decryption key.
+    #[serde(default)]
+    pub touch: Touch,
+    /// PIN tries that must remain (1 to 3; a card at 0 is blocked).
+    #[serde(default = "default_min_pin_retries")]
+    pub min_pin_retries: u8,
+}
+
+fn default_min_pin_retries() -> u8 {
+    1
+}
+
+impl Default for CardPolicy {
+    /// What `dev` and `stage` get when the document says nothing.
+    fn default() -> Self {
+        Self {
+            touch: Touch::Off,
+            min_pin_retries: default_min_pin_retries(),
+        }
+    }
 }
 
 /// One offline CA's split.
@@ -51,6 +95,10 @@ pub struct CaRecord {
     pub passphrase_layer: bool,
     /// Holders, one share each.
     pub holders: Vec<Holder>,
+    /// Card policy of the **root** (required there). The transport and admin
+    /// CAs take theirs from their env; setting it on them is an error.
+    #[serde(default)]
+    pub card_policy: Option<CardPolicy>,
 }
 
 /// The CAs of one environment.
@@ -65,6 +113,10 @@ pub struct EnvCas {
     /// self-signed operator certificates and holds no such key.
     #[serde(default)]
     pub admin: Option<CaRecord>,
+    /// Card policy for this env's CAs. Required for `prod`; `dev` and `stage`
+    /// default to [`CardPolicy::default`].
+    #[serde(default)]
+    pub card_policy: Option<CardPolicy>,
 }
 
 /// A person allowed in both tiers, with a reason.
@@ -101,6 +153,20 @@ impl Tier0Manifest {
         self.envs.get(&env)
     }
 
+    /// The card policy of the root CA.
+    #[must_use]
+    pub fn root_policy(&self) -> CardPolicy {
+        self.root.card_policy.unwrap_or_default()
+    }
+
+    /// The card policy of `env`'s CAs, or `None` if the document has no such env.
+    #[must_use]
+    pub fn env_policy(&self, env: Env) -> Option<CardPolicy> {
+        self.envs
+            .get(&env)
+            .map(|cas| cas.card_policy.unwrap_or_default())
+    }
+
     /// Every CA record with its label, root first.
     fn records(&self) -> Vec<(String, &CaRecord)> {
         let mut out = vec![("root".to_owned(), &self.root)];
@@ -129,6 +195,7 @@ pub fn validate(m: &Tier0Manifest) -> Report {
     let mut r = Report::default();
     validate_pool(m, &mut r);
     validate_envs(m, &mut r);
+    validate_policies(m, &mut r);
     validate_records(m, &mut r);
     validate_exceptions(m, &mut r);
     r
@@ -188,6 +255,56 @@ fn validate_envs(m: &Tier0Manifest, r: &mut Report) {
                 "E_ENV_TRANSPORT",
                 format!("tier 0 {env:?}: the transport CA is missing"),
             );
+        }
+    }
+}
+
+/// The card policies: the root and prod must declare one with a touch
+/// requirement, every value is in range, and env CAs do not carry their own.
+fn validate_policies(m: &Tier0Manifest, r: &mut Report) {
+    fn range(r: &mut Report, label: &str, p: &CardPolicy) {
+        if !(1..=3).contains(&p.min_pin_retries) {
+            r.err(
+                "E_CARD_POLICY",
+                format!(
+                    "{label}: min_pin_retries {} is not between 1 and 3",
+                    p.min_pin_retries
+                ),
+            );
+        }
+    }
+    fn demand_touch(r: &mut Report, label: &str, p: Option<&CardPolicy>) {
+        match p {
+            None => r.err(
+                "E_CARD_POLICY",
+                format!("{label}: card_policy is required (touch `on` or `fixed`)"),
+            ),
+            Some(p) if p.touch == Touch::Off => r.err(
+                "E_CARD_POLICY",
+                format!("{label}: touch `off` is not allowed here, use `on` or `fixed`"),
+            ),
+            Some(_) => {}
+        }
+    }
+    demand_touch(r, "tier 0 root", m.root.card_policy.as_ref());
+    if let Some(p) = &m.root.card_policy {
+        range(r, "tier 0 root", p);
+    }
+    for (env, cas) in &m.envs {
+        let label = format!("tier 0 {env:?}").to_ascii_lowercase();
+        if *env == Env::Prod {
+            demand_touch(r, &label, cas.card_policy.as_ref());
+        }
+        if let Some(p) = &cas.card_policy {
+            range(r, &label, p);
+        }
+        for (kind, rec) in [("transport", &cas.transport), ("admin", &cas.admin)] {
+            if rec.as_ref().is_some_and(|rec| rec.card_policy.is_some()) {
+                r.err(
+                    "E_CARD_POLICY",
+                    format!("{label} {kind}: set card_policy on the env, not on the CA"),
+                );
+            }
         }
     }
 }
@@ -260,7 +377,7 @@ fn validate_records(m: &Tier0Manifest, r: &mut Report) {
                 r.err(
                     "E_PIV_OBJECT",
                     format!(
-                        "{label} {}: `{}` is not an id in 5f0000..5fffff",
+                        "{label} {}: `{}` is not an id in 5f0000..5fffff outside 5fc1xx and 5fffxx",
                         h.name, h.piv_object
                     ),
                 );
@@ -323,13 +440,20 @@ mod tests {
         })
     }
 
+    /// A root record carries the policy the root is required to declare.
+    fn root(mut record: serde_json::Value) -> serde_json::Value {
+        record["card_policy"] = serde_json::json!({ "touch": "fixed", "min_pin_retries": 3 });
+        record
+    }
+
     pub(crate) fn good() -> serde_json::Value {
         serde_json::json!({
             "root_of_trust": "example",
             "custodians": (1..=8).map(custodian).collect::<Vec<_>>(),
-            "root": ca(5, 8, "5f0001", false),
+            "root": root(ca(5, 8, "5f0001", false)),
             "envs": {
                 "prod": {
+                    "card_policy": { "touch": "on", "min_pin_retries": 3 },
                     "transport": ca(3, 8, "5f0002", true),
                     "admin": ca(3, 8, "5f0003", true)
                 },
@@ -420,6 +544,7 @@ mod tests {
     fn thresholds() {
         let mut v = good();
         v["envs"]["prod"]["transport"]["threshold"] = 2.into();
+        #[cfg(not(feature = "one-card-test"))]
         assert!(check(&v).has_error("E_THRESHOLD_LOW"));
         let mut v = good();
         v["root"]["threshold"] = 9.into();
@@ -433,7 +558,7 @@ mod tests {
     #[test]
     fn spare_and_passphrase_warnings() {
         let mut v = good();
-        v["root"] = ca(8, 8, "5f0001", false);
+        v["root"] = root(ca(8, 8, "5f0001", false));
         v["envs"]["stage"]["transport"]["passphrase_layer"] = false.into();
         let r = check(&v);
         assert!(r.ok(), "{:?}", r.errors);
@@ -444,6 +569,11 @@ mod tests {
     #[test]
     fn piv_objects_are_in_range_and_not_reused_across_cas() {
         let mut v = good();
+        for reserved in ["5fc105", "5FC102", "5fff01", "5fffff"] {
+            let mut r = good();
+            r["root"]["holders"][0]["piv_object"] = reserved.into();
+            assert!(check(&r).has_error("E_PIV_OBJECT"), "{reserved}");
+        }
         v["root"]["holders"][0]["piv_object"] = "5e0001".into();
         assert!(check(&v).has_error("E_PIV_OBJECT"));
         let mut v = good();
@@ -466,5 +596,97 @@ mod tests {
         let mut v = good();
         v["overlap_exceptions"] = serde_json::json!([{"name": "t0-1", "reason": " "}]);
         assert!(check(&v).has_error("E_EXCEPTION_REASON"));
+    }
+
+    #[test]
+    fn the_root_and_prod_must_declare_a_card_policy_with_touch() {
+        let mut v = good();
+        v["root"].as_object_mut().unwrap().remove("card_policy");
+        assert!(check(&v).has_error("E_CARD_POLICY"), "root without one");
+        let mut v = good();
+        v["root"]["card_policy"]["touch"] = "off".into();
+        assert!(check(&v).has_error("E_CARD_POLICY"), "root with touch off");
+        let mut v = good();
+        v["envs"]["prod"]
+            .as_object_mut()
+            .unwrap()
+            .remove("card_policy");
+        assert!(check(&v).has_error("E_CARD_POLICY"), "prod without one");
+        let mut v = good();
+        v["envs"]["prod"]["card_policy"]["touch"] = "off".into();
+        assert!(check(&v).has_error("E_CARD_POLICY"), "prod with touch off");
+        // `on` and `fixed` both satisfy the requirement
+        for touch in ["on", "fixed"] {
+            let mut v = good();
+            v["envs"]["prod"]["card_policy"]["touch"] = touch.into();
+            assert!(check(&v).ok(), "{touch}");
+        }
+    }
+
+    #[test]
+    fn stage_and_dev_may_say_nothing_and_get_the_default() {
+        let m = parse(&good().to_string()).unwrap();
+        assert!(m.envs[&Env::Stage].card_policy.is_none());
+        let p = m.env_policy(Env::Stage).unwrap();
+        assert_eq!(p, CardPolicy::default());
+        assert_eq!((p.touch, p.min_pin_retries), (Touch::Off, 1));
+        assert_eq!(m.env_policy(Env::Dev), None, "no such env");
+        assert_eq!(m.root_policy().touch, Touch::Fixed);
+        assert_eq!(m.env_policy(Env::Prod).unwrap().min_pin_retries, 3);
+        // an explicit weaker setting is fine outside prod
+        let mut v = good();
+        v["envs"]["stage"]["card_policy"] = serde_json::json!({ "touch": "off" });
+        assert!(check(&v).ok());
+    }
+
+    #[test]
+    fn pin_retries_are_between_one_and_three() {
+        for bad in [0u8, 4, 255] {
+            let mut v = good();
+            v["envs"]["prod"]["card_policy"]["min_pin_retries"] = bad.into();
+            assert!(check(&v).has_error("E_CARD_POLICY"), "prod {bad}");
+            let mut v = good();
+            v["root"]["card_policy"]["min_pin_retries"] = bad.into();
+            assert!(check(&v).has_error("E_CARD_POLICY"), "root {bad}");
+            let mut v = good();
+            v["envs"]["stage"]["card_policy"] = serde_json::json!({ "min_pin_retries": bad });
+            assert!(check(&v).has_error("E_CARD_POLICY"), "stage {bad}");
+        }
+        for ok in [1u8, 2, 3] {
+            let mut v = good();
+            v["envs"]["prod"]["card_policy"]["min_pin_retries"] = ok.into();
+            assert!(check(&v).ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_ca_record_in_an_env_cannot_carry_its_own_policy() {
+        let mut v = good();
+        v["envs"]["prod"]["transport"]["card_policy"] = serde_json::json!({ "touch": "off" });
+        let r = check(&v);
+        assert!(r.has_error("E_CARD_POLICY"), "{:?}", r.errors);
+        let mut v = good();
+        v["envs"]["prod"]["admin"]["card_policy"] = serde_json::json!({ "touch": "fixed" });
+        assert!(check(&v).has_error("E_CARD_POLICY"));
+    }
+
+    #[test]
+    fn policy_values_are_strict() {
+        for bad in [
+            serde_json::json!({ "touch": "cached" }),
+            serde_json::json!({ "touch": "ON" }),
+            serde_json::json!({ "touch": true }),
+            serde_json::json!({ "pin": "off" }),
+            serde_json::json!({ "min_pin_retries": "3" }),
+        ] {
+            let mut v = good();
+            v["envs"]["stage"]["card_policy"] = bad.clone();
+            assert!(parse(&v.to_string()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn touch_levels_are_ordered() {
+        assert!(Touch::Off < Touch::On && Touch::On < Touch::Fixed);
     }
 }

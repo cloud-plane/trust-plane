@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Test-only: lets a CA have threshold 1, so one real card can run a whole
+# ceremony. The tier 0 binaries built with it refuse prod.
+one-card-test = []
+
 [dependencies]
 base64.workspace = true
 getrandom.workspace = true

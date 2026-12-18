@@ -133,6 +133,9 @@
               cargo
               rustc
               clippy
+              pkg-config
+              pcsclite
+              gnupg
               rustfmt
             ]
             ++ lib.optional (

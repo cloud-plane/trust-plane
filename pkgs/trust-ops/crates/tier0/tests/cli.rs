@@ -34,11 +34,13 @@ fn document() -> Value {
             "name": format!("t0-{i}"), "fingerprint": format!("{:040X}", 0x1000 + i),
             "public_key_armor": ARMOR, "card_serial": format!("T0-{i}")
         })).collect::<Vec<_>>(),
-        "root": {"threshold": 5, "holders": holders("5f0001")},
+        "root": {"threshold": 5, "holders": holders("5f0001"),
+                 "card_policy": {"touch": "on", "min_pin_retries": 3}},
         "envs": {
             "dev": {"transport": {"threshold": 3, "passphrase_layer": true,
                                   "holders": holders("5f0002")}},
-            "prod": {"transport": {"threshold": 3, "passphrase_layer": true,
+            "prod": {"card_policy": {"touch": "on", "min_pin_retries": 3},
+                     "transport": {"threshold": 3, "passphrase_layer": true,
                                    "holders": holders("5f0003")}}
         }
     })
@@ -230,6 +232,8 @@ fn a_wrong_pin_refuses_before_any_file_is_written() {
     assert!(!b.audit_dir("a").exists());
 }
 
+// the one-card test build refuses prod before this rule is reached
+#[cfg(not(feature = "one-card-test"))]
 #[test]
 fn degraded_is_refused_for_prod_and_for_a_missing_env() {
     let b = Bench::new();
@@ -283,6 +287,40 @@ fn an_unknown_holder_fails_the_run_and_the_verdict_is_audited() {
             .unwrap()
             .contains(r#""outcome":"failed""#)
     );
+}
+
+#[test]
+fn a_root_or_prod_without_a_card_policy_fails_the_run_for_any_env() {
+    // the whole document is validated, so a weak prod fails a dev run too
+    let mut no_prod = document();
+    no_prod["envs"]["prod"]
+        .as_object_mut()
+        .unwrap()
+        .remove("card_policy");
+    let mut no_root = document();
+    no_root["root"]
+        .as_object_mut()
+        .unwrap()
+        .remove("card_policy");
+    let mut touch_off = document();
+    touch_off["root"]["card_policy"]["touch"] = "off".into();
+    for (what, doc) in [
+        ("prod without a policy", no_prod),
+        ("root without a policy", no_root),
+        ("root with touch off", touch_off),
+    ] {
+        let b = Bench::with(&doc, &export("op1", "T1-1"));
+        let o = b.validate("dev", "audit", &["--degraded"]);
+        assert!(!o.status.success(), "{what}");
+        assert!(
+            stdout(&o).contains("E_CARD_POLICY"),
+            "{what}: {}",
+            stdout(&o)
+        );
+    }
+    // dev and stage need none
+    let b = Bench::with(&document(), &export("op1", "T1-1"));
+    assert!(b.validate("dev", "audit", &["--degraded"]).status.success());
 }
 
 #[test]
