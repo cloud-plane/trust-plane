@@ -113,12 +113,21 @@ artifacts do not depend on these items.
 - **A24.** OpenBao accepts a second listener with
   `tls_require_and_verify_client_cert = true` and a distinct
   `tls_client_ca_file`, enforced in the TLS handshake while the node is
-  **sealed** (so `sys/unseal` and `init` are reachable only with an admin-CA
-  client certificate). **Verified** on OpenBao 2.7.3 (software certificates)
-  by the `bao-operator-listener` check: a missing or wrong-CA certificate is
-  refused while sealed, an admin-CA certificate is accepted, `init` and the
-  threshold unseal work through it. The second listener needs its own
-  `cluster_address`.
+  **sealed** (so `sys/unseal` and `init` are reachable only with a certificate
+  from that trust pool). **Verified** on OpenBao 2.7.3 (software certificates,
+  a CA as the pool) by the `bao-operator-listener` check: a missing or
+  wrong-CA certificate is refused while sealed, a certificate from the pool's
+  CA is accepted, `init` and the threshold unseal work through it. The second
+  listener needs its own `cluster_address`. This is the mechanism of the
+  optional operator listener (design 12.9) and of the admin-CA hardening.
+- **A27.** A **self-signed leaf** certificate placed directly in
+  `tls_client_ca_file` is accepted as a client certificate (a chain of one), a
+  different self-signed certificate with the same CN is refused, and OpenBao
+  cert auth accepts the same leaf registered as a pinned certificate with
+  `allowed_common_names`. Expected from Go's `crypto/x509` (a candidate that is
+  in the pool verifies as a chain of length one), **not yet verified**: the
+  `bao-operator-listener` check must gain a pinned-leaf case before the
+  baseline's operator certificates rest on it.
 - **A25.** A P-384 PIV key in slot 9a generated on-card with PIN and touch
   policies `ALWAYS` is attestable (`ykman piv keys attest`), and signs a TLS
   1.3 handshake through the PIV applet over PC/SC (the Rust card crate) on the

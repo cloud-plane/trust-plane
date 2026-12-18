@@ -36,7 +36,7 @@ key material; no recovery below a full rollover) and B as the heavier option.
 Parameters a deployer may vary **within** A′ without leaving the design:
 
 - the split threshold M-of-N, per CA (proposed: eight custodians, root 5-of-8,
-  transport and admin CAs 3-of-8 — open item 9 in design 10, recorded per CA
+  transport CA 3-of-8 — open item 9 in design 10, recorded per CA
   in the roster);
 - the signing path: RAM-software signing is the default; importing the
   recombined key into a dedicated touch-always signing token is the open
@@ -73,14 +73,16 @@ setting (`passphrase_layer`), off by default.
 - A re-share moves ciphertext shares and leaves the passphrase unchanged;
   rotating the passphrase needs a full reconstruction and a new split.
 
-## Other offline CAs: transport and admin
+## Other offline CAs: transport and (optionally) admin
 
-The Bao transport CA and the admin CA follow the same generate-and-stage and
-signing procedures with their own roster record: each has its own keypair, split,
-threshold and PIV object ID per card, so a signing session reconstructs only the
-CA needed. They are signed by the root in the annual ceremony (renewal re-signs
-the same key). Mid-year sessions — a new operator's admin certificate, a replaced
-node's transport certificate — need that CA's quorum; collect CSRs and batch them
+The Bao transport CA follows the same generate-and-stage and signing procedures
+with its own roster record: its own keypair, split, threshold and PIV object ID
+per card, so a signing session reconstructs only the CA needed. It is signed by
+the root in the annual ceremony (renewal re-signs the same key). The baseline has
+no admin CA: operator certificates are self-signed on the cards and pinned in the
+roster (design 12.9). Under the admin-CA hardening the admin CA follows this same
+procedure with its own record. Mid-year sessions — a replaced node's transport
+certificate, and with an admin CA a new operator — collect CSRs and batch them
 into one session. The signer validates each CSR against the roster and policy
 and applies name constraints, EKUs, TTL and the CA flag itself, and the person
 being enrolled never counts toward their own certificate's quorum (design
@@ -153,7 +155,8 @@ paper, no files, no disk copies, no escrow archive (design 4.1).
 
 ## Ceremony: signing
 
-Annual intermediate signing, transport and admin CA renewal, and rollover
+Annual intermediate signing, transport CA renewal (and admin CA renewal under
+that hardening), and rollover
 signing all follow the same shape (the hierarchy and the name constraints of
 what gets signed: design 4.1):
 

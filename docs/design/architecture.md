@@ -14,8 +14,8 @@ parts of this design.
 ```text
 TIER 0  OFFLINE (ceremonies only)
   Root CA (P-384, Shamir M-of-N, design 4.1 A′)      Escrow of unseal key U (3-of-5)
-  Bao-transport CA, admin CA                          PCR-policy signing key (HSM)
-        | signs intermediates, transport and admin certs (annual)
+  Bao-transport CA (admin CA: optional hardening)     PCR-policy signing key (HSM)
+        | signs intermediates, transport certs (annual)
         v
 TIER 1  trust plane, 3 bare-metal NixOS hosts (lanzaboote, TPM 2.0)
   OpenBao (ONE Raft HA cluster)

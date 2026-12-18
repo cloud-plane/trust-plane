@@ -42,10 +42,11 @@ companion.
 
 Two more host-side checks follow the same shape. `bao-operator-listener`
 (assumption A24) proves, against a **sealed** node, that a second listener
-with `tls_require_and_verify_client_cert` and the admin CA as client CA refuses
-a missing certificate and a valid certificate from the transport CA, accepts an
-admin-CA certificate, and carries `init` and the threshold unseal, while the
-ordinary listener needs no client certificate. `bao-pgp-key-types` (assumption
+with `tls_require_and_verify_client_cert` and a client CA refuses a missing
+certificate and a valid certificate from the transport CA, accepts a
+certificate from that CA, and carries `init` and the threshold unseal, while
+the ordinary listener needs no client certificate. The pinned-leaf case the
+baseline relies on (A27) is not covered yet. `bao-pgp-key-types` (assumption
 A26) proves that `init -pgp-keys` wraps shares to RSA-4096, Curve25519 and NIST
 P-384 recipients, each holder opens their own artifact to the 66-hex share, and
 two shares unseal; it also records the artifact sizes (644, 213 and 277 bytes).
