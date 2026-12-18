@@ -36,6 +36,16 @@ pub fn kind_of(env: Env, which: Which) -> CaKind {
     }
 }
 
+/// What a run on `which` acts on: the root is global, so it counts as prod
+/// for every gate.
+pub fn scope_of(which: Which) -> crate::commands::session::Scope<'static> {
+    use crate::commands::session::Scope;
+    match which {
+        Which::Root => Scope::Root,
+        Which::Transport | Which::Admin => Scope::Env,
+    }
+}
+
 /// The CA's label and roster entry for `env`.
 pub fn select(t0: &Tier0Manifest, env: Env, which: Which) -> Result<(String, CaRecord), String> {
     let name = env_name(env);

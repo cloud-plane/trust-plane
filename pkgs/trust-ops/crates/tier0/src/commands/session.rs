@@ -8,10 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::Args as ClapArgs;
+use clap::{Args as ClapArgs, ValueHint};
 use trust_ops_core::audit::{Action, AuditLog, Detail, Outcome, Sha256Hex};
 use trust_ops_core::roster::cross::{self, Tier1Export};
-use trust_ops_core::roster::tier0::{self, Tier0Manifest};
+use trust_ops_core::roster::tier0::{self, CaKind, Tier0Manifest};
 use trust_ops_core::roster::{self, Env, Report};
 
 use super::audit_log;
@@ -21,7 +21,7 @@ use crate::hostcheck::{self, HostProbe};
 #[derive(ClapArgs)]
 pub struct SessionArgs {
     /// The Tier 0 custody document (JSON).
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::FilePath)]
     pub manifest: PathBuf,
     /// Environment of this run (selects the CAs; `--degraded` is refused for
     /// prod). The whole document is validated regardless.
@@ -40,7 +40,7 @@ pub struct SessionArgs {
     pub degraded: bool,
     /// Directory for the per-ceremony audit file. Required outside
     /// `--degraded`.
-    #[arg(long, requires = "actor")]
+    #[arg(long, requires = "actor", value_hint = ValueHint::DirPath)]
     pub audit_dir: Option<PathBuf>,
     /// Name recorded as the actor.
     #[arg(long)]
@@ -67,6 +67,61 @@ pub fn load(path: &Path) -> Result<Input, String> {
         text,
         sha256,
     })
+}
+
+/// What a command acts on, which decides how strict its gates are.
+///
+/// `--env` selects the CAs of a run, but the root is global: it signs every
+/// env's transport CA, prod included. So a run that touches the root counts as
+/// prod for every gate (`--degraded`, the simulator and the one-card build are
+/// refused), whatever `--env` says.
+#[derive(Debug, Clone, Copy)]
+pub enum Scope<'a> {
+    /// Nothing beyond `--env`.
+    Env,
+    /// The root CA.
+    Root,
+    /// One PIV object of one card: the root's if it is where a root holder's
+    /// share lives.
+    Object {
+        /// The card's serial.
+        serial: &'a str,
+        /// The PIV object.
+        object: &'a str,
+    },
+}
+
+impl Scope<'_> {
+    /// The env the gates are applied for.
+    #[must_use]
+    pub fn effective_env(self, t0: &Tier0Manifest, env: Env) -> Env {
+        let root = match self {
+            Self::Env => false,
+            Self::Root => true,
+            Self::Object { serial, object } => t0.root.holders.iter().any(|h| {
+                h.piv_object_for(CaKind::Root).eq_ignore_ascii_case(object)
+                    && t0
+                        .custodians
+                        .iter()
+                        .any(|c| c.name == h.name && c.card_serial == serial)
+            }),
+        };
+        if root { Env::Prod } else { env }
+    }
+}
+
+/// The simulator build's own test hook: with this set, a run on the root is
+/// gated as its `--env` says, so the functional tests can run root ceremonies
+/// on simulated cards. It exists only in a `simulate` build, which is never
+/// shipped; every other build refuses `--degraded` for the root without
+/// condition. The one-card build never honours it. The unit tests, which call
+/// the commands in-process with a stub host, run the root as their `--env`
+/// says; the refusal itself is tested through the binary.
+#[must_use]
+pub fn simulated_root_allowed() -> bool {
+    cfg!(test)
+        || (cfg!(all(feature = "simulate", not(feature = "one-card-test")))
+            && std::env::var_os("TRUST_OPS_SIMULATED_ROOT_OK").is_some())
 }
 
 /// A running ceremony: the trusted inputs and the open audit log.
@@ -105,10 +160,26 @@ impl SessionArgs {
     /// Open the session: provenance, host gate, parsing, audit header and the
     /// validation verdict. `operation` names the audit file.
     pub fn open(&self, operation: &str, probe: &dyn HostProbe) -> Result<Session, String> {
+        self.open_scoped(operation, probe, Scope::Env, false)
+    }
+
+    /// [`Self::open`] for a command that acts on `scope`. `ceremony` is set
+    /// by the commands that read or write cards: a binary built with the
+    /// software card simulator refuses them for prod and for the root.
+    pub fn open_scoped(
+        &self,
+        operation: &str,
+        probe: &dyn HostProbe,
+        scope: Scope<'_>,
+        ceremony: bool,
+    ) -> Result<Session, String> {
         // every command opens a session, so none of them can run prod with the
         // test-only threshold floor
         if cfg!(feature = "one-card-test") && self.env == Env::Prod {
             return Err("a binary built with the one-card test threshold refuses prod".into());
+        }
+        if cfg!(feature = "simulate") && ceremony && self.env == Env::Prod {
+            return Err("a binary built with the software card simulator refuses prod".into());
         }
         self.require_outside_degraded()?;
 
@@ -117,14 +188,37 @@ impl SessionArgs {
             roster::verify_pin(manifest.text.as_bytes(), pin)
                 .map_err(|e| format!("{}: {e}", self.manifest.display()))?;
         }
+        let t0: Tier0Manifest = tier0::parse(&manifest.text)
+            .map_err(|e| format!("{} does not parse: {e}", self.manifest.display()))?;
+        // the gates run for the env the scope counts as: the root is prod
+        let gate = scope.effective_env(&t0, self.env);
+        let rooted = gate != self.env;
+        let hatch = rooted && simulated_root_allowed();
+        if rooted && !hatch {
+            let why = "it signs every env, so it always counts as prod";
+            if self.degraded {
+                return Err(format!("--degraded is refused for the root CA: {why}"));
+            }
+            if cfg!(feature = "one-card-test") {
+                return Err(format!(
+                    "a binary built with the one-card test threshold refuses the root CA: {why}"
+                ));
+            }
+            if cfg!(feature = "simulate") && ceremony {
+                return Err(format!(
+                    "a binary built with the software card simulator refuses the root CA: {why}"
+                ));
+            }
+        }
         let host = hostcheck::run(probe);
-        let admission = hostcheck::admit(&host, Some(self.env), self.degraded)?;
+        let admission = hostcheck::admit(
+            &host,
+            Some(if hatch { self.env } else { gate }),
+            self.degraded,
+        )?;
         for c in host.failures() {
             eprintln!("warning host {}: {}", c.name, c.detail);
         }
-
-        let t0: Tier0Manifest = tier0::parse(&manifest.text)
-            .map_err(|e| format!("{} does not parse: {e}", self.manifest.display()))?;
         if t0.env(self.env).is_none() {
             return Err(format!("the manifest defines no {:?} env", self.env));
         }
@@ -301,5 +395,48 @@ mod one_card_tests {
         };
         let err = args.open("test", &Fake::good()).err().unwrap();
         assert!(err.contains("refuses prod"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    fn t0() -> Tier0Manifest {
+        let person = |i: u32| {
+            serde_json::json!({
+                "name": format!("t0-{i}"), "fingerprint": format!("{:040X}", i),
+                "public_key_armor": "x", "card_serial": format!("T0-{i}")
+            })
+        };
+        let holders = |names: &[&str]| -> Vec<serde_json::Value> {
+            names
+                .iter()
+                .map(|n| serde_json::json!({"name": n}))
+                .collect()
+        };
+        let mut moved = holders(&["t0-2"]);
+        moved[0]["piv_object"] = "5f0042".into();
+        let doc = serde_json::json!({
+            "root_of_trust": "x", "custodians": [person(1), person(2), person(3)],
+            "root": {"threshold": 1, "holders": [holders(&["t0-1"])[0].clone(), moved[0].clone()]},
+            "envs": {"dev": {"transport": {"threshold": 1, "holders": holders(&["t0-3"])}}}
+        });
+        tier0::parse(&doc.to_string()).unwrap()
+    }
+
+    #[test]
+    fn the_root_and_only_the_roots_objects_count_as_prod() {
+        let t0 = t0();
+        assert_eq!(Scope::Env.effective_env(&t0, Env::Dev), Env::Dev);
+        assert_eq!(Scope::Root.effective_env(&t0, Env::Dev), Env::Prod);
+        let at = |serial, object| Scope::Object { serial, object }.effective_env(&t0, Env::Dev);
+        assert_eq!(at("T0-1", "5f0100"), Env::Prod, "the derived root object");
+        assert_eq!(at("T0-1", "5F0100"), Env::Prod, "case does not matter");
+        assert_eq!(at("T0-2", "5f0042"), Env::Prod, "an override");
+        assert_eq!(at("T0-2", "5f0100"), Env::Dev, "the override moved it");
+        assert_eq!(at("T0-3", "5f0100"), Env::Dev, "not a root holder");
+        assert_eq!(at("T0-1", "5f0111"), Env::Dev, "another CA's object");
+        assert_eq!(at("OTHER", "5f0100"), Env::Dev, "another card");
     }
 }

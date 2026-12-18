@@ -24,7 +24,7 @@ use super::super::audit_log::now_ms;
 use super::super::session::{Input, Session, SessionArgs, load};
 use super::common::{
     WaitArgs, Which, check_card, create_file, env_name, file_safe, hardware, holder_keys, kind_of,
-    policy_for, resolve, select,
+    policy_for, resolve, scope_of, select,
 };
 use crate::ca::card::{Card, CardError, CardSet, Wanted};
 #[cfg(feature = "simulate")]
@@ -136,10 +136,9 @@ pub(super) fn execute(
     cards: &mut dyn CardSet,
     now_secs: u64,
 ) -> Result<(), String> {
-    if cfg!(feature = "simulate") && args.session.env == trust_ops_core::roster::Env::Prod {
-        return Err("a binary built with the software card simulator refuses prod".into());
-    }
-    let mut session = args.session.open("tier0-ca-sign", probe)?;
+    let mut session = args
+        .session
+        .open_scoped("tier0-ca-sign", probe, scope_of(args.ca), true)?;
     if session.log.is_none() {
         return Err("--audit-dir and --actor are required (every ceremony is audited)".into());
     }

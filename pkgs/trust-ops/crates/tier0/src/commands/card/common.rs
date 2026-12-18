@@ -9,7 +9,7 @@ use trust_ops_core::audit::{Action, Detail, Outcome, Sha256Hex};
 
 use crate::ca::card::{Card, CardSet, Wanted};
 use crate::commands::ca::{WaitArgs, hardware, holder_keys};
-use crate::commands::session::{Session, SessionArgs};
+use crate::commands::session::{Scope, Session, SessionArgs};
 use crate::hostcheck::HostProbe;
 
 /// Which card and which object, plus where the cards come from.
@@ -54,12 +54,13 @@ pub fn open(
     probe: &dyn HostProbe,
     cards: &mut dyn CardSet,
 ) -> Result<(Session, Box<dyn Card>), String> {
-    if cfg!(feature = "simulate") && target.session.env == trust_ops_core::roster::Env::Prod {
-        return Err("a binary built with the software card simulator refuses prod".into());
-    }
     // the same rule on every backend: a PIV data object is `5fxxxx`
     trust_ops_card::ObjectId::parse(&target.object).map_err(|e| e.to_string())?;
-    let mut session = target.session.open(operation, probe)?;
+    let scope = Scope::Object {
+        serial: &target.serial,
+        object: &target.object,
+    };
+    let mut session = target.session.open_scoped(operation, probe, scope, true)?;
     if session.log.is_none() {
         return Err("--audit-dir and --actor are required (every ceremony is audited)".into());
     }

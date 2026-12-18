@@ -111,7 +111,10 @@ in `commands/ca/one_card.rs`. It needs `--features one-card-test`, which lowers
 the threshold floor to 1 (the roster validator and Shamir) and makes the Tier 0
 binary refuse prod; it is never in a release build. The test runs `ca init` and
 `ca sign` for a dev transport CA (so no touch setting changes), signs the CA's
-request with a software root, and restores the PIV object it wrote.
+request with a software root, and restores the PIV object it wrote. A run on
+the root is gated as prod whatever `--env` says, so `--degraded` is refused
+for it; the functional tests run the simulator's root ceremonies with the
+`TRUST_OPS_SIMULATED_ROOT_OK` hook, which only a `simulate` build reads.
 `trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao in two
 modes. With the operator listener (trust pool: the operator's pinned
 self-signed certificate; the manifest names it as `operator_url`): a client

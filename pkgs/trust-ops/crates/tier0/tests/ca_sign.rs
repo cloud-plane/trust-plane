@@ -681,3 +681,13 @@ fn an_unwritable_output_directory_is_refused_before_any_card_is_read() {
     assert!(!o.status.success());
     assert_eq!(reads(&t), before, "no card was read");
 }
+
+#[test]
+fn signing_with_the_root_is_gated_as_prod_whatever_env_says() {
+    let mut p = Pki::new();
+    let inputs = p.root_signs_transport(|_| {});
+    p.b.hook = false;
+    let o = p.b.sign("root", "dev", &inputs, &[]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("root CA"), "{}", stderr(&o));
+}

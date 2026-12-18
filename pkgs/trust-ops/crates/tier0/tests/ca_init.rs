@@ -265,6 +265,7 @@ fn a_wrong_pin_or_an_overlap_stops_before_the_cards_are_touched() {
 fn the_audit_options_are_required_and_prod_is_refused_in_a_simulated_build() {
     let b = Bench::new();
     let o = Command::new(env!("CARGO_BIN_EXE_trust-ops-tier0"))
+        .env(ROOT_HOOK, "1")
         .args(["ca", "init", "--ca", "root", "--env", "dev", "--manifest"])
         .arg(&b.manifest)
         .args(["--degraded", "--out"])
@@ -464,4 +465,39 @@ fn every_ca_of_a_holder_has_its_own_object_on_the_card() {
         let object = fs::read(b.cards().join(format!("T0-1/objects/{obj}"))).unwrap();
         assert!(split_tag(&object).0.contains(&format!("ca={ca} ")), "{ca}");
     }
+}
+
+/// `--env` selects the CAs of a run, but the root signs every env's transport CA:
+/// a run on the root is gated as prod whatever `--env` says. Without the
+/// simulator's test hook, `--degraded` is refused for it.
+#[test]
+fn the_root_counts_as_prod_whatever_env_says() {
+    let mut b = Bench::new();
+    b.hook = false;
+    let o = b.init("root", "dev", &[]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("--degraded is refused for the root CA")
+            || err.contains("refuses the root CA"),
+        "{err}"
+    );
+    assert_nothing_written(&b);
+    // a transport CA is gated by its env, so the same run is fine
+    let o = b.init("transport", "dev", &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// The card commands cannot know a share is the root's, so the object says:
+/// the one the roster gives a root holder on that card.
+#[test]
+fn a_card_command_on_the_roots_object_is_gated_as_prod() {
+    let mut b = Bench::new();
+    b.hook = false;
+    let o = b.card("read", "T0-1", "5f0100", &["--out", "/dev/null"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("root CA"), "{}", stderr(&o));
+    // another object of the same card is not the root's
+    let o = b.card("read", "T0-1", "5f0111", &["--out", "/dev/null"]);
+    assert!(!stderr(&o).contains("root CA"), "{}", stderr(&o));
 }

@@ -216,7 +216,7 @@ fn a_share_on_the_card_is_replaced_with_replace_alone() {
     let write = |f: &std::path::Path, extra: &[&str]| {
         let mut args = vec!["--file", f.to_str().unwrap()];
         args.extend_from_slice(extra);
-        b.card("write", "T0-1", "5f0100", &args)
+        b.card("write", "T0-1", "5f0111", &args)
     };
     assert!(write(&one, &[]).status.success());
     let refused = write(&two, &[]);

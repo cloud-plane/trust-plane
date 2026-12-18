@@ -33,6 +33,10 @@ pkgs.runCommand "trust-ops-tier0-ca"
   ''
     set -euo pipefail
     export HOME=$TMPDIR GNUPGHOME=$TMPDIR/gpg
+    # The build is the simulator's, and the sandbox is no ceremony host: the
+    # simulator's own hook lets it run the root with --degraded, which every
+    # other build refuses (the root counts as prod).
+    export TRUST_OPS_SIMULATED_ROOT_OK=1
     mkdir -m 700 "$GNUPGHOME"
     gpg_opts=(--batch --no-tty --pinentry-mode loopback --passphrase "")
 

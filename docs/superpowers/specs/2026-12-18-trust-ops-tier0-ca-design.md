@@ -330,6 +330,14 @@ ceremony's artifacts.
   order among the cards present: a card it never asks for is never read, so
   the card policy binds the cards used, not every holder's. The simulator
   never waits.
+- **The root counts as prod.** `--env` selects a run's CAs, but the root
+  signs every env's transport CA. A run on the root, and a `card` command on
+  an object that holds a root holder's share, is gated as prod whatever
+  `--env` says: `--degraded` is refused, the simulator and one-card builds are
+  refused, and the pin, the Tier 1 exports and the audit are required. The one
+  exception is a test hook (`TRUST_OPS_SIMULATED_ROOT_OK`) that exists only in
+  a `simulate` build, which is never shipped; the one-card build never honours
+  it. Real-hardware testing of the root therefore needs a ceremony host.
 - **One-card test build** (`--features one-card-test`): the threshold floor
   (roster validator, Shamir) drops to 1 so one real card can run a whole
   ceremony. `Session::open` refuses prod for every command in such a build,

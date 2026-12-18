@@ -181,6 +181,8 @@ pub struct Bench {
     pub manifest: PathBuf,
     pub export: PathBuf,
     pub pin: String,
+    /// Whether commands carry the simulator's root hook (see `ROOT_HOOK`).
+    pub hook: bool,
 }
 
 impl Bench {
@@ -200,6 +202,7 @@ impl Bench {
             dir,
             manifest,
             export: export_path,
+            hook: true,
         };
         fs::create_dir(b.cards()).unwrap();
         for i in 1..=HOLDERS {
@@ -230,6 +233,7 @@ impl Bench {
     /// `ca init <ca> --env <env>` with every input.
     pub fn init(&self, ca: &str, env: &str, extra: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_trust-ops-tier0"))
+            .envs(self.hook.then_some((ROOT_HOOK, "1")))
             .args(["ca", "init", "--ca", ca, "--env", env, "--manifest"])
             .arg(&self.manifest)
             .arg("--tier1-operators")
@@ -250,6 +254,7 @@ impl Bench {
     /// `ca sign` with every input; `extra` may repeat an option to override it.
     pub fn sign(&self, ca: &str, env: &str, t: &SignInputs, extra: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_trust-ops-tier0"))
+            .envs(self.hook.then_some((ROOT_HOOK, "1")))
             .args(["ca", "sign", "--ca", ca, "--env", env, "--manifest"])
             .arg(&self.manifest)
             .arg("--tier1-operators")
@@ -283,6 +288,7 @@ impl Bench {
     /// `card <sub> --serial <serial> --object <object>` with the session inputs.
     pub fn card(&self, sub: &str, serial: &str, object: &str, extra: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_trust-ops-tier0"))
+            .envs(self.hook.then_some((ROOT_HOOK, "1")))
             .args(["card", sub, "--env", "dev", "--manifest"])
             .arg(&self.manifest)
             .arg("--tier1-operators")
@@ -316,6 +322,10 @@ pub fn mode(p: &Path) -> u32 {
 pub fn only_log(dir: &Path) -> PathBuf {
     fs::read_dir(dir).unwrap().next().unwrap().unwrap().path()
 }
+
+/// The simulator build's test hook that lets the functional tests run the
+/// root with `--degraded`. A run without it is gated as prod (see `Scope`).
+pub const ROOT_HOOK: &str = "TRUST_OPS_SIMULATED_ROOT_OK";
 
 /// What `ca init` must not have left behind.
 pub fn assert_nothing_written(b: &Bench) {
