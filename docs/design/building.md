@@ -38,7 +38,7 @@ parts of this design.
   step runs in-process in the ceremony tool's mlocked memory (design 12.4),
   never through a shell-out that would place the key in a file or another
   process. Signing (annual intermediate
-  signing, transport and admin CA renewal, rollover) is a ceremony on the
+  signing, transport CA renewal, rollover) is a ceremony on the
   air-gapped signing machine: verify the quorum approvals, export the M
   ciphertext objects, decrypt each on-card with the holder's PIN into
   mlocked buffers, recombine, sign, and wipe — software signing, because
@@ -59,10 +59,11 @@ parts of this design.
   — load-bearing for the share cards; A17/A18 harden the object layer and
   do not gate the ceremony. Custody and the refresh
   cadence across the 10-year validity: design 7.6 and assumption A22.
-- **Other offline CAs:** the Bao transport CA and the admin CA (1 year each,
-  signed by the root) use the same Option A′ with **their own** split, threshold
-  and PIV object per card — proposed 3-of-8, since they are signed rarely and
-  mid-year sessions (a new operator, a replaced node) must stay feasible. The
+- **Other offline CAs:** the Bao transport CA (1 year, signed by the root) uses
+  the same Option A′ with **its own** split, threshold and PIV object per card —
+  proposed 3-of-8, since it is signed rarely and mid-year sessions (a replaced
+  node) must stay feasible. An admin CA with the same custody is the documented
+  next hardening, not part of the baseline (design 12.9). The
   Tier 0 custodians and the Tier 1 operators are **disjoint sets**; a person in
   both (an explicit exception) holds two physical cards, one per tier (design
   12.5, 12.10). Signing reconstructs only the CA needed; the signer applies name
@@ -106,7 +107,7 @@ parts of this design.
 ```text
 Offline Root (10y)
  |- Bao transport CA (offline, 1y)       Bao TLS + node client certs
- |- Admin CA (offline, 1y)               human admin client certs
+ |- Admin CA (offline, 1y, optional)     human admin client certs (next hardening)
  |- pki-infra intermediate (1y, in Bao)  PostgreSQL, etcd, SPIRE-to-DB clients
  |- pki-operators intermediate (1y, in Bao)  human operator certs (<= 8 h)
  '- pki-spire intermediate (1y, in Bao)  SPIRE UpstreamAuthority

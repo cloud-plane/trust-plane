@@ -68,6 +68,8 @@
       # --- For downstream repositories ---------------------------------------
       # `lib.mkFleet { nodes, extraModules, ... }`: see docs/development/consuming.md.
       lib.mkFleet = import ./lib/mkFleet.nix { inherit lib self inputs; };
+      # `lib.mkOperatorTrust { pkgs, manifest, certs }`: the pinned operator pool.
+      lib.mkOperatorTrust = import ./lib/mkOperatorTrust.nix { inherit lib; };
 
       templates.fleet = {
         path = ./templates/fleet;

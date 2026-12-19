@@ -55,11 +55,20 @@ operator's token. Therefore:
   (Raft peers between the three nodes, plus the VPN operator pools), separate
   from `bastionSources`, which gates SSH on 22 only. `openFirewall = true`
   in the Tier 1 profile is a placeholder to tighten (design 4.2).
-- Put operator unseal on a second, operator-only listener that requires an
-  admin-CA client certificate (the operator's PIV 9a certificate), so that even
-  an allowed source needs a valid card; it is enforced in the TLS handshake and
-  so also while sealed (design 12.9, assumption A24). The existing listener stays
-  for nodes, SPIRE and CI.
+- The baseline sends `unseal` to the ordinary listener with no client
+  certificate: the share is the credential, so an exposed `sys/unseal` leaks
+  nothing, and the exposure is a nuisance (garbage shares, `reset`) from sources
+  already inside `apiSources`. `sys/init` is the sharper edge, because the first
+  caller on an uninitialised node picks the recipient keys; a node found
+  already initialised during a ceremony is treated as failed and rebuilt
+  (design 12.9).
+- **Optional hardening:** put operator unseal on a second, operator-only
+  listener that requires a pinned operator certificate (the operator's PIV 9a
+  certificate from the roster), so that even an allowed source needs a valid
+  card; it is enforced in the TLS handshake and so also while sealed (design
+  12.9, assumptions A24 and A27). The existing listener stays for nodes, SPIRE
+  and CI. A site that wants enrolment without a configuration deploy per
+  operator can later add an admin CA (design 12.9).
 - Rate-limit and alert unseal attempts and seal-status changes (design 7.7).
   OpenBao cannot audit `sys/unseal` while sealed, so attribution comes from
   host, bastion and VPN logs plus helper logging.

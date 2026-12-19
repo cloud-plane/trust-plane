@@ -42,20 +42,37 @@ companion.
 
 Two more host-side checks follow the same shape. `bao-operator-listener`
 (assumption A24) proves, against a **sealed** node, that a second listener
-with `tls_require_and_verify_client_cert` and the admin CA as client CA refuses
-a missing certificate and a valid certificate from the transport CA, accepts an
-admin-CA certificate, and carries `init` and the threshold unseal, while the
-ordinary listener needs no client certificate. `bao-pgp-key-types` (assumption
+with `tls_require_and_verify_client_cert` and a client CA refuses a missing
+certificate and a valid certificate from the transport CA, accepts a
+certificate from that CA, and carries `init` and the threshold unseal, while
+the ordinary listener needs no client certificate. A third listener whose
+trust pool is one pinned self-signed leaf (A27) accepts that certificate while
+sealed and refuses a same-CN impostor and an unpinned CA-signed certificate,
+and OpenBao cert auth logs the pinned leaf in and refuses the impostor. `bao-pgp-key-types` (assumption
 A26) proves that `init -pgp-keys` wraps shares to RSA-4096, Curve25519 and NIST
 P-384 recipients, each holder opens their own artifact to the 66-hex share, and
 two shares unseal; it also records the artifact sizes (644, 213 and 277 bytes).
-`trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao with the
-operator listener: a refused client without a certificate, `ceremony init` with
+`openbao-operator-option` evaluates the root OpenBao module and asserts that the
+operator listener is absent by default, renders as a second listener requiring
+a client certificate (its own ports, trust pool as a systemd credential,
+firewall ports) when enabled, never changes the ordinary API listener, and that
+enabling it without a trust pool is an assertion failure.
+`operator-trust` builds the trust pool with `lib.mkOperatorTrust`: only pinned
+operators' certificates, pins with colons or upper case accepted, a mismatching
+certificate or a CA certificate fails the build, a missing, extra or empty set
+fails evaluation, and `lib.mkFleet` `operatorTrustFile` enables the listener.
+`trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao in two
+modes. With the operator listener (trust pool: the operator's pinned
+self-signed certificate; the manifest names it as `operator_url`): a client
+without a certificate refused by the tool, `ceremony init` with
 Curve25519 recipients (ciphertext artifacts, key-free manifest, a second init
 refused, owner-only artifact and audit modes, a reserved operator name
 refused before any file exists), a holder-decrypted share piped to `unseal submit` on stdin through the
 threshold, junk and ciphertext refused before the network, and the per-ceremony
-audit logs verifying with no secret in them and tampering detected.
+audit logs verifying with no secret in them and tampering detected. In the
+baseline mode a second node with only the ordinary listener takes `ceremony
+init`, a refused re-init and the threshold unseal with no client certificate at
+all, and its audit log records identity `none`.
 
 ## How a test is wired
 

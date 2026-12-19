@@ -25,10 +25,15 @@ in
   # matrix plus threshold unseal pin the protocol end to end.
   bao-init-pgp = import ./bao-init-pgp.nix { inherit pkgs; };
 
-  # Operator listener (design 12.9, A24): a second listener requiring an
-  # admin-CA client certificate, enforced while the node is sealed. Host-side,
-  # no VM.
+  # Operator listener (design 12.9, A24, A27): a second listener requiring a
+  # client certificate from a CA pool or a pinned self-signed leaf, enforced
+  # while the node is sealed. Host-side, no VM.
   bao-operator-listener = import ./bao-operator-listener.nix { inherit pkgs; };
+
+  # Operator-listener module option (design 12.9): off by default, rendered
+  # config when enabled, assertion without a trust pool. Evaluation only.
+  openbao-operator-option = import ./openbao-operator-option.nix args;
+  operator-trust = import ./operator-trust.nix args;
 
   # OpenPGP recipient key types accepted by `init -pgp-keys` (A26): RSA-4096,
   # Curve25519, NIST P-384. Host-side, no VM.
