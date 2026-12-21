@@ -83,6 +83,10 @@ pub fn gf_inv(a: u8) -> u8 {
     result
 }
 
+/// Smallest threshold. A threshold of 1 is no secret sharing at all; only the
+/// test-only `dev` feature allows it.
+const MIN_K: usize = if cfg!(feature = "dev") { 1 } else { 2 };
+
 /// Split `secret` into `n` shares with threshold `k`, drawing randomness from
 /// the operating system.
 ///
@@ -104,7 +108,7 @@ pub fn split_with(
     k: usize,
     rng: &mut dyn FnMut(&mut [u8]) -> Result<(), ShamirError>,
 ) -> Result<Vec<Share>, ShamirError> {
-    if !(2..=255).contains(&k) || k > n || n > 255 {
+    if !(MIN_K..=255).contains(&k) || k > n || n > 255 {
         return Err(ShamirError::Params { k, n });
     }
     if secret.is_empty() {
@@ -141,7 +145,7 @@ pub fn split_with(
 /// # Errors
 /// On fewer than two shares, duplicate or zero `x`, or unequal lengths.
 pub fn combine(shares: &[Share]) -> Result<Secret, ShamirError> {
-    if shares.len() < 2 {
+    if shares.len() < MIN_K {
         return Err(ShamirError::Malformed("need at least two shares"));
     }
     let len = shares[0].y.len();
@@ -282,6 +286,7 @@ mod tests {
     #[test]
     fn parameter_and_set_errors() {
         let s = Secret::new(vec![1, 2, 3]);
+        #[cfg(not(feature = "dev"))]
         assert_eq!(
             split(&s, 3, 1).unwrap_err(),
             ShamirError::Params { k: 1, n: 3 }
@@ -310,7 +315,17 @@ mod tests {
             },
         ];
         assert!(matches!(combine(&dup), Err(ShamirError::Malformed(_))));
+        #[cfg(not(feature = "dev"))]
         assert!(matches!(combine(&dup[..1]), Err(ShamirError::Malformed(_))));
+    }
+
+    /// The test-only feature allows a threshold of one: the share is the secret.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_threshold_of_one_round_trips() {
+        let s = Secret::new(vec![4, 5, 6]);
+        let shares = split(&s, 1, 1).unwrap();
+        assert_eq!(combine(&shares).unwrap().expose(), s.expose());
     }
 
     #[test]

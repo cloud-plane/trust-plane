@@ -23,13 +23,22 @@
   `operatorTrustFile` turns the listener on fleet-wide; both are pinned by
   `operator-trust`. Still to do: a VM run with the option enabled.
 - `trust-ops` Rust workspace (design 12), landed so far: core (roster
-  validation, audit chain, Shamir, secrets, armor) and the online CLI
-  (`roster validate`, `audit verify`, `ceremony init`, `unseal submit`,
-  `node seal-status`) over VPN-direct mTLS with a software identity; still to
-  build: offline `trust-ops-tier0` and online
-  `trust-ops` binaries over a shared core, per-ceremony audit log with
-  pluggable sinks, card-share custody for the root and transport CAs,
-  operator enrolment and node certificate flow.
+  validation of the split Tier 0 custody document and Tier 1 manifest, the
+  disjointness export, audit chain, Shamir, secrets, armor), the online CLI
+  (`roster validate|export-operators`, `audit verify`, `ceremony init`,
+  `unseal submit`, `node seal-status`) over VPN-direct mTLS with a software
+  identity, and the offline `trust-ops-tier0` skeleton (`roster validate` with
+  the pinned manifest, Tier 1 exports and audit header; `env check`; degraded
+  mode, refused for prod; `ca init` and `ca sign` over a software card: AWS-LC
+  key, shares wrapped by `gpg`, root self-signed, transport and admin CSRs,
+  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card), quorum reconstruction with generation and key checks,
+  certificates built from a ticket and a profile, audited), the PC/SC card crate
+  (`trust-ops-card`: PIV objects and the management-key handshake, tested
+  against an in-memory card and on a real YubiKey), decryption on the card
+  through `gpg` and `scdaemon`, and `card write|read|attest|list|clear`; hardware spikes A17-A20 and A23 are
+  verified on a YubiKey 5 (firmware 5.8.0); still to build: the PIV signer for the
+  operator identity, the ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
+  node certificate flow.
 - Forward audit logs off-host; session recording on bastions.
 - VM tests for `spire-db` (Patroni/etcd failover), `spire` (vault
   UpstreamAuthority).
@@ -56,6 +65,28 @@
   operator listener (the optional hardening, pinned certificate); wrapped init, encrypted artifacts,
   stdin unseal, audit chain). Software client identity; the PIV-card signer is
   not built.
+- `trust-ops-tier0-offline`: passes (host-side, no VM — no network crate in the
+  offline binary's dependency closure). The binary's behaviour (pinned Tier 0
+  validation with an audited header, refusals without the pin, exports or audit
+  options, overlap and unknown-holder failures) and the Tier 1 export are
+  covered by Rust functional tests. The shipped `trust-ops-tier0` build has no
+  `--degraded` and no `--cards` option, and its package build tests that; the
+  tests that need those options run in the dev build of `trust-ops-tier0-ca`.
+- `trust-ops-tier0-ca`: passes (host-side, no VM — `ca init` and `ca sign` over
+  software cards (the dev build), read by `openssl` (the chain root → transport CA
+  → node certificate verifies, the profiles' extensions are present, a SHA-256
+  request from `openssl req` is accepted, a ticket signs once; an occupied card
+  object, a wrongly named CA certificate and an unwritable output directory are
+  refused; holders can present their cards one at a time; a share's PIV object is derived
+  from its CA and carries a tag line, and foreign data is replaced only with its
+  own flag) and `gpg` (one
+  recipient per share, decrypts to the share header)). The functional tests
+  (`crates/tier0/tests/ca_init.rs`, `ca_sign.rs`: shares reconstruct the
+  certificate's key, a stale card, a tampered object, a wrong PIN, too few
+  cards, a forged record, ticket and request mismatches, an overlap and a card
+  weaker than the manifest's card policy (touch, PIN tries) each refused with
+  nothing written, the audit log carrying no share) run in this check's dev
+  build.
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init
