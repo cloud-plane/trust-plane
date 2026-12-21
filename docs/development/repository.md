@@ -6,20 +6,20 @@ weight: 2
 
 ## Repository map
 
-| Path                    | What it is                                                                                                                                |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `flake.nix`             | The whole build: inputs, `nixosModules`, `packages`, `devShells`, `formatter`, `nixosConfigurations`, `colmenaHive`, `checks`             |
-| `flake.lock`            | Locked inputs (nixpkgs `nixos-26.05`, lanzaboote, colmena). Commit it; update with `nix flake update`                                     |
-| `modules/`              | Reusable NixOS modules: `trust.*` options. Importable by any NixOS system (ours or external)                                              |
-| `hosts/`                | The reference Tier 1 fleet: three nodes, hardware and site placeholders, built with `lib.mkFleet`. Feeds `nixosConfigurations` **and** the colmena hive |
-| `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                    |
-| `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](../consuming/)                                                           |
-| `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                        |
-| `pkgs/trust-ops/`       | Rust workspace for the operator tooling (design 12): `trust-ops-core` (roster, audit chain, Shamir, secrets), the online `trust-ops` CLI and the offline `trust-ops-tier0` CLI (a separate package, no network crates); `cargo test` runs in the package builds |
-| `tests/`                | NixOS VM tests, `lib/pki.nix`, the playground and a real-TPM smoke script                                                                 |
-| `book/`                 | mdBook wiring for `docs/`: `SUMMARY.md`, `book.toml`, `default.nix` (stages + builds), `lint.sh`                                          |
-| `docs/`                 | Design docs (`docs/design/`, section numbers are global), developer guide (`docs/development/`), `docs/ROADMAP.md`                        |
-| `.github/`              | `workflows/ci.yml` and `dependabot.yml`                                                                                                   |
+| Path                    | What it is                                                                                                                                                                                                                                                                                |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `flake.nix`             | The whole build: inputs, `nixosModules`, `packages`, `devShells`, `formatter`, `nixosConfigurations`, `colmenaHive`, `checks`                                                                                                                                                             |
+| `flake.lock`            | Locked inputs (nixpkgs `nixos-26.05`, lanzaboote, colmena). Commit it; update with `nix flake update`                                                                                                                                                                                     |
+| `modules/`              | Reusable NixOS modules: `trust.*` options. Importable by any NixOS system (ours or external)                                                                                                                                                                                              |
+| `hosts/`                | The reference Tier 1 fleet: three nodes, hardware and site placeholders, built with `lib.mkFleet`. Feeds `nixosConfigurations` **and** the colmena hive                                                                                                                                   |
+| `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                                                                                                                                                                    |
+| `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](../consuming/)                                                                                                                                                                                                           |
+| `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                                                                                                                                                                        |
+| `pkgs/trust-ops/`       | Rust workspace for the operator tooling (design 12): `trust-ops-core` (roster, audit chain, Shamir, secrets, the shared `[LEVEL]` log), the online `trust-ops` CLI ([reference](tier1-cli.md)) and the offline `trust-ops-tier0` CLI (a separate package, no network crates); `cargo test` runs in the package builds |
+| `tests/`                | NixOS VM tests, `lib/pki.nix`, the playground and a real-TPM smoke script                                                                                                                                                                                                                 |
+| `book/`                 | mdBook wiring for `docs/`: `SUMMARY.md`, `book.toml`, `default.nix` (stages + builds), `lint.sh`                                                                                                                                                                                          |
+| `docs/`                 | Design docs (`docs/design/`, section numbers are global), developer guide (`docs/development/`), `docs/ROADMAP.md`                                                                                                                                                                        |
+| `.github/`              | `workflows/ci.yml` and `dependabot.yml`                                                                                                                                                                                                                                                   |
 
 ## Flake inputs
 
@@ -76,8 +76,8 @@ Any module can be imported standalone via the flake (`nixosModules.tpm-unseal`,
 modules are decoupled: they do not import each other; they coordinate through
 `trust.*` options and through a systemd ordering contract: anything that needs
 secrets or the trust-plane network orders itself after `openbao-unseal.service`
-(design 4.3). Every option is listed in the generated
-generated options reference (`options.md` in the built site).
+(design 4.3). Every option is listed in the generated generated options
+reference (`options.md` in the built site).
 
 ## Module interactions (the runtime merge)
 
@@ -146,21 +146,20 @@ Per node, `mkFleet` merges, in order:
 3. `self.nixosModules.tier1` (`modules/tier1-profile.nix`): shared Tier 1
    settings: `system.stateVersion` (a `mkDefault`), lanzaboote with the `sbctl`
    PKI bundle at `/var/lib/sbctl`, systemd initrd, no swap (secrets must not be
-   swapped), all trust-plane services enabled with their TLS/ceremony paths,
-   and the `deploy` account + sudo rules used by colmena from the CI runner.
-   It carries **no** administrators or networks,
+   swapped), all trust-plane services enabled with their TLS/ceremony paths, and
+   the `deploy` account + sudo rules used by colmena from the CI runner. It
+   carries **no** administrators or networks,
 4. a per-node attrset: `networking.hostName`, `trust.tier1Nodes` (all nodes),
    `trust.openbaoRoot.joinPeers` (bootstrap node: none; others: the bootstrap),
    and `trust.spireDb.nodes` (host name -> address),
 5. the caller's `extraModules`: for the reference fleet,
-   `hosts/hardware-placeholder.nix` (`mkDefault` file systems and host
-   platform, replaced by each machine's generated hardware config) and
+   `hosts/hardware-placeholder.nix` (`mkDefault` file systems and host platform,
+   replaced by each machine's generated hardware config) and
    `hosts/site-placeholder.nix` (the `REPLACE-ME` accounts and the bastion
    network),
 6. the node's own `modules`.
 
 `fleet.colmena` adds `meta.nixpkgs` (required by colmena) plus per-node
-`deployment` blocks (`targetHost`, `targetUser = "deploy"`,
-`tags = [ "tier1" ]` plus the node's tags). Addresses are placeholders until the
-management network is final (see design 7.5). To add a node, see
-[Extending](../extending/).
+`deployment` blocks (`targetHost`, `targetUser = "deploy"`, `tags = [ "tier1" ]`
+plus the node's tags). Addresses are placeholders until the management network
+is final (see design 7.5). To add a node, see [Extending](../extending/).

@@ -35,13 +35,17 @@ in
   openbao-operator-option = import ./openbao-operator-option.nix args;
   operator-trust = import ./operator-trust.nix args;
 
+  # `lib.mkInventory` (design 12.5): the roster derived from the fleet, accepted
+  # by `trust-ops roster validate` and by `mkOperatorTrust`. Host-side, no VM.
+  inventory = import ./inventory.nix args;
+
   # OpenPGP recipient key types accepted by `init -pgp-keys` (A26): RSA-4096,
   # Curve25519, NIST P-384. Host-side, no VM.
   bao-pgp-key-types = import ./bao-pgp-key-types.nix { inherit pkgs; };
 
   # `trust-ops` Tier 1 CLI against a real OpenBao: mTLS operator listener,
   # wrapped init, artifacts, stdin unseal, audit logs. Host-side, no VM.
-  trust-ops-e2e = import ./trust-ops-e2e.nix { inherit pkgs; };
+  trust-ops-e2e = import ./trust-ops-e2e.nix args;
 
   # Packaging property of the offline `trust-ops-tier0` binary: no network
   # crate in its dependency closure. Its behaviour is tested in Rust

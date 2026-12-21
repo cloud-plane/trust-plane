@@ -12,9 +12,13 @@
 //!
 //! `error` and `warn` say something is wrong, `info` tells the operator what
 //! is happening. Every level is always printed: the screen is the ceremony
-//! transcript, and what it holds must not depend on a log setting. Continuation lines of a multi-line message are indented under the
-//! first. Colour is used only on a terminal and never when `NO_COLOR` is set.
-//! No dependency: the offline binary links no logging stack (design 12.1).
+//! transcript, and what it holds must not depend on a log setting.
+//! Continuation lines of a multi-line message are indented under the first.
+//! Colour is used only on a terminal and never when `NO_COLOR` is set.
+//!
+//! Shared by both tiers and free of dependencies: the offline binary links no
+//! logging stack (design 12.1). A frontend brings the macros into scope with
+//! `#[macro_use] extern crate trust_ops_core;`.
 
 use std::io::{IsTerminal, Write};
 
@@ -78,16 +82,19 @@ pub fn emit(level: Level, message: &str) {
 }
 
 /// Log an error.
+#[macro_export]
 macro_rules! error {
     ($($arg:tt)*) => { $crate::log::emit($crate::log::Level::Error, &format!($($arg)*)) };
 }
 
 /// Log a warning.
+#[macro_export]
 macro_rules! warn {
     ($($arg:tt)*) => { $crate::log::emit($crate::log::Level::Warn, &format!($($arg)*)) };
 }
 
 /// Log what the run is doing.
+#[macro_export]
 macro_rules! info {
     ($($arg:tt)*) => { $crate::log::emit($crate::log::Level::Info, &format!($($arg)*)) };
 }

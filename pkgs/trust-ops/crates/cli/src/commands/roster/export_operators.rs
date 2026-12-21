@@ -9,12 +9,14 @@ use clap::Args as ClapArgs;
 use trust_ops_core::audit::Sha256Hex;
 use trust_ops_core::roster::{self, cross};
 
+use crate::commands::connect::{SiteArgs, load_manifest};
+
 /// Arguments.
 #[derive(ClapArgs)]
 pub struct Args {
-    /// Path to the inventory manifest JSON.
-    #[arg(long)]
-    manifest: PathBuf,
+    /// The roster and the site directory.
+    #[command(flatten)]
+    site: SiteArgs,
     /// Where to write the export (refuses to overwrite).
     #[arg(long)]
     out: PathBuf,
@@ -28,21 +30,20 @@ pub fn run(args: &Args) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("export-operators failed: {e}");
+            error!("roster export-operators failed: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// Validate the roster and write the export; returns the export's digest.
 fn execute(args: &Args) -> Result<String, String> {
-    let text = std::fs::read_to_string(&args.manifest)
-        .map_err(|e| format!("cannot read {}: {e}", args.manifest.display()))?;
-    let manifest = roster::parse(&text).map_err(|e| format!("manifest does not parse: {e}"))?;
+    let manifest = load_manifest(&args.site)?.manifest;
     // A broken roster must not produce an export the offline side would trust.
     let report = roster::validate(&manifest);
     if !report.ok() {
         for f in &report.errors {
-            eprintln!("error {}: {}", f.code, f.message);
+            error!("{}: {}", f.code, f.message);
         }
         return Err("the roster is invalid (fail closed)".into());
     }

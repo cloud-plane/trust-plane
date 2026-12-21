@@ -14,7 +14,7 @@
 #
 # The hardened run covers:
 #
-#  - `roster validate` accepts the inventory-shaped Tier 1 manifest (the Tier 0
+#  - `roster validate` accepts the roster `mkInventory` derives from the fleet (the Tier 0
 #    custody document is separate, see the `trust-ops-tier0` tests);
 #  - `node seal-status` is refused without a client certificate (by the tool,
 #    before the network) and works with one (software identity standing in
@@ -28,9 +28,61 @@
 #    with a reserved artifact is refused before any file is created;
 #  - junk and ciphertext on stdin are refused before they reach the network;
 #  - the per-ceremony audit logs verify, and contain no share, token or blob.
-{ pkgs, ... }:
+{
+  self,
+  lib,
+  pkgs,
+  ...
+}:
 let
   trust-ops = pkgs.callPackage ../pkgs/trust-ops { };
+  # The dev build of the offline tool (software cards, `--degraded`): the
+  # sandbox is no ceremony host. The same derivation as `trust-ops-tier0-ca`.
+  tier0 = pkgs.callPackage ../pkgs/trust-ops {
+    crate = "trust-ops-tier0";
+    dev = true;
+  };
+
+  # The roster's nodes are the fleet's own (design 12.5): addresses, the API port
+  # and the operator listener port come from the evaluated configuration, through
+  # `lib.mkInventory`. The operators' keys and the CA exist only at run time, so
+  # the script fills them into this roster.
+  armor = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----";
+  fleet = self.lib.mkFleet {
+    nodes.node-01 = {
+      address = "127.0.0.1";
+      modules = [
+        {
+          system.stateVersion = "25.11";
+          trust.openbaoRoot.apiPort = 18200;
+          trust.openbaoRoot.operatorListener.port = 18210;
+        }
+      ];
+    };
+    operatorTrustFile = self.lib.mkOperatorTrust {
+      inherit pkgs;
+      manifest.operators = [
+        {
+          name = "alice";
+          operator_cert_sha256 = "cbc1c9583eb7e77d6fb929c337209893898a41c5c1ddb46972b3bf869ad2b154";
+        }
+      ];
+      certs.alice = ./fixtures/operator-trust/alice.pem;
+    };
+  };
+  inventory = self.lib.mkInventory {
+    inherit pkgs fleet;
+    rootOfTrust = "e2e";
+    site = "e2e";
+    env = "dev";
+    threshold = 2;
+    operators = lib.genAttrs [ "op1" "op2" "op3" ] (name: {
+      role = "custodian";
+      fingerprint = "0000000000000000000000000000000000000000";
+      publicKey = armor;
+      cardSerial = "T1-${lib.removePrefix "op" name}";
+    });
+  };
   script = pkgs.writeShellScript "trust-ops-e2e-check" ''
     set -euo pipefail
     mkdir -p "$out"
@@ -41,6 +93,7 @@ let
     OPENSSL="${pkgs.openssl}/bin/openssl"
     CURL="${pkgs.curl}/bin/curl"
     TO="${trust-ops}/bin/trust-ops"
+    T0="${tier0}/bin/trust-ops-tier0"
 
     WORK="$PWD/work"
     mkdir -p "$WORK/home" "$WORK/data"
@@ -76,20 +129,23 @@ let
       echo "$f" > "fingerprint$i"
     done
 
-    echo "== inventory-shaped manifest (Tier 1 only; Tier 0 is a separate document) =="
-    "$JQ" -n \
+    echo "== roster: the fleet's nodes (mkInventory), this run's keys and CA =="
+    "$JQ" \
       --rawfile ca transport.pem \
       --rawfile a1 pub1.asc --rawfile a2 pub2.asc --rawfile a3 pub3.asc \
       --arg f1 "$(cat fingerprint1)" --arg f2 "$(cat fingerprint2)" --arg f3 "$(cat fingerprint3)" '
-      {root_of_trust:"e2e", site:"e2e", env:"dev", threshold:2,
-       operators:[
-         {name:"op1",role:"custodian",fingerprint:$f1,public_key_armor:$a1,card_serial:"T1-1"},
-         {name:"op2",role:"custodian",fingerprint:$f2,public_key_armor:$a2,card_serial:"T1-2"},
-         {name:"op3",role:"custodian",fingerprint:$f3,public_key_armor:$a3,card_serial:"T1-3"}],
-       nodes:[{name:"node-01",ip:"127.0.0.1",
-               api_url:"https://127.0.0.1:18200",operator_url:"https://127.0.0.1:18210"}],
-       api_ca_pem:$ca}' > manifest.json
+      .api_ca_pem = $ca
+      | .operators |= map(
+          if .name == "op1" then .fingerprint = $f1 | .public_key_armor = $a1
+          elif .name == "op2" then .fingerprint = $f2 | .public_key_armor = $a2
+          else .fingerprint = $f3 | .public_key_armor = $a3 end)' \
+      ${inventory.file} > manifest.json
+    "$JQ" -e '.nodes[0].api_url == "https://127.0.0.1:18200"
+      and .nodes[0].operator_url == "https://127.0.0.1:18210"' manifest.json >/dev/null
     "$TO" roster validate manifest.json
+
+    # every stderr line of the tool is tagged; stdout carries results only
+    tagged() { ! grep -qvE '^(\[(ERROR|WARN |INFO )\] |        )' "$1"; }
 
     echo "== sealed, uninitialised node with the operator listener =="
     cat > bao.hcl <<EOT
@@ -127,41 +183,66 @@ let
     if "$TO" node seal-status --manifest manifest.json --node node-01 2>noid.err; then
       echo "FAIL: reached the operator listener without a client certificate"; exit 1
     fi
-    grep -q 'requires a client identity' noid.err
-    "$TO" node seal-status --manifest manifest.json --node node-01 $ID \
+    grep -q '\[ERROR\].*requires a client identity' noid.err
+    tagged noid.err
+    "$TO" node seal-status --manifest manifest.json --node node-01 $ID 2>/dev/null \
       | grep -q 'initialized=false sealed=true'
 
+    echo "== site directory: the pinned roster and the environment replace the options =="
+    mkdir -p site
+    cp manifest.json site/roster.json
+    PIN=$(sha256sum site/roster.json | cut -d' ' -f1)
+    # an operator's day: the site is set once, a command names only its task
+    daily() {
+      TRUST_OPS_SITE_DIR=site TRUST_OPS_ROSTER_SHA256=$PIN TRUST_OPS_NODE=node-01 \
+        TRUST_OPS_CLIENT_CERT=alice.pem TRUST_OPS_CLIENT_KEY=alice.key "$TO" "$@"
+    }
+    daily node seal-status 2>daily.err | grep -q 'initialized=false sealed=true'
+    if grep -q 'not pinned' daily.err; then echo "FAIL: a pinned run warned"; exit 1; fi
+    if "$TO" node seal-status --site-dir site --node node-01 $ID \
+      --roster-sha256 "$(printf 0%.0s $(seq 64))" 2>pin.err; then
+      echo "FAIL: a wrong pin was accepted"; exit 1
+    fi
+    grep -q '\[ERROR\].*roster pin' pin.err
+    tagged pin.err
+    "$TO" node seal-status --site-dir site --node node-01 $ID 2>unpinned.err >/dev/null
+    grep -q '\[WARN \] roster not pinned: sha256 '"$PIN" unpinned.err
+    tagged unpinned.err
+
     echo "== ceremony init: wrapped shares, encrypted artifacts, key-free manifest =="
-    "$TO" ceremony init --manifest manifest.json --node node-01 $ID \
-      --audit-dir audit --actor alice --out-dir artifacts | tee init.out
+    daily ceremony init --actor alice --out-dir artifacts 2>init.err | tee init.out
+    grep -q '\[INFO \] audit log: site/audit/' init.err
+    tagged init.err
     for i in 1 2 3; do test -s artifacts/op$i.pgp; done
     test -s artifacts/root-token.pgp
     ( cd artifacts && sha256sum -c MANIFEST.sha256 )
     # artifacts are ciphertext only: no 66-hex plaintext share anywhere
     if grep -rqE '^[0-9a-f]{66}$' artifacts; then echo "FAIL: secret material found (grep -rqE ^[0-9a-f]{66} artifacts)"; exit 1; fi
-    "$TO" node seal-status --manifest manifest.json --node node-01 $ID \
-      | grep -q 'initialized=true sealed=true'
+    daily node seal-status 2>/dev/null | grep -q 'initialized=true sealed=true'
 
     echo "== a second init refuses =="
-    if "$TO" ceremony init --manifest manifest.json --node node-01 $ID \
-      --audit-dir audit --actor alice --out-dir artifacts2 2>init2.err; then
+    if daily ceremony init --actor alice --out-dir artifacts2 2>init2.err >init2.out; then
       echo "FAIL: re-initialised"; exit 1
     fi
-    grep -q 'already initialised' init2.err
+    grep -q '\[ERROR\].*already initialised' init2.err
+    tagged init2.err
+    test ! -s init2.out || { echo "FAIL: a refused run printed a result"; exit 1; }
 
     echo "== modes: artifacts and audit logs are owner-only =="
-    for f in artifacts/* audit/*.jsonl; do
+    for f in artifacts/* site/audit/*.jsonl; do
       test "$(stat -c %a "$f")" = 600 || { echo "FAIL: $f is not 0600"; exit 1; }
     done
-    test "$(stat -c %a audit)" = 700 || { echo "FAIL: audit dir is not 0700"; exit 1; }
+    test "$(stat -c %a site/audit)" = 700 || { echo "FAIL: audit dir is not 0700"; exit 1; }
 
     echo "== a roster name that collides with a reserved artifact is refused up front =="
-    "$JQ" '.operators[0].name = "root-token"' manifest.json > reserved.json
-    if "$TO" ceremony init --manifest reserved.json --node node-01 $ID \
-      --audit-dir audit --actor alice --out-dir artifacts3 2>res.err; then
+    mkdir -p site-reserved
+    "$JQ" '.operators[0].name = "root-token"' manifest.json > site-reserved/roster.json
+    if "$TO" ceremony init --site-dir site-reserved --node node-01 $ID --actor alice \
+      --out-dir artifacts3 2>res.err >/dev/null; then
       echo "FAIL: reserved name accepted"; exit 1
     fi
     grep -q 'reserved artifact name' res.err
+    tagged res.err
     test -z "$(ls -A artifacts3 2>/dev/null)" || { echo "FAIL: files left behind"; exit 1; }
 
     echo "== threshold unseal: holder decrypts own artifact, share on stdin =="
@@ -169,43 +250,73 @@ let
       --passphrase "" --decrypt "artifacts/op$1.pgp" 2>/dev/null; }
     SH1=$(share 1)
     [ "''${#SH1}" = 66 ]
-    echo "$SH1" | "$TO" unseal submit --manifest manifest.json --node node-01 $ID \
-      --audit-dir audit --actor op1 | tee u1.out
+    echo "$SH1" | daily unseal submit --actor op1 2>/dev/null | tee u1.out
     grep -q 'still sealed' u1.out
 
     echo "== junk and ciphertext on stdin never reach the network =="
-    if echo "hunter2" | "$TO" unseal submit --manifest manifest.json --node node-01 $ID \
-      --audit-dir audit --actor op2 2>junk.err; then echo "FAIL: junk accepted"; exit 1; fi
-    grep -q 'not a plaintext unseal share' junk.err
-    if xxd -p artifacts/op2.pgp | tr -d '\n' | "$TO" unseal submit --manifest manifest.json \
-      --node node-01 $ID --audit-dir audit --actor op2 2>ct.err; then
+    if echo "hunter2" | daily unseal submit --actor op2 2>junk.err; then
+      echo "FAIL: junk accepted"; exit 1; fi
+    grep -q '\[ERROR\].*not a plaintext unseal share' junk.err
+    tagged junk.err
+    if xxd -p artifacts/op2.pgp | tr -d '\n' | daily unseal submit --actor op2 2>ct.err; then
       echo "FAIL: ciphertext accepted"; exit 1; fi
     grep -q 'not a plaintext unseal share' ct.err
 
     SH2=$(share 2)
-    echo "$SH2" | "$TO" unseal submit --manifest manifest.json --node node-01 $ID \
-      --audit-dir audit --actor op2 | tee u2.out
+    echo "$SH2" | daily unseal submit --actor op2 2>/dev/null | tee u2.out
     grep -q 'unsealed' u2.out
-    "$TO" node seal-status --manifest manifest.json --node node-01 $ID \
-      | grep -q 'initialized=true sealed=false'
+    daily node seal-status 2>/dev/null | grep -q 'initialized=true sealed=false'
 
     echo "== audit logs verify and contain no secret =="
     n=0
-    for f in audit/*.jsonl; do
+    for f in site/audit/*.jsonl; do
       "$TO" audit verify "$f" >/dev/null
       n=$((n + 1))
     done
     [ "$n" -ge 4 ]
-    if grep -rqF "$SH1" audit; then echo "FAIL: secret material found (grep -rqF SH1 audit)"; exit 1; fi
-    if grep -rqF "$SH2" audit; then echo "FAIL: secret material found (grep -rqF SH2 audit)"; exit 1; fi
-    if grep -rqF "$(base64 -w0 artifacts/op1.pgp)" audit; then echo "FAIL: secret material found (grep -rqF (base64 -w0 artifacts/op1.pg)"; exit 1; fi
-    grep -q '"action":"unseal_submit"' audit/*.jsonl
-    grep -q 'client_cert_sha256' audit/*.jsonl
+    if grep -rqF "$SH1" site/audit; then echo "FAIL: secret material found (grep -rqF SH1 audit)"; exit 1; fi
+    if grep -rqF "$SH2" site/audit; then echo "FAIL: secret material found (grep -rqF SH2 audit)"; exit 1; fi
+    if grep -rqF "$(base64 -w0 artifacts/op1.pgp)" site/audit; then echo "FAIL: secret material found (grep -rqF (base64 -w0 artifacts/op1.pg)"; exit 1; fi
+    grep -q '"action":"unseal_submit"' site/audit/*.jsonl
+    grep -q 'client_cert_sha256' site/audit/*.jsonl
+    grep -q "\"roster_sha256\":\"$PIN\"" site/audit/*.jsonl
     # one chained file per ceremony: a tampered line is detected
-    f=$(ls audit/*init.jsonl | head -n1)
+    f=$(ls site/audit/*init.jsonl | head -n1)
     sed 's/"outcome":"ok"/"outcome":"fail"/' "$f" > tampered.jsonl
     if "$TO" audit verify tampered.jsonl 2>/dev/null; then
       echo "FAIL: tamper not detected"; exit 1; fi
+
+    echo "== across the tiers: the Tier 1 export is what the offline tool checks =="
+    mkdir -p cer/tier1
+    "$TO" roster export-operators --site-dir site --roster-sha256 "$PIN" \
+      --out cer/tier1/e2e.json | tee export.out
+    grep -q "$(sha256sum cer/tier1/e2e.json | cut -d' ' -f1)" export.out
+    # five Tier 0 custodians, disjoint from the three operators
+    t0doc() {
+      "$JQ" -n --arg clash "$1" --arg fp "$(cat fingerprint1)" '
+        def c($i): {name: "t0-\($i)", fingerprint: (if $clash == "yes" and $i == 1 then $fp else (("\(4096 + $i)") | ("0" * (40 - length)) + .) end),
+                    public_key_armor: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----",
+                    card_serial: "T0-\($i)"};
+        def h: [range(1; 6) | {name: "t0-\(.)"}];
+        {root_of_trust: "e2e", custodians: [range(1; 6) | c(.)],
+         root: {threshold: 3, holders: h, card_policy: {touch: "on", min_pin_retries: 3}},
+         envs: {dev: {transport: {threshold: 3, holders: h}}}}'
+    }
+    t0doc no > cer/tier0.json
+    T0PIN=$(sha256sum cer/tier0.json | cut -d' ' -f1)
+    "$T0" roster validate --ceremony-dir cer --env dev --manifest-sha256 "$T0PIN" \
+      --actor officer --degraded >t0.out 2>t0.err || { cat t0.out t0.err; exit 1; }
+    grep -q 'tier 0 roster ok' t0.out || { cat t0.out t0.err; exit 1; }
+    tagged t0.err
+    # the same person on both tiers: the offline check refuses
+    t0doc yes > cer/tier0.json
+    T0PIN=$(sha256sum cer/tier0.json | cut -d' ' -f1)
+    if "$T0" roster validate --ceremony-dir cer --env dev --manifest-sha256 "$T0PIN" \
+      --actor officer --degraded >t0clash.out 2>t0clash.err; then
+      echo "FAIL: a fingerprint on both tiers was accepted"; exit 1
+    fi
+    grep -q 'tier 0 roster INVALID' t0clash.out
+    grep -q E_OVERLAP_KEY t0clash.out
 
     echo "== baseline: no operator listener, no client certificate at all =="
     "$JQ" '.nodes = [{name:"node-02",ip:"127.0.0.1",api_url:"https://127.0.0.1:18300"}]' \
@@ -265,6 +376,11 @@ let
       echo "- unseal submit: holder-decrypted share on stdin unseals at 2-of-3;"
       echo "  junk and ciphertext refused before the network"
       echo "- $n audit logs verify, no secret in them, tampering detected"
+      echo "- the roster's nodes come from the fleet (mkInventory); the operator's"
+      echo "  day runs from the site directory, the environment and the roster pin"
+      echo "- every stderr line is level-tagged, a refused run prints no result"
+      echo "- export-operators feeds the offline tool: disjoint passes, an"
+      echo "  operator fingerprint also in Tier 0 is refused"
     } > "$out/SUMMARY"
   '';
 in

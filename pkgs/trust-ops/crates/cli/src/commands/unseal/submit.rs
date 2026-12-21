@@ -17,8 +17,10 @@ use crate::commands::connect::{AuditArgs, ConnectArgs, build_client, load_manife
 /// Arguments.
 #[derive(ClapArgs)]
 pub struct Args {
+    /// Where to connect and who is connecting.
     #[command(flatten)]
     connect: ConnectArgs,
+    /// The audit directory and the actor.
     #[command(flatten)]
     audit: AuditArgs,
 }
@@ -28,12 +30,13 @@ pub fn run(args: &Args) -> ExitCode {
     match execute(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("unseal submit failed: {e}");
+            error!("unseal submit failed: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// Read the decrypted share from stdin, at most 4096 bytes.
 fn read_share() -> Result<Secret, String> {
     let mut raw: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
     std::io::stdin()
@@ -45,10 +48,11 @@ fn read_share() -> Result<Secret, String> {
     Ok(Secret::new(text.trim().as_bytes().to_vec()))
 }
 
+/// Submit the share, auditing the attempt and its outcome.
 fn execute(args: &Args) -> Result<(), String> {
-    let loaded = load_manifest(&args.connect.manifest)?;
+    let loaded = load_manifest(&args.connect.site)?;
     let client = build_client(&args.connect, &loaded.manifest)?;
-    let mut log = start_audit(&args.audit, &loaded, &client, "unseal")?;
+    let mut log = start_audit(&args.audit, &args.connect.site, &loaded, &client, "unseal")?;
     let actor = args.audit.actor.as_str();
     let target = args.connect.node.as_str();
     let share = read_share()?;

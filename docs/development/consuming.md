@@ -18,6 +18,7 @@ baseline and the fleet builder.
 | `nixosModules.<component>`  | Each module on its own (`tpm-unseal`, `openbao-root`, `spire-db`, `spire`, `admin-access`, `trust-common`)                                  |
 | `nixosModules.tier1`        | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
 | `lib.mkFleet`               | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                          |
+| `lib.mkInventory`           | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                              |
 | `templates.fleet`           | A skeleton downstream flake                                                                                                                 |
 
 `nixosModules.tier1` sets no site data. It does not declare administrators or
@@ -105,6 +106,69 @@ and must be a leaf, or the build fails. A pin without a certificate, a
 certificate without a pin, and a roster with no pinned operator fail at
 evaluation. Operators without a pin are not enrolled yet and stay out of the
 pool. Removing an operator from the roster and redeploying revokes them.
+
+## `lib.mkInventory`
+
+Derives the Tier 1 roster ([format](tier1-cli.md#the-roster)) from the fleet, so
+what the fleet already says is not written a second time:
+
+```nix
+inventory = trust-plane.lib.mkInventory {
+  inherit pkgs;
+  fleet = fleet;                  # the result of lib.mkFleet
+  rootOfTrust = "example";
+  site = "dus";
+  env = "prod";
+  threshold = 2;                  # OpenBao unseal threshold
+  operators.alice = {
+    role = "custodian";           # or "admin"
+    fingerprint = "0123…4567";
+    publicKey = ./operators/alice.asc;   # armored OpenPGP key: text or path
+    cardSerial = "40121570";
+    operatorCertSha256 = "…";     # optional: pin of the PIV certificate
+  };
+  apiCa = ./tls/transport-ca.pem; # optional, the CA clients pin
+  health = null;                  # optional
+  urlHost = name: ip: ip;         # how a node is addressed in URLs (default: the address)
+  committed = ./sites/dus-prod/roster.json;  # the checked-in roster, for the drift check
+};
+```
+
+It returns `{ manifest, file, write, check }`: the roster as an attrset, as a
+JSON file with sorted keys (`inventory.file`), the `write` program and the
+`check` derivation. Taken from the
+fleet: the nodes and addresses, `api_url` from `trust.openbaoRoot.apiPort`,
+`operator_url` on exactly the nodes whose operator listener is enabled, and each
+operator's `ssh_pub` from `trust.adminAccess.users.<name>.sshKeys` (an explicit
+`sshPub` must be one of those keys, or evaluation fails). Only the roster knows
+the OpenPGP key, fingerprint, card serial and certificate pin, so those are
+arguments. Pass `inventory.manifest` as `manifest` to `lib.mkOperatorTrust` and
+one description feeds both the roster and the listener's trust pool.
+The roster belongs in the site repository as `roster.json` of the site directory
+([`trust-ops --site-dir`](tier1-cli.md#the-site-directory)), so a change of it
+is a reviewed, signed commit that the operators pin by hash. Two things keep the
+checked-in file and the fleet from drifting:
+
+- **Generate it.** `inventory.write` is a program (`write-roster SITE-DIR`) that
+  renders the roster into `SITE-DIR/roster.json` and prints the sha256 to pin.
+  Expose it as a flake app:
+
+  ```nix
+  apps.x86_64-linux.write-roster = {
+    type = "app";
+    program = "${inventory.write}/bin/write-roster";
+  };
+  ```
+
+  then `nix run .#write-roster -- sites/dus-prod`, and commit the result.
+
+- **Check it.** With `committed` set, `inventory.check` fails the build when the
+  checked-in file differs from the derived roster, and shows the diff. Put it in
+  `checks` so CI refuses a fleet change whose roster was not regenerated:
+
+  ```nix
+  checks.x86_64-linux.roster = inventory.check;
+  ```
 
 ## The reference fleet
 

@@ -68,16 +68,15 @@ rustPlatform.buildRustPackage {
   # The online binary: rustls' aws-lc-rs provider (TLS 1.3 with post-quantum
   # hybrid key exchange). The offline one: AWS-LC for the CA key, and `gpg` for
   # wrapping shares (design 12.7), found on a pinned PATH.
-  # The offline binary reaches the cards over PC/SC (libpcsclite talks to the
-  # local pcscd socket); the online one has no card access.
+  # Both binaries reach the cards over PC/SC (libpcsclite talks to the local
+  # pcscd socket): the offline one for the share cards, the online one for the
+  # operator's authentication key (design 12.9).
   nativeBuildInputs = [
     cmake
   ]
-  ++ lib.optionals offline [
-    makeWrapper
-    pkg-config
-  ];
-  buildInputs = lib.optionals offline [ pcsclite ];
+  ++ [ pkg-config ]
+  ++ lib.optionals offline [ makeWrapper ];
+  buildInputs = [ pcsclite ];
   nativeCheckInputs = lib.optionals offline [ gnupg ];
   postInstall = lib.optionalString offline ''
     wrapProgram $out/bin/trust-ops-tier0 --prefix PATH : ${lib.makeBinPath [ gnupg ]}

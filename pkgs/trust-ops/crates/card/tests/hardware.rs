@@ -182,3 +182,46 @@ fn sentinel() -> Vec<u8> {
         .map(|i| (i.wrapping_mul(31) % 251) as u8)
         .collect()
 }
+
+/// SubjectPublicKeyInfo header of a P-384 key: the 97-byte uncompressed point
+/// follows it in the certificate.
+const P384_SPKI: [u8; 23] = [
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x05, 0x2B,
+    0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00,
+];
+
+/// The operator identity (design 12.9): slot 9a holds a certificate and a P-384
+/// key with PIN and touch policy `ALWAYS`. Needs `TRUST_OPS_HW_PIV_PIN`, the
+/// PIV PIN (a wrong one costs a try), and a touch on the card. The signature is
+/// checked against the public key in the card's own certificate, as a TLS peer
+/// would.
+#[test]
+#[ignore = "needs a YubiKey with a key in slot 9a: set TRUST_OPS_HW_SERIAL and TRUST_OPS_HW_PIV_PIN; touch the card"]
+fn the_card_signs_a_digest_with_the_authentication_key() {
+    use aws_lc_rs::digest::{SHA384, digest};
+    use aws_lc_rs::signature::{ECDSA_P384_SHA384_ASN1, UnparsedPublicKey};
+
+    let _one = exclusive();
+    let pin = std::env::var("TRUST_OPS_HW_PIV_PIN").expect("set TRUST_OPS_HW_PIV_PIN");
+    let (_, mut piv) = find_by_serial(&serial()).unwrap();
+    let cert = piv
+        .certificate(trust_ops_card::Slot::Authentication)
+        .unwrap();
+    assert_eq!(cert[0], 0x30, "a DER certificate");
+    let at = cert
+        .windows(P384_SPKI.len())
+        .position(|w| w == P384_SPKI)
+        .expect("the certificate holds a P-384 key");
+    let point = &cert[at + P384_SPKI.len()..at + P384_SPKI.len() + 97];
+
+    let message = b"CertificateVerify of a hardware test";
+    let d = digest(&SHA384, message);
+    piv.verify_pin(pin.as_bytes()).unwrap();
+    eprintln!("touch the card");
+    let sig = piv
+        .sign_p384(trust_ops_card::Slot::Authentication, d.as_ref())
+        .unwrap();
+    UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, point)
+        .verify(message, &sig)
+        .expect("the card's signature verifies against the key in its certificate");
+}

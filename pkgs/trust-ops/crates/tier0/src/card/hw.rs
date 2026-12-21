@@ -407,6 +407,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::cell::Cell;
+    use std::sync::{Arc, Mutex};
 
     use trust_ops_card::fake::FakePiv;
 
@@ -415,10 +416,10 @@ mod tests {
     const KEY: &str = "010203040506070801020304050607080102030405060708";
 
     /// One in-memory card that outlives each connection, as a real one does.
-    struct Shared(Rc<RefCell<FakePiv>>);
+    struct Shared(Arc<Mutex<FakePiv>>);
     impl Transport for Shared {
         fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, PivError> {
-            self.0.borrow_mut().transmit(apdu)
+            self.0.lock().unwrap().transmit(apdu)
         }
     }
 
@@ -442,17 +443,17 @@ mod tests {
         }
     }
 
-    fn cards(key: &str) -> (HwCards, Rc<Fixed>, Rc<RefCell<FakePiv>>) {
-        let card = Rc::new(RefCell::new(FakePiv::new(
+    fn cards(key: &str) -> (HwCards, Rc<Fixed>, Arc<Mutex<FakePiv>>) {
+        let card = Arc::new(Mutex::new(FakePiv::new(
             40_121_570,
             &hex::decode(KEY).unwrap(),
         )));
-        let handle = Rc::clone(&card);
+        let handle = Arc::clone(&card);
         let finder: Finder = Rc::new(move |serial| {
             if serial != "40121570" {
                 return Err(PivError::NoSuchCard(serial.to_owned()));
             }
-            let t: Box<dyn Transport> = Box::new(Shared(Rc::clone(&handle)));
+            let t: Box<dyn Transport> = Box::new(Shared(Arc::clone(&handle)));
             Ok(("reader 0".to_owned(), Piv::select(t)?))
         });
         let prompt = Rc::new(Fixed {
@@ -509,7 +510,10 @@ mod tests {
         assert_eq!(card.read_object("5f0001").unwrap(), b"first");
         assert_eq!(card.read_object("5f0002").unwrap(), vec![7u8; 700]);
         assert_eq!(prompt.asked.get(), 1, "once per card, not per write");
-        assert_eq!(fake.borrow().object([0x5F, 0, 1]), Some(&b"first"[..]));
+        assert_eq!(
+            fake.lock().unwrap().object([0x5F, 0, 1]),
+            Some(&b"first"[..])
+        );
     }
 
     #[test]
@@ -521,7 +525,7 @@ mod tests {
             matches!(&err, CardError::Io { message, .. } if message.contains("authentication")),
             "{err}"
         );
-        assert_eq!(fake.borrow().object([0x5F, 0, 1]), None);
+        assert_eq!(fake.lock().unwrap().object([0x5F, 0, 1]), None);
     }
 
     #[test]
@@ -630,15 +634,16 @@ mod wait_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::cell::Cell;
+    use std::sync::{Arc, Mutex};
 
     use trust_ops_card::fake::FakePiv;
 
     use super::*;
 
-    struct Shared(Rc<RefCell<FakePiv>>);
+    struct Shared(Arc<Mutex<FakePiv>>);
     impl Transport for Shared {
         fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, PivError> {
-            self.0.borrow_mut().transmit(apdu)
+            self.0.lock().unwrap().transmit(apdu)
         }
     }
 
@@ -680,14 +685,14 @@ mod wait_tests {
         obeys: bool,
         will_insert: &[&str],
     ) -> (HwCards, Rc<Operator>, Plugged) {
-        let card = Rc::new(RefCell::new(FakePiv::new(1, &[1; 24])));
+        let card = Arc::new(Mutex::new(FakePiv::new(1, &[1; 24])));
         let plugged: Plugged = Rc::new(RefCell::new(present.iter().map(|s| (*s).into()).collect()));
         let seen = Rc::clone(&plugged);
         let finder: Finder = Rc::new(move |serial| {
             if !seen.borrow().contains(serial) {
                 return Err(PivError::NoSuchCard(serial.to_owned()));
             }
-            let t: Box<dyn Transport> = Box::new(Shared(Rc::clone(&card)));
+            let t: Box<dyn Transport> = Box::new(Shared(Arc::clone(&card)));
             Ok(("reader 0".to_owned(), Piv::select(t)?))
         });
         let operator = Rc::new(Operator {

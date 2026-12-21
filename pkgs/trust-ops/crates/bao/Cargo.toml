@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 trust-ops-core = { path = "../core" }
+trust-ops-card = { path = "../card" }
 base64.workspace = true
 hex.workspace = true
 rustls.workspace = true
@@ -19,6 +20,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+aws-lc-rs.workspace = true
+trust-ops-card = { path = "../card", features = ["fake"] }
 
 [lints]
 workspace = true

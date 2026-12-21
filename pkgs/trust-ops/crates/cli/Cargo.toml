@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 trust-ops-core = { path = "../core" }
 trust-ops-bao = { path = "../bao" }
+trust-ops-card = { path = "../card" }
+rpassword = "7"
 clap.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true
