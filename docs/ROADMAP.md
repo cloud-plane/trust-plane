@@ -22,6 +22,21 @@
   that does not match its `operator_cert_sha256`), and `lib.mkFleet`
   `operatorTrustFile` turns the listener on fleet-wide; both are pinned by
   `operator-trust`. Still to do: a VM run with the option enabled.
+- `lib.mkInventory` (design 12.5) derives the Tier 1 roster from the fleet: the
+  nodes, addresses, API and operator-listener URLs come from the evaluated
+  configurations and each operator's `ssh_pub` from `trust.adminAccess`, so
+  they are declared once. It returns the roster as an attrset (for
+  `mkOperatorTrust`) and as a JSON file; pinned by `inventory`, which also runs
+  `trust-ops roster validate` on it. `write-roster` renders it into the site
+  directory and `check` fails when the checked-in roster drifts.
+- Operator card identity (design 12.9): `trust-ops --card-serial` signs the mTLS
+  handshake with the PIV 9a P-384 key (PIN each time, touch, per signature),
+  tested over the in-memory card, and on a YubiKey 5C Nano (5.8.0): the card's
+  signature verifies against the key in its certificate, and `node seal-status`
+  completed a TLS 1.3 handshake with a local OpenBao operator listener that pins
+  only that certificate (PIN, one touch, the roster named the card as its
+  operator). Not yet run: a VM test with a card (the sandbox has none), so this
+  stays a manual check.
 - `trust-ops` Rust workspace (design 12), landed so far: core (roster
   validation of the split Tier 0 custody document and Tier 1 manifest, the
   disjointness export, audit chain, Shamir, secrets, armor), the online CLI

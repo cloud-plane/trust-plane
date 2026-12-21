@@ -9,7 +9,8 @@ CA key, splits it over the custodians' YubiKeys, and later reconstructs it in
 RAM to sign one certificate. This page is the command reference and a
 step-by-step walkthrough. The custody decision and the standing ceremony rules
 are in [Tier 0 root CA ceremony](root-ca-ceremony.md) and design 4.1 and 7.6;
-the tool's design is design 12.2.
+the tool's design is design 12.2. The online counterpart is the
+[Tier 1 CLI](tier1-cli.md), which also defines the Tier 1 roster and its export.
 
 The binary never talks to a network. It runs on an air-gapped host, in a
 directory that holds the pinned manifest, and writes an audit file for every
@@ -79,10 +80,12 @@ Each failed check is a refusal in the shipped binary.
 
 ### Output
 
-Results and log lines are kept apart. A result (a digest, a path, a verdict
-such as `verify ok`) goes to stdout, so it can be piped or captured. Every
-other line goes to stderr in one format: a fixed-width level tag, then the
-message.
+Results and log lines are kept apart. A result (a digest, a path, a verdict such
+as `verify ok`) goes to stdout, so it can be piped or captured. Every other line
+goes to stderr in one format: a fixed-width level tag, then the message. The
+online `trust-ops` prints the same way: both tools use the `log` module of
+`trust-ops-core`, which has no dependencies, so the offline binary still links
+no logging stack.
 
 ```text
 [ERROR] ca sign refused: 2 of 5 cards present, the quorum is 3
@@ -91,13 +94,13 @@ message.
 [INFO ] ykman -d 1 piv objects export 5f0100 -
 ```
 
-`ERROR` is a refusal or a failure, `WARN` a problem the run goes on past,
-`INFO` what the run is doing: the phases, what the operator must do (insert a
-card, touch it) and the `ykman` command each card operation stands for. Every
-level is always printed. The screen is the ceremony transcript, so what it
-holds does not depend on a log setting. Colour is used only on a terminal and
-never when `NO_COLOR` is set. The audit file is unchanged by any of this:
-it records the facts, the log is the operator's screen.
+`ERROR` is a refusal or a failure, `WARN` a problem the run goes on past, `INFO`
+what the run is doing: the phases, what the operator must do (insert a card,
+touch it) and the `ykman` command each card operation stands for. Every level is
+always printed. The screen is the ceremony transcript, so what it holds does not
+depend on a log setting. Colour is used only on a terminal and never when
+`NO_COLOR` is set. The audit file is unchanged by any of this: it records the
+facts, the log is the operator's screen.
 
 ## Commands
 
@@ -171,11 +174,11 @@ trust-ops-tier0 ca init --ca root|transport|admin --ceremony-dir DIR \
 
 `DIR/ca/<label>/` must not exist. It receives:
 
-| File             | What                                                                                                                                |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| File             | What                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ca-record.json` | The public record: build, set id, public key hash, threshold, each holder's object and the hash of the share written. Input to `ca sign` and `verify`. |
-| `ca.crt.pem`     | The root's self-signed certificate (root only).                                                                                     |
-| `ca.csr.pem`     | The CA's certificate request (transport or admin): to be signed by the root.                                                        |
+| `ca.crt.pem`     | The root's self-signed certificate (root only).                                                                                                        |
+| `ca.csr.pem`     | The CA's certificate request (transport or admin): to be signed by the root.                                                                           |
 
 `--share-dir SHARES` also keeps each wrapped share as
 `SHARES/<label>/<holder>.share.pgp` (mode 0600), for a ceremony that wants a
@@ -199,12 +202,12 @@ The CA's record and certificate are found at `DIR/ca/<label>/ca-record.json` and
 certificate goes to `DIR/issued/<ticket id>/`, which must not exist: a ticket
 signs once. It holds:
 
-| File              | What                                                                       |
-| ----------------- | -------------------------------------------------------------------------- |
-| `cert.crt.pem`    | The certificate.                                                           |
-| `ticket.json`     | The ticket, as read.                                                       |
-| `request.csr.pem` | The request it answers, as read.                                           |
-| `chain.pem`       | The certificate, its signer, and the root: what a consumer is given.       |
+| File              | What                                                                 |
+| ----------------- | -------------------------------------------------------------------- |
+| `cert.crt.pem`    | The certificate.                                                     |
+| `ticket.json`     | The ticket, as read.                                                 |
+| `request.csr.pem` | The request it answers, as read.                                     |
+| `chain.pem`       | The certificate, its signer, and the root: what a consumer is given. |
 
 A `sub-ca` certificate (the root signing a transport or admin CA) is also
 installed as `DIR/ca/<for_ca>/ca.crt.pem`, which must not exist yet. The CA
@@ -229,13 +232,13 @@ carry exactly what it says:
 A `sub-ca` ticket also says which CA the certificate is for:
 `"for_ca": "dev-transport"`.
 
-| Field      | Rule                                                                                                                      |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `ca`       | The label of the signer: `root`, `<env>-transport`, `<env>-admin`.                                                        |
-| `env`      | The env the certificate is for. A root run without `--env` takes the env from here, and the manifest must define it.      |
-| `profile`  | `sub-ca` (signed by the root), `node` or `operator` (signed by a transport or admin CA). A CA signs its own profile only. |
-| `san`      | Node profile only, and required there.                                                                                    |
-| `ttl_days` | At least 1, capped by the tool.                                                                                           |
+| Field      | Rule                                                                                                                                                                                      |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ca`       | The label of the signer: `root`, `<env>-transport`, `<env>-admin`.                                                                                                                        |
+| `env`      | The env the certificate is for. A root run without `--env` takes the env from here, and the manifest must define it.                                                                      |
+| `profile`  | `sub-ca` (signed by the root), `node` or `operator` (signed by a transport or admin CA). A CA signs its own profile only.                                                                 |
+| `san`      | Node profile only, and required there.                                                                                                                                                    |
+| `ttl_days` | At least 1, capped by the tool.                                                                                                                                                           |
 | `for_ca`   | `sub-ca` tickets only, and required there: `<env>-transport` or `<env>-admin`. The subject must be `<root_of_trust> <for_ca> CA`, and the request must carry the key of that CA's record. |
 
 The tool also checks that the CA certificate carries the exact subject `ca init`
@@ -398,13 +401,13 @@ the roster and what the ceremonies made from it, in one place.
 - **Commit** everything in it: `tier0.json`, `tier1/`, `ca/`, `issued/`,
   `audit/`. All of it is public.
 - **Never put in it** a wrapped share (`--share-dir` refuses a directory inside
-  it), a PIN, or anything that came off a card. Ceremony and TLS material
-  that is secret lives under `/var/lib/trust` on the hosts, not here.
+  it), a PIN, or anything that came off a card. Ceremony and TLS material that
+  is secret lives under `/var/lib/trust` on the hosts, not here.
 - **One commit per ceremony**, reviewed against the transcript. A roster change
   is its own commit, before the ceremony that uses it: its sha256 is the pin.
 - **Members check a clone** with `verify --manifest-sha256 <the signed pin>`.
-  Every issued certificate can then be checked with `openssl verify -CAfile
-  ca/root/ca.crt.pem -untrusted <chain.pem> <cert.crt.pem>`.
+  Every issued certificate can then be checked with
+  `openssl verify -CAfile ca/root/ca.crt.pem -untrusted <chain.pem> <cert.crt.pem>`.
 - **Append only.** `ca init` and `ca sign` refuse to overwrite `ca/<label>/` and
   `issued/<id>/`. A renewal is a new ticket id; replacing a CA certificate means
   removing the old one deliberately, in a commit that says why.

@@ -25,7 +25,7 @@ pub fn run(args: &Args) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("audit verify failed: {e}");
+            error!("audit verify failed: {e}");
             ExitCode::FAILURE
         }
     }

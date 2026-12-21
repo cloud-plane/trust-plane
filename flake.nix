@@ -70,6 +70,8 @@
       lib.mkFleet = import ./lib/mkFleet.nix { inherit lib self inputs; };
       # `lib.mkOperatorTrust { pkgs, manifest, certs }`: the pinned operator pool.
       lib.mkOperatorTrust = import ./lib/mkOperatorTrust.nix { inherit lib; };
+      # `lib.mkInventory { pkgs, fleet, ... }`: the Tier 1 roster derived from the fleet.
+      lib.mkInventory = import ./lib/mkInventory.nix { inherit lib; };
 
       templates.fleet = {
         path = ./templates/fleet;

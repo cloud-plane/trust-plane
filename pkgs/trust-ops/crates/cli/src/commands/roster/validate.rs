@@ -7,26 +7,48 @@ use std::process::ExitCode;
 use clap::Args as ClapArgs;
 use trust_ops_core::roster;
 
+use crate::commands::connect::SiteArgs;
+
 /// Arguments.
 #[derive(ClapArgs)]
 pub struct Args {
-    /// Path to the inventory manifest JSON.
-    manifest: PathBuf,
+    /// Path to the roster JSON (default: `<site-dir>/roster.json`).
+    roster: Option<PathBuf>,
+    /// The roster and the site directory.
+    #[command(flatten)]
+    site: SiteArgs,
 }
 
 /// Run the command.
 pub fn run(args: &Args) -> ExitCode {
-    let text = match std::fs::read_to_string(&args.manifest) {
-        Ok(t) => t,
+    let path = match args
+        .roster
+        .clone()
+        .map_or_else(|| args.site.manifest_path(), Ok)
+    {
+        Ok(p) => p,
         Err(e) => {
-            eprintln!("cannot read {}: {e}", args.manifest.display());
+            error!("{e}");
             return ExitCode::FAILURE;
         }
     };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            error!("cannot read {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(pin) = &args.site.roster_sha256 {
+        if let Err(e) = roster::verify_pin(text.as_bytes(), pin) {
+            error!("roster pin: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     let manifest = match roster::parse(&text) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("manifest does not parse: {e}");
+            error!("manifest does not parse: {e}");
             return ExitCode::FAILURE;
         }
     };

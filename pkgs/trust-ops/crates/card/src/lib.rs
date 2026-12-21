@@ -20,7 +20,7 @@ mod piv;
 mod reader;
 
 pub use openpgp::OpenPgp;
-pub use piv::{MAX_OBJECT_LEN, ManagementKey, ObjectId, Piv};
+pub use piv::{MAX_OBJECT_LEN, ManagementKey, ObjectId, Piv, Slot};
 pub use reader::{PcscTransport, Reader, find_by_serial, list_readers};
 
 /// Errors from the card layer.
@@ -53,6 +53,12 @@ pub enum Error {
     /// A caller's value is out of range (object id, size).
     #[error("{0}")]
     Invalid(String),
+    /// The PIN was wrong; this many tries are left.
+    #[error("wrong PIN, {0} tries left")]
+    PinWrong(u8),
+    /// The PIN is blocked: no tries are left.
+    #[error("the PIN is blocked")]
+    PinBlocked,
     /// The card sent something that is not PIV.
     #[error("protocol: {0}")]
     Protocol(String),
@@ -60,7 +66,7 @@ pub enum Error {
 
 /// A byte pipe to a card: one command APDU out, one response (data and status
 /// word) back.
-pub trait Transport {
+pub trait Transport: Send {
     /// Send `apdu` and return the raw response, status word included.
     ///
     /// # Errors

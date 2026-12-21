@@ -13,8 +13,10 @@ use crate::commands::connect::{AuditArgs, ConnectArgs, build_client, load_manife
 /// Arguments.
 #[derive(ClapArgs)]
 pub struct Args {
+    /// Where to connect and who is connecting.
     #[command(flatten)]
     connect: ConnectArgs,
+    /// The audit directory and the actor.
     #[command(flatten)]
     audit: AuditArgs,
     /// Directory for the encrypted artifacts and the key-free manifest.
@@ -30,21 +32,22 @@ pub fn run(args: &Args) -> ExitCode {
     match execute(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ceremony init failed: {e}");
+            error!("ceremony init failed: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// Validate the roster, run the init ceremony and print its artifacts.
 fn execute(args: &Args) -> Result<(), String> {
-    let loaded = load_manifest(&args.connect.manifest)?;
+    let loaded = load_manifest(&args.connect.site)?;
     let report = roster::validate(&loaded.manifest);
     for f in &report.warnings {
-        eprintln!("warning {}: {}", f.code, f.message);
+        warn!("{}: {}", f.code, f.message);
     }
     if !report.ok() {
         for f in &report.errors {
-            eprintln!("error {}: {}", f.code, f.message);
+            error!("{}: {}", f.code, f.message);
         }
         return Err("the roster is invalid (fail closed)".into());
     }
@@ -72,7 +75,7 @@ fn execute(args: &Args) -> Result<(), String> {
         root_token_recipient: recipient,
     };
     let client = build_client(&args.connect, &loaded.manifest)?;
-    let mut log = start_audit(&args.audit, &loaded, &client, "init")?;
+    let mut log = start_audit(&args.audit, &args.connect.site, &loaded, &client, "init")?;
     let outcome = ceremony::init(&client, &plan, &args.out_dir, &mut log, &args.audit.actor)
         .map_err(|e| e.to_string())?;
     for a in &outcome.shares {

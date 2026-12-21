@@ -215,7 +215,8 @@ The node-agnostic protocol — the ceremony drivers, the unseal submission and t
 audit log — lives **upstream** under `pkgs/` as the Rust workspace the roadmap
 wants: the first Rust crate in this repository. The roster and targets are
 **downstream** site data, bound from the inventory manifest derivation
-(`nix build .#<env>-<site>.inventory`) or read from a checked-out manifest file;
+(`nix build .#<env>-<site>.inventory`; `lib.mkInventory` builds it from the
+fleet) or read from a checked-out manifest file;
 the tool does not care which. It fails closed when the roster is missing, holds
 placeholder fingerprints or fails validation. Protocol upstream, roster
 downstream. The manifest should be verified (signed commit or detached

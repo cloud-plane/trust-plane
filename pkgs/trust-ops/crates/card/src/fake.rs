@@ -7,6 +7,9 @@
 
 use std::collections::HashMap;
 
+use p384::ecdsa::SigningKey;
+use p384::ecdsa::signature::hazmat::PrehashSigner;
+
 use crate::apdu::{ber_len, tlv};
 use crate::piv::aes_ecb;
 use crate::{Error, MAX_OBJECT_LEN, Transport};
@@ -25,6 +28,17 @@ pub struct FakePiv {
     openpgp: bool,
     uif: Option<u8>,
     pw_status: Vec<u8>,
+    /// The slot 9a key, its PIN and the PIN state.
+    auth: Option<AuthKey>,
+}
+
+/// The operator's authentication key of a [`FakePiv`].
+struct AuthKey {
+    key: SigningKey,
+    pin: Vec<u8>,
+    retries: u8,
+    /// Set by a good PIN, cleared by a signature: the policy is `ALWAYS`.
+    verified: bool,
 }
 
 impl FakePiv {
@@ -43,7 +57,48 @@ impl FakePiv {
             openpgp: false,
             uif: Some(0),
             pw_status: vec![1, 127, 127, 127, 3, 0, 3],
+            auth: None,
         }
+    }
+
+    /// Give the card a P-384 key in slot 9a, protected by `pin` with three
+    /// tries and a PIN policy of `ALWAYS`, and `certificate` as its certificate
+    /// (object 5FC105). Returns the key's public point, to verify signatures.
+    ///
+    /// # Panics
+    /// If the platform has no randomness.
+    pub fn set_authentication_key(&mut self, pin: &str, certificate: &[u8]) -> Vec<u8> {
+        #![allow(clippy::unwrap_used, clippy::expect_used)]
+        let key = loop {
+            let mut scalar = [0u8; 48];
+            getrandom::fill(&mut scalar).expect("randomness");
+            if let Ok(key) = SigningKey::from_slice(&scalar) {
+                break key;
+            }
+        };
+        let public = key
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec();
+        self.auth = Some(AuthKey {
+            key,
+            pin: pin.as_bytes().to_vec(),
+            retries: 3,
+            verified: false,
+        });
+        let mut object = vec![0x70];
+        object.extend(ber_len(certificate.len()));
+        object.extend(certificate);
+        object.extend([0x71, 0x01, 0x00, 0xFE, 0x00]);
+        self.objects.insert([0x5F, 0xC1, 0x05], object);
+        public
+    }
+
+    /// The PIN tries left on the slot 9a key.
+    #[must_use]
+    pub fn pin_retries(&self) -> Option<u8> {
+        self.auth.as_ref().map(|a| a.retries)
     }
 
     /// The OpenPGP applet's decryption-key touch mode and PIN tries.
@@ -126,6 +181,8 @@ impl FakePiv {
                 let rest = std::mem::take(&mut self.pending);
                 self.reply(rest)
             }
+            0x20 => self.verify_pin(p1, p2, data),
+            0x87 if p2 == 0x9A => self.sign(p1, data),
             0x87 => self.authenticate(p1, p2, data),
             0xDB => {
                 if !self.authenticated {
@@ -155,6 +212,64 @@ impl FakePiv {
             }
             _ => vec![0x6D, 0x00],
         }
+    }
+
+    fn verify_pin(&mut self, p1: u8, p2: u8, data: &[u8]) -> Vec<u8> {
+        let Some(auth) = self.auth.as_mut() else {
+            return vec![0x6A, 0x88];
+        };
+        if p1 != 0x00 || p2 != 0x80 || data.len() != 8 {
+            return vec![0x6A, 0x80];
+        }
+        if auth.retries == 0 {
+            return vec![0x69, 0x83];
+        }
+        let given = data.split(|b| *b == 0xFF).next().unwrap_or_default();
+        if given == auth.pin.as_slice() {
+            auth.retries = 3;
+            auth.verified = true;
+            vec![0x90, 0x00]
+        } else {
+            auth.retries -= 1;
+            vec![0x63, 0xC0 | auth.retries]
+        }
+    }
+
+    fn sign(&mut self, alg: u8, data: &[u8]) -> Vec<u8> {
+        let Some(auth) = self.auth.as_mut() else {
+            return vec![0x6A, 0x88];
+        };
+        if alg != 0x14 {
+            return vec![0x6A, 0x86];
+        }
+        if !auth.verified {
+            return vec![0x69, 0x82];
+        }
+        auth.verified = false;
+        let digest = tlv(data).ok().and_then(|(_, inner, _)| {
+            let (0x82, _, rest) = tlv(inner).ok()? else {
+                return None;
+            };
+            let (0x81, digest, _) = tlv(rest).ok()? else {
+                return None;
+            };
+            Some(digest.to_vec())
+        });
+        let Some(digest) = digest.filter(|d| d.len() == 48) else {
+            return vec![0x6A, 0x80];
+        };
+        let Ok(sig) = PrehashSigner::<p384::ecdsa::Signature>::sign_prehash(&auth.key, &digest)
+        else {
+            return vec![0x6F, 0x00];
+        };
+        let sig = sig.to_der();
+        let sig = sig.as_bytes();
+        let mut out = vec![0x7C];
+        out.extend(ber_len(sig.len() + 1 + ber_len(sig.len()).len()));
+        out.push(0x82);
+        out.extend(ber_len(sig.len()));
+        out.extend(sig);
+        self.reply(out)
     }
 
     fn authenticate(&mut self, alg: u8, slot: u8, data: &[u8]) -> Vec<u8> {

@@ -8,7 +8,7 @@
 #![warn(clippy::missing_docs_in_private_items)]
 
 #[macro_use]
-mod log;
+extern crate trust_ops_core;
 
 mod ca;
 mod card;

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The PIV applet as far as the share cards need it (NIST SP 800-73-4,
 //! Yubico's PIV extensions): select, serial, management-key authentication and
-//! data objects.
+//! data objects, and the operator's authentication key: PIN, certificate and
+//! signature of slot 9a (design 12.9).
 
 use aws_lc_rs::cipher::{
     AES_128, AES_192, AES_256, DecryptingKey, DecryptionContext, EncryptingKey, UnboundCipherKey,
@@ -20,6 +21,34 @@ const AID: [u8; 5] = [0xA0, 0x00, 0x00, 0x03, 0x08];
 const BLOCK: usize = 16;
 /// The management key's key reference.
 const KEY_9B: u8 = 0x9B;
+
+/// A PIV key slot whose certificate sits in a data object of the same name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// 9a: PIV authentication, the operator's mTLS identity (design 12.9).
+    Authentication,
+}
+
+impl Slot {
+    /// The key reference.
+    fn reference(self) -> u8 {
+        match self {
+            Self::Authentication => 0x9A,
+        }
+    }
+
+    /// The data object that holds the slot's certificate.
+    fn certificate_object(self) -> ObjectId {
+        match self {
+            Self::Authentication => ObjectId([0x5F, 0xC1, 0x05]),
+        }
+    }
+}
+
+/// `GENERAL AUTHENTICATE` algorithm id of ECDSA P-384.
+const ALG_P384: u8 = 0x14;
+/// Length of a SHA-384 digest, which the card signs as it is.
+const P384_DIGEST: usize = 48;
 
 /// A PIV data object id: `5F` and two more bytes, written as six hex digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +232,64 @@ impl<T: Transport> Piv<T> {
         Ok(value.to_vec())
     }
 
+    /// Verify the PIN. A policy of `ALWAYS` on the key means the card wants it
+    /// again before every signature.
+    ///
+    /// # Errors
+    /// [`Error::PinWrong`] with the tries left, [`Error::PinBlocked`] with none;
+    /// [`Error::Invalid`] unless it is 6 to 8 bytes.
+    pub fn verify_pin(&mut self, pin: &[u8]) -> Result<(), Error> {
+        if !(6..=8).contains(&pin.len()) {
+            return Err(Error::Invalid("a PIV PIN is 6 to 8 characters".into()));
+        }
+        let mut padded = Zeroizing::new([0xFFu8; 8]);
+        padded[..pin.len()].copy_from_slice(pin);
+        send(&mut self.t, 0x20, 0x00, 0x80, &padded[..]).map_err(|e| match e {
+            Error::Status(0x6983) => Error::PinBlocked,
+            Error::Status(sw) if sw & 0xFFF0 == 0x63C0 => Error::PinWrong((sw & 0x0F) as u8),
+            other => other,
+        })?;
+        Ok(())
+    }
+
+    /// The DER certificate of a slot.
+    ///
+    /// # Errors
+    /// [`Error::ObjectNotFound`] when the slot has none.
+    pub fn certificate(&mut self, slot: Slot) -> Result<Vec<u8>, Error> {
+        let object = self.get_object(&slot.certificate_object())?;
+        let (tag, cert, _) = tlv(&object)?;
+        if tag != 0x70 {
+            return Err(Error::Protocol("certificate object has no 0x70 TLV".into()));
+        }
+        Ok(cert.to_vec())
+    }
+
+    /// Sign a SHA-384 digest with the P-384 key of a slot: the card signs the
+    /// digest as it is and answers a DER `ECDSA-Sig-Value`. Needs the PIN
+    /// ([`verify_pin`](Self::verify_pin)) and, per the key's policy, a touch:
+    /// the call returns when the operator has touched the card.
+    ///
+    /// # Errors
+    /// [`Error::AuthRequired`] without the PIN; [`Error::Invalid`] unless the
+    /// digest is 48 bytes.
+    pub fn sign_p384(&mut self, slot: Slot, digest: &[u8]) -> Result<Vec<u8>, Error> {
+        if digest.len() != P384_DIGEST {
+            return Err(Error::Invalid("a P-384 digest is 48 bytes".into()));
+        }
+        let mut body = vec![0x82, 0x00, 0x81, P384_DIGEST as u8];
+        body.extend(digest);
+        let mut data = vec![0x7C];
+        data.extend(ber_len(body.len()));
+        data.extend(body);
+        let reply =
+            send(&mut self.t, 0x87, ALG_P384, slot.reference(), &data).map_err(|e| match e {
+                Error::Status(0x6982) => Error::AuthRequired,
+                other => other,
+            })?;
+        Ok(dynamic(&reply, 0x82)?.to_vec())
+    }
+
     /// Write a data object. Needs [`authenticate`](Self::authenticate) first.
     ///
     /// # Errors
@@ -346,5 +433,76 @@ mod tests {
             .put_object(&id, &vec![0; MAX_OBJECT_LEN + 1])
             .unwrap_err();
         assert!(matches!(err, Error::Invalid(_)));
+    }
+
+    fn authentication_card(pin: &str) -> (Piv<FakePiv>, Vec<u8>) {
+        let mut fake = FakePiv::new(7, &hex::decode(k24()).unwrap());
+        let public = fake.set_authentication_key(pin, b"the certificate");
+        (Piv::select(fake).unwrap(), public)
+    }
+
+    #[test]
+    fn the_authentication_certificate_is_read_from_its_slot() {
+        let (mut piv, _) = authentication_card("123456");
+        assert_eq!(
+            piv.certificate(Slot::Authentication).unwrap(),
+            b"the certificate"
+        );
+        let mut bare = Piv::select(FakePiv::new(1, &hex::decode(k24()).unwrap())).unwrap();
+        assert_eq!(
+            bare.certificate(Slot::Authentication),
+            Err(Error::ObjectNotFound)
+        );
+    }
+
+    #[test]
+    fn a_signature_needs_the_pin_each_time_and_verifies_against_the_key() {
+        use aws_lc_rs::digest::{SHA384, digest};
+        use aws_lc_rs::signature::{ECDSA_P384_SHA384_ASN1, UnparsedPublicKey};
+        let (mut piv, public) = authentication_card("123456");
+        let message = b"the handshake transcript";
+        let d = digest(&SHA384, message);
+        assert_eq!(
+            piv.sign_p384(Slot::Authentication, d.as_ref()),
+            Err(Error::AuthRequired),
+            "no PIN yet"
+        );
+        for _ in 0..2 {
+            piv.verify_pin(b"123456").unwrap();
+            let sig = piv.sign_p384(Slot::Authentication, d.as_ref()).unwrap();
+            UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, &public)
+                .verify(message, &sig)
+                .unwrap();
+            assert_eq!(
+                piv.sign_p384(Slot::Authentication, d.as_ref()),
+                Err(Error::AuthRequired),
+                "the PIN policy is ALWAYS: one PIN, one signature"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_pin_counts_down_and_blocks() {
+        let (mut piv, _) = authentication_card("123456");
+        assert_eq!(piv.verify_pin(b"000000"), Err(Error::PinWrong(2)));
+        assert_eq!(piv.verify_pin(b"000000"), Err(Error::PinWrong(1)));
+        assert_eq!(piv.verify_pin(b"000000"), Err(Error::PinWrong(0)));
+        assert_eq!(piv.verify_pin(b"123456"), Err(Error::PinBlocked));
+    }
+
+    #[test]
+    fn a_good_pin_restores_the_tries_and_a_bad_length_never_reaches_the_card() {
+        let (mut piv, _) = authentication_card("123456");
+        assert_eq!(piv.verify_pin(b"000000"), Err(Error::PinWrong(2)));
+        piv.verify_pin(b"123456").unwrap();
+        assert!(matches!(piv.verify_pin(b"12345"), Err(Error::Invalid(_))));
+        assert!(matches!(
+            piv.verify_pin(b"123456789"),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            piv.sign_p384(Slot::Authentication, &[0; 32]),
+            Err(Error::Invalid(_))
+        ));
     }
 }

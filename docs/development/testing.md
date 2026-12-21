@@ -60,6 +60,14 @@ listener, and that enabling it without a trust pool is an assertion failure.
 operators' certificates, pins with colons or upper case accepted, a mismatching
 certificate or a CA certificate fails the build, a missing, extra or empty set
 fails evaluation, and `lib.mkFleet` `operatorTrustFile` enables the listener.
+`inventory` derives the Tier 1 roster with `lib.mkInventory` from a fleet: the
+nodes, URLs (`operator_url` only where the listener is enabled) and the SSH keys
+come from the configurations, optional fields are absent, an `sshPub` that is
+not the account's key fails evaluation, `urlHost` changes the URL host, the
+shipped `trust-ops roster validate` accepts the file and `mkOperatorTrust`
+takes the attrset. `write` renders `roster.json` and prints the pin that
+`trust-ops --roster-sha256` accepts, and `check` passes for the committed roster
+and fails, showing the diff, for a stale one.
 `trust-ops-tier0-offline` is the one Nix-level check of the offline binary: it
 reads `Cargo.lock` and fails if the `trust-ops-tier0` crate's dependency closure
 holds a network client crate or the online crate. The behaviour of the tools is
@@ -72,33 +80,47 @@ the shipped build having no `--degraded` or `--cards` option, unknown-holder and
 overlap failures with the verdict audited, an overlap exception that warns), and
 `crates/cli/tests/roster.rs` drives `trust-ops roster` (a leftover Tier 0
 section refused, the identity-only export, no overwrite, no export from an
-invalid roster). The host check is unit-tested against a fake probe and a fake
-`/proc` and `/sys` tree, because a build sandbox is not a ceremony host.
-`crates/tier0/tests/ca_init.rs` drives `ca init` over the software card software
-cards (a `dev` build, which the `trust-ops-tier0-ca` check builds and tests, and
-the shipped binary is not) with real `gpg` holder keys: the shares on the cards
-decrypt with the holders' keys, any threshold-sized quorum reconstructs exactly
-the key of the certificate, and a missing card, an RSA holder, an existing
-output, a passphrase layer, a wrong pin, an overlap or a card weaker than the
-manifest's card policy (touch off or cached, too few PIN tries, a blocked PIN)
-each leave nothing behind. `crates/tier0/tests/ca_sign.rs` drives `ca sign`
-against CAs made by `ca init`: the chain root → transport CA → node certificate
-verifies with each profile's extensions, and a stale card, a tampered object, a
-wrong PIN, too few cards, a weak card among the quorum, a record that names
-another generation or disagrees with the roster, tickets that do not match the
-request or the signer, a broken proof of possession, the wrong CA certificate
-and a repeated ticket are each refused with no certificate written; the tree a run leaves is public, complete and findable by name (a CA's record and certificate are found without flags, each issuance keeps its ticket, request and chain, the log names no host path, each run's header names the run before it), and `verify` accepts that tree with no card and finds a changed certificate, request, record or audit line and a removed run; unit tests
-cover the reconstruction checks (another generation, header, duplicate share,
-wrong key). `trust-ops-tier0-ca` re-reads the same artifacts with `openssl` and
-`gpg`, independent of the tool's own parsers. `crates/tier0/tests/card_cmds.rs`
-drives `card write|read|attest|list|clear` over the software cards: the round
-trip, a hash that is not the object's, a card that is not a custodian's, bad
-object names, an existing output, a listing that tells a share from foreign data
-and flags a share in the wrong object, a clear that needs `--replace` or
-`--replace-foreign` and audits what it removed. `ca_sign.rs` also checks that
-`ca_names` reach the root, the transport CA's request and certificate and its
-node certificates' issuer, and that a CA made before the section existed is
-refused.
+invalid roster), `crates/cli/tests/cli.rs` (a failure is a tagged `[ERROR]` line
+on stderr with stdout empty, a verdict is on stdout, the roster read from the
+site directory or the environment, a wrong pin refused, an unpinned roster
+warned about). The operator's card identity is tested over the in-memory card:
+the PIN is checked each time, a signature verifies against the card's key, a
+wrong PIN counts down, only the P-384 scheme is offered and the PIN never shows
+in a debug print. The real card has one `#[ignore]`d test
+(`the_card_signs_a_digest_with_the_authentication_key` in
+`crates/card/tests/hardware.rs`; it needs `TRUST_OPS_HW_PIV_PIN` and a touch).
+The host check is
+unit-tested against a fake probe and a fake `/proc` and `/sys` tree, because a
+build sandbox is not a ceremony host. `crates/tier0/tests/ca_init.rs` drives
+`ca init` over the software card software cards (a `dev` build, which the
+`trust-ops-tier0-ca` check builds and tests, and the shipped binary is not) with
+real `gpg` holder keys: the shares on the cards decrypt with the holders' keys,
+any threshold-sized quorum reconstructs exactly the key of the certificate, and
+a missing card, an RSA holder, an existing output, a passphrase layer, a wrong
+pin, an overlap or a card weaker than the manifest's card policy (touch off or
+cached, too few PIN tries, a blocked PIN) each leave nothing behind.
+`crates/tier0/tests/ca_sign.rs` drives `ca sign` against CAs made by `ca init`:
+the chain root → transport CA → node certificate verifies with each profile's
+extensions, and a stale card, a tampered object, a wrong PIN, too few cards, a
+weak card among the quorum, a record that names another generation or disagrees
+with the roster, tickets that do not match the request or the signer, a broken
+proof of possession, the wrong CA certificate and a repeated ticket are each
+refused with no certificate written; the tree a run leaves is public, complete
+and findable by name (a CA's record and certificate are found without flags,
+each issuance keeps its ticket, request and chain, the log names no host path,
+each run's header names the run before it), and `verify` accepts that tree with
+no card and finds a changed certificate, request, record or audit line and a
+removed run; unit tests cover the reconstruction checks (another generation,
+header, duplicate share, wrong key). `trust-ops-tier0-ca` re-reads the same
+artifacts with `openssl` and `gpg`, independent of the tool's own parsers.
+`crates/tier0/tests/card_cmds.rs` drives `card write|read|attest|list|clear`
+over the software cards: the round trip, a hash that is not the object's, a card
+that is not a custodian's, bad object names, an existing output, a listing that
+tells a share from foreign data and flags a share in the wrong object, a clear
+that needs `--replace` or `--replace-foreign` and audits what it removed.
+`ca_sign.rs` also checks that `ca_names` reach the root, the transport CA's
+request and certificate and its node certificates' issuer, and that a CA made
+before the section existed is refused.
 
 The card layer (`crates/card`) is tested against an in-memory PIV card that
 checks the framing a real card checks (chaining, TLV, the mutual management-key
@@ -111,8 +133,8 @@ the card and its PIN); see the comments in `crates/card/tests/hardware.rs` and
 in `gpg.rs` and `card/hw.rs`. They are not part of the Nix checks, because the
 sandbox has no card. The `gnupg` the tests use is the dev shell's: the Ubuntu
 2.4.8 `gpg` was seen to fail a software-key decrypt once `scdaemon` was
-installed, and the package pins the Nix one. A whole flow on one real card
-runs as `one_real_card_runs_the_whole_flow_with_threshold_one` in
+installed, and the package pins the Nix one. A whole flow on one real card runs
+as `one_real_card_runs_the_whole_flow_with_threshold_one` in
 `commands/ca/one_card.rs`. It needs `--features dev`, which lowers the threshold
 floor to 1 (the roster validator and Shamir) and makes the Tier 0 binary refuse
 prod; it is never in a release build. The test makes the root and a dev
@@ -122,24 +144,34 @@ transport CA on two PIV objects of the card (`TRUST_OPS_HW_ROOT_OBJECT`,
 then `card list` and `card clear` on both objects. The card's decryption key
 must be set to touch `on` (the root's policy), and the card is touched for the
 root's signature. It changes no key, PIN or touch setting, and puts the old
-content of both objects back. A run on the
-root is gated as prod whatever `--env` says, so `--degraded` is refused for its
-cards, and so does a dev build. A dev build may run the root's own `ca init` and
-`ca sign`, and marks the certificate `(DEV)`, which the shipped `ca sign`
-refuses. The functional tests run the software cards' root ceremonies with the
-`TRUST_OPS_SIMULATED_ROOT_OK` hook, which only a `dev` build reads.
-`trust-ops-e2e` drives the built `trust-ops` CLI against a real OpenBao in two
-modes. With the operator listener (trust pool: the operator's pinned self-signed
-certificate; the manifest names it as `operator_url`): a client without a
-certificate refused by the tool, `ceremony init` with Curve25519 recipients
-(ciphertext artifacts, key-free manifest, a second init refused, owner-only
-artifact and audit modes, a reserved operator name refused before any file
-exists), a holder-decrypted share piped to `unseal submit` on stdin through the
-threshold, junk and ciphertext refused before the network, and the per-ceremony
-audit logs verifying with no secret in them and tampering detected. In the
-baseline mode a second node with only the ordinary listener takes
-`ceremony init`, a refused re-init and the threshold unseal with no client
-certificate at all, and its audit log records identity `none`.
+content of both objects back. A run on the root is gated as prod whatever
+`--env` says, so `--degraded` is refused for its cards, and so does a dev build.
+A dev build may run the root's own `ca init` and `ca sign`, and marks the
+certificate `(DEV)`, which the shipped `ca sign` refuses. The functional tests
+run the software cards' root ceremonies with the `TRUST_OPS_SIMULATED_ROOT_OK`
+hook, which only a `dev` build reads. `trust-ops-e2e` drives the built
+`trust-ops` CLI against a real OpenBao in two modes. With the operator listener
+(trust pool: the operator's pinned self-signed certificate; the manifest names
+it as `operator_url`): a client without a certificate refused by the tool,
+`ceremony init` with Curve25519 recipients (ciphertext artifacts, key-free
+manifest, a second init refused, owner-only artifact and audit modes, a reserved
+operator name refused before any file exists), a holder-decrypted share piped to
+`unseal submit` on stdin through the threshold, junk and ciphertext refused
+before the network, and the per-ceremony audit logs verifying with no secret in
+them and tampering detected. In the baseline mode a second node with only the
+ordinary listener takes `ceremony init`, a refused re-init and the threshold
+unseal with no client certificate at all, and its audit log records identity
+`none`.
+The roster is the fleet's own: its nodes, URLs and ports are derived by
+`lib.mkInventory` from an evaluated `mkFleet` configuration, and only the
+operators' keys and the CA are filled in at run time. The operator's day runs
+from the site directory, the environment variables and the roster pin, with one
+step kept on `--manifest`; every stderr line is level-tagged and a refused run
+prints no result. A last step crosses the tiers: `roster export-operators` writes
+the export into a ceremony directory's `tier1/`, and the dev build of
+`trust-ops-tier0` validates against it, passing for disjoint operators and
+refusing (`E_OVERLAP_KEY`) when an operator's fingerprint is also a Tier 0
+custodian's.
 
 ## How a test is wired
 

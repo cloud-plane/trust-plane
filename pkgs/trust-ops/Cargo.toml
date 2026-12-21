@@ -9,7 +9,7 @@ license = "Apache-2.0"
 rust-version = "1.85"
 
 [workspace.dependencies]
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 aws-lc-rs = "1"
 base64 = "0.22"
 getrandom = "0.3"
