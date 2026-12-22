@@ -39,6 +39,13 @@ weight: 4
   are not a public interface, so a lock update may break this check. It does not
   cover real firmware, `sbctl` provisioning, or an old image signed with the
   same key, which PCR 7 alone accepts.
+- **`spire`** (1 VM): the `trust.spire` server stores its data in PostgreSQL
+  over mutual TLS and gets its signing CA from the OpenBao `pki-spire` mount
+  with certificate authentication; an agent joins by token and a workload gets
+  an X.509 SVID that chains through `pki-spire` to the offline root; with a
+  certificate the role does not accept, a restart still serves from the stored CA,
+  and without the CA key the server gets none. It does not
+  cover the Patroni cluster (`trust.spireDb`) or a production node attestor.
 
 **The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
 test: a host-side script derivation, no KVM, built by the CI lint job. It pins

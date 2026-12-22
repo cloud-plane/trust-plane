@@ -18,6 +18,9 @@ in
   # TPM unseal on a signed lanzaboote image under Secure Boot (design 4.3).
   secure-boot = import ./secure-boot.nix args;
 
+  # SPIRE server and agent under the root OpenBao (design 3.2, 4.4).
+  spire = import ./spire.nix args;
+
   # Operator-driven unseal (design 11 D): sealed boot, threshold, and
   # re-seal/re-unseal in place without a reboot.
   manual-unseal = import ./manual-unseal.nix args;

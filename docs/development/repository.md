@@ -113,9 +113,11 @@ the settings interlock:
   CN `spire-server` to role `spire`.
 - `trust.spire.server` connects to the DB with `sslmode=verify-full` (a
   comma-separated host list lets the driver follow the Patroni leader), uses a
-  **memory KeyManager** (no long-term signing key on disk) and a **vault
-  UpstreamAuthority** (OpenBao `pki-spire` mount, cert auth). The agent section
-  is for downstream workloads.
+  **disk KeyManager** (so that it restarts while OpenBao is down) and a **vault
+  UpstreamAuthority** (OpenBao `pki-spire` mount, cert auth). Its certificates
+  and keys are passed as systemd credentials, so a renewed file takes effect on
+  restart. No node attestor is chosen; the site configures one. The agent
+  section is for downstream workloads.
 - `trust.adminAccess` sets `users.mutableUsers = false`, locks root, configures
   sshd (`PermitRootLogin no`, key-only, `AllowUsers` = declared users +
   `extraAllowedUsers`, agent forwarding allowed **only** for admins via a

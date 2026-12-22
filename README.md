@@ -33,4 +33,4 @@ slowly). CI enables KVM on GitHub runners via a udev rule.
 
 Verified: flake eval, tool package build (shellcheck clean), tool flow on
 swtpm, test drivers build and lint. See `docs/ROADMAP.md` for what is not
-yet tested (spire, spire-db) and known gaps.
+yet tested (spire-db) and known gaps.

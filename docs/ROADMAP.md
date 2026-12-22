@@ -55,10 +55,13 @@
   operator identity, the ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
   node certificate flow.
 - Forward audit logs off-host; session recording on bastions.
-- VM tests for `spire-db` (Patroni/etcd failover), `spire` (vault
-  UpstreamAuthority).
+- VM test for `spire-db` (Patroni/etcd failover).
+- SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
+  design assumption A10 is open) and the Tier 1 profile runs no agent. The
+  server reads its certificates as systemd credentials, so renewal (OpenBao
+  Agent, design 4.4) must restart it.
 - Lock PCR is 14 (non-resettable; systemd uses 15, 23 is resettable). Verify on the real image that nothing extends 14 before unseal.
-- Modules `spire-db`, `spire` evaluate but are untested.
+- Module `spire-db` evaluates but is untested.
 
 ## Test status (TCG, no KVM)
 
@@ -73,6 +76,10 @@
   untouched, unattended unseal bound to PCR 7, refusal with Secure Boot off,
   unseal again once restored, modified kernel not booted). QEMU firmware only;
   assumption A14 still needs the real image.
+- `spire`: passes (KVM; 7 subtests: `pki-spire` with certificate auth, server
+  CA from OpenBao over a PostgreSQL datastore, workload SVID, chain to the
+  offline root, restart on the stored CA without an OpenBao login, refusal of
+  an unaccepted certificate and recovery).
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work
