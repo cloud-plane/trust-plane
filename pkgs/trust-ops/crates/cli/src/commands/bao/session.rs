@@ -5,8 +5,9 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use clap::Args;
-use trust_ops_bao::config::{Declared, Finding, State, digest};
-use trust_ops_core::audit::{Action, AuditLog, Detail, Outcome};
+use trust_ops_bao::config::{Declared, Finding, State};
+use trust_ops_core::audit::{Action, AuditLog, Detail, Outcome, Sha256Hex};
+use trust_ops_core::roster;
 use trust_ops_core::secret::Secret;
 use zeroize::Zeroizing;
 
@@ -19,11 +20,15 @@ pub struct Declaration {
     /// `<site-dir>/bao.json`.
     #[arg(long, env = "TRUST_OPS_BAO_CONFIG", value_hint = clap::ValueHint::FilePath)]
     pub config: Option<PathBuf>,
+    /// The sha256 the configuration file must have, taken from the signed
+    /// commit that declares it.
+    #[arg(long, env = "TRUST_OPS_BAO_CONFIG_SHA256")]
+    pub config_sha256: Option<String>,
 }
 
 impl Declaration {
-    /// The declaration and its sha256.
-    pub fn load(&self, site: &SiteArgs) -> Result<(Declared, String), String> {
+    /// The declaration and its sha256, checked against the pin if there is one.
+    pub fn load(&self, site: &SiteArgs) -> Result<(Declared, Sha256Hex), String> {
         let path = match (&self.config, &site.site_dir) {
             (Some(file), _) => file.clone(),
             (None, Some(dir)) => dir.join(CONFIG_FILE),
@@ -31,8 +36,22 @@ impl Declaration {
         };
         let bytes =
             std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let sha256 = match &self.config_sha256 {
+            Some(pin) => {
+                roster::verify_pin(&bytes, pin).map_err(|e| format!("configuration pin: {e}"))?
+            }
+            None => {
+                let sha256 = Sha256Hex::of(&bytes);
+                warn!(
+                    "configuration not pinned: sha256 {} (compare it with the signed commit, \
+                     or pass --config-sha256)",
+                    sha256.as_str()
+                );
+                sha256
+            }
+        };
         let declared = Declared::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok((declared, digest(&bytes)))
+        Ok((declared, sha256))
     }
 }
 
@@ -97,19 +116,37 @@ fn shown(text: &str) -> String {
         .collect()
 }
 
-/// Append to the audit log, with one `(key, text)` of detail if there is one.
+/// One line of text as audit detail. Text the log refuses as secret-shaped is
+/// replaced by a note of that, so that the entry still says there was some.
+pub fn text_detail(key: &str, text: &str) -> Result<Detail, String> {
+    let text: String = text.chars().take(200).collect();
+    Detail::new()
+        .text(key, &text)
+        .or_else(|_| Detail::new().text(key, "withheld: looks like key material"))
+        .map_err(|e| e.to_string())
+}
+
+/// Append to the audit log.
 pub fn record(
     log: &mut AuditLog,
     actor: &str,
     target: &str,
     outcome: Outcome,
-    note: Option<(&str, &str)>,
+    detail: Option<Detail>,
 ) -> Result<(), String> {
-    let detail = note.and_then(|(key, text)| {
-        let text: String = text.chars().take(200).collect();
-        Detail::new().text(key, &text).ok()
-    });
     log.append(actor, Action::BaoConfigure, target, outcome, None, detail)
         .map(drop)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_shaped_like_a_secret_is_noted_and_not_dropped() {
+        let detail = text_detail("error", &"a".repeat(64)).unwrap();
+        assert!(format!("{detail:?}").contains("withheld"));
+        assert!(!format!("{detail:?}").contains("aaaa"));
+    }
 }

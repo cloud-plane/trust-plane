@@ -7,7 +7,7 @@ use clap::Args as ClapArgs;
 use trust_ops_bao::config::{Authed, PKI_MOUNTS, import_signed};
 use trust_ops_core::audit::Outcome;
 
-use super::session::{read_token, record};
+use super::session::{read_token, record, text_detail};
 use crate::commands::connect::{AuditArgs, ConnectArgs, build_client, load_manifest, start_audit};
 
 /// Arguments.
@@ -60,7 +60,7 @@ pub fn execute(args: &Args) -> Result<(), String> {
                 actor,
                 &args.mount,
                 Outcome::Failed,
-                Some(("error", message.as_str())),
+                text_detail("error", &message).ok(),
             );
             Err(message)
         }

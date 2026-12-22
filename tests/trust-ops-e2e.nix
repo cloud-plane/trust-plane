@@ -411,6 +411,7 @@ let
     grep -q 'bao secrets enable -path=pki-infra -max-lease-ttl=8760h pki' verify.out
     if grep -q '^unknown' verify.out; then echo "FAIL: a fresh OpenBao has unknowns"; exit 1; fi
     applied >apply.out || { cat apply.out; exit 1; }
+    applied_sha256=$(sha256sum bao.json | cut -d' ' -f1)
     check
     [ "$rc" = 0 ] || { cat verify.out; exit 1; }
     if echo not-the-token | "$TO" bao verify --manifest base.json --node node-02 \
@@ -461,6 +462,21 @@ let
     check
     [ "$rc" = 0 ] || { cat verify.out; exit 1; }
 
+    echo "== a configuration other than the pinned one is refused =="
+    bo verify --config bao.json --config-sha256 "$applied_sha256" >/dev/null 2>&1
+    if bo verify --config bao.json --config-sha256 "$(printf '0%.0s' $(seq 64))" \
+      >/dev/null 2>bad.err; then echo "FAIL: a wrong pin was accepted"; exit 1; fi
+    grep -q 'configuration pin' bad.err
+
+    echo "== the built-in token method cannot be widened unnoticed =="
+    api POST sys/auth/token/tune '{"max_lease_ttl":"99999h"}'
+    check
+    [ "$rc" = 2 ]
+    grep -q '^unknown sys/auth/token (built in, but set: max_lease_ttl)' verify.out
+    api POST sys/auth/token/tune '{"max_lease_ttl":"0"}'
+    check
+    [ "$rc" = 0 ] || { cat verify.out; exit 1; }
+
     echo "== intermediates: key inside OpenBao, signed outside, imported =="
     printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > int.ext
     for m in pki-infra pki-spire; do
@@ -482,6 +498,17 @@ let
     "$JQ" --rawfile i pki-infra.chain.pem --rawfile s pki-spire.chain.pem \
       '.issuers = {"pki-infra": $i, "pki-spire": $s}' bao.json >pinned.json
     mv pinned.json bao.json
+    check
+    [ "$rc" = 0 ] || { cat verify.out; exit 1; }
+    signer=$(api GET pki-infra/config/issuers | "$JQ" -r .data.default)
+    root=$(api GET 'pki-infra/issuers?list=true' | "$JQ" -r --arg d "$signer" '.data.keys[] | select(. != $d)')
+    api POST pki-infra/config/issuers "{\"default\":\"$root\"}"
+    api POST pki-infra/config/auto-tidy '{"enabled":true,"tidy_cert_store":true}'
+    check
+    grep -q '^unknown pki-infra/config/issuers' verify.out
+    grep -q '^unknown pki-infra/config/auto-tidy' verify.out
+    api POST pki-infra/config/issuers "{\"default\":\"$signer\"}"
+    api POST pki-infra/config/auto-tidy '{"enabled":false,"tidy_cert_store":false}'
     check
     [ "$rc" = 0 ] || { cat verify.out; exit 1; }
 
@@ -508,6 +535,8 @@ let
 
     echo "== the configuration is audited and the token is nowhere =="
     grep -q '"action":"bao_configure"' audit-base/*.jsonl
+    grep -q "\"config_sha256\":\"$applied_sha256\"" audit-base/*.jsonl \
+      || { echo "FAIL: the audit log does not say which configuration was applied"; exit 1; }
     if grep -rqF "$(token)" audit-base; then echo "FAIL: the token is in the audit log"; exit 1; fi
     for f in audit-base/*.jsonl; do "$TO" audit verify "$f" >/dev/null; done
 

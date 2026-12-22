@@ -4,9 +4,9 @@
 use clap::Args as ClapArgs;
 use trust_ops_bao::BaoError;
 use trust_ops_bao::config::{Api, Authed, Declared, apply, prune, verify};
-use trust_ops_core::audit::{AuditLog, Outcome};
+use trust_ops_core::audit::{AuditLog, Detail, Outcome};
 
-use super::session::{Declaration, read_token, record, report};
+use super::session::{Declaration, read_token, record, report, text_detail};
 use crate::commands::connect::{AuditArgs, ConnectArgs, build_client, load_manifest, start_audit};
 
 /// Arguments.
@@ -46,15 +46,17 @@ pub fn execute(args: &Args) -> Result<bool, String> {
         client: &client,
         token: &token,
     };
-    let note = Some(("config_sha256", sha256.as_str()));
-    record(&mut log, actor, node, Outcome::Started, note)?;
+    let note = Detail::new()
+        .sha256("config_sha256", &sha256)
+        .map_err(|e| e.to_string())?;
+    record(&mut log, actor, node, Outcome::Started, Some(note.clone()))?;
     match write(&api, &declared, &args.prune, &mut log, actor) {
         Ok(in_order) => {
-            record(&mut log, actor, node, Outcome::Ok, note)?;
+            record(&mut log, actor, node, Outcome::Ok, Some(note))?;
             Ok(in_order)
         }
         Err(message) => {
-            let failed = Some(("error", message.as_str()));
+            let failed = text_detail("error", &message).ok();
             let _ = record(&mut log, actor, node, Outcome::Failed, failed);
             Err(message)
         }
@@ -73,7 +75,9 @@ fn write(
     let findings = verify(api, declared).map_err(text)?;
     let mut done = |what: &str, id: &str| {
         println!("{what:<8}{id}");
-        record(log, actor, id, Outcome::Ok, Some(("change", what))).map_err(BaoError::Ceremony)
+        text_detail("change", what)
+            .and_then(|detail| record(log, actor, id, Outcome::Ok, Some(detail)))
+            .map_err(BaoError::Ceremony)
     };
     prune(api, &findings, ids, |id| done("deleted", id)).map_err(text)?;
     apply(api, declared, &findings, |id| done("wrote", id)).map_err(text)?;

@@ -162,6 +162,9 @@ baoConfig = trust-plane.lib.mkBaoConfig {
 
 A change is a reviewed commit of `bao.json` (design 7.5). The file is public:
 never put a secret in it, it is in the Nix store.
+Pass its digest from the signed commit as `--config-sha256` to `verify` and
+`apply`, so that a changed copy is refused; without it they warn and print the
+digest.
 
 `trust-ops bao verify` treats it as the whole truth and exits 2 on any finding:
 
@@ -170,6 +173,10 @@ never put a secret in it, it is in the Nix store.
 | `missing` | Declared, not there                                                            |
 | `differs` | A declared setting is different, or one nobody declared is not at its default  |
 | `unknown` | Not declared: a mount, auth method, audit device, policy, role, login, group, quota, key, issuer, namespace, or an entity with policies of its own. Also anything of a type `verify` cannot inspect |
+
+The built-in engines and token authentication are not declared, but their
+settings must be at their defaults. On `pki` mounts the CRL and automatic tidy
+settings must be too, and the default issuer must be the declared intermediate.
 
 It inspects `pki` and `transit` mounts and `cert`, `approle`, `jwt`/`oidc` and
 `token` auth; any other type is a finding. It does **not** look at plugin

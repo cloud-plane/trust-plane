@@ -222,6 +222,14 @@ fn only_the_declared_intermediate_passes() {
     );
     api.put("pki-infra/keys?list=true", json!({"keys": ["k"]}));
     assert_eq!(drift(&api, &declared), []);
+    api.put("pki-infra/config/issuers", json!({"default": "i"}));
+    assert_eq!(drift(&api, &declared), []);
+    api.put("pki-infra/config/issuers", json!({"default": "r"}));
+    assert_eq!(
+        unknown(&drift(&api, &declared)),
+        ["pki-infra/config/issuers"]
+    );
+    api.put("pki-infra/config/issuers", json!({"default": "i"}));
     api.put(
         "pki-infra/issuer/i",
         json!({"certificate": cert("EVIL"), "key_id": "k"}),
@@ -267,4 +275,39 @@ fn only_a_chain_is_imported() {
     assert!(import_signed(&api, "pki-infra", one).is_err());
     import_signed(&api, "pki-infra", &one.repeat(2)).unwrap();
     assert_eq!(*api.writes.borrow(), ["pki-infra/intermediate/set-signed"]);
+}
+
+#[test]
+fn a_tuned_built_in_engine_is_reported() {
+    let api = applied();
+    api.put(
+        "sys/auth/token",
+        json!({"type": "token", "config": {"token_type": "default-service", "max_lease_ttl": 0}}),
+    );
+    assert_eq!(unknown(&drift(&api, &declared())), Vec::<&str>::new());
+    api.put(
+        "sys/auth/token",
+        json!({"type": "token", "config": {"max_lease_ttl": 999_999}}),
+    );
+    assert_eq!(unknown(&drift(&api, &declared())), ["sys/auth/token"]);
+}
+
+#[test]
+fn undeclared_pki_maintenance_settings_are_reported() {
+    let api = applied();
+    api.put(
+        "pki-infra/config/auto-tidy",
+        json!({"enabled": false, "safety_buffer": 259_200}),
+    );
+    api.put(
+        "pki-infra/config/crl",
+        json!({"disable": false, "expiry": "72h"}),
+    );
+    assert_eq!(unknown(&drift(&api, &declared())), Vec::<&str>::new());
+    api.put("pki-infra/config/auto-tidy", json!({"enabled": true}));
+    api.put("pki-infra/config/crl", json!({"disable": true}));
+    let found = drift(&api, &declared());
+    let mut ids = unknown(&found);
+    ids.sort_unstable();
+    assert_eq!(ids, ["pki-infra/config/auto-tidy", "pki-infra/config/crl"]);
 }

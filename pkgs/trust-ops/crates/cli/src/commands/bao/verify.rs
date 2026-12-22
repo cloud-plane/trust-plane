@@ -34,6 +34,6 @@ pub fn execute(args: &Args) -> Result<bool, String> {
     };
     let findings = verify(&api, &declared).map_err(|e| e.to_string())?;
     let drift = report(&findings, args.all);
-    println!("{drift} findings; configuration sha256 {sha256}");
+    println!("{drift} findings; configuration sha256 {}", sha256.as_str());
     Ok(drift == 0)
 }

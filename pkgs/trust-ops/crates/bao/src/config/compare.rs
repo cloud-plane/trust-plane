@@ -72,7 +72,28 @@ pub(super) fn default_of(id: &str, key: &str) -> Value {
 fn defaults(id: &str) -> Value {
     let part: Vec<&str> = id.split('/').collect();
     match part.as_slice() {
+        // the built-in engines
+        ["sys", "mounts", "cubbyhole"] => json!({"local": true}),
+        ["sys", "mounts", "identity"] => json!({"passthrough_request_headers": ["Authorization"]}),
+        ["sys", "mounts", "sys"] => {
+            json!({"seal_wrap": true, "passthrough_request_headers": ["Accept"]})
+        }
         ["sys", "mounts" | "auth", ..] => json!({"token_type": "default-service"}),
+        [_, "config", "crl"] => json!({
+            "auto_rebuild_grace_period": "12h",
+            "delta_rebuild_interval": "15m",
+            "expiry": "72h",
+            "ocsp_expiry": "12h",
+        }),
+        [_, "config", "auto-tidy"] => json!({
+            "acme_account_safety_buffer": 2_592_000,
+            "interval_duration": 43200,
+            "issuer_safety_buffer": 31_536_000,
+            "page_size": 1000,
+            "pause_duration": "0s",
+            "revoked_safety_buffer": 259_200,
+            "safety_buffer": 259_200,
+        }),
         ["auth", _, "certs", _] => json!({"token_type": "default"}),
         ["auth", _, "role", _] => json!({"token_type": "default", "bind_secret_id": true}),
         ["identity", "group", ..] => json!({"type": "internal"}),

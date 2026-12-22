@@ -27,7 +27,11 @@ pub(super) fn inspects(d: &Declared, path: &str) -> bool {
         ["auth", m, "config"] => matches!(d.auth_type(m), Some("cert" | "jwt" | "oidc")),
         ["identity", "group", "name", _] | ["sys", "quotas", "rate-limit", _] => true,
         [m, "roles", _] => d.mount_type(m) == Some("pki"),
-        [m, "config", "urls" | "cluster" | "acme"] => d.mount_type(m) == Some("pki"),
+        [
+            m,
+            "config",
+            "urls" | "cluster" | "acme" | "crl" | "auto-tidy" | "issuers",
+        ] => d.mount_type(m) == Some("pki"),
         [m, "keys", _] => d.mount_type(m) == Some("transit"),
         _ => false,
     }
@@ -117,8 +121,17 @@ impl Run<'_> {
                     "sys/auth" => name == "token" && kind == "token",
                     _ => false,
                 };
+                let id = format!("{table}/{name}");
                 if !builtin {
-                    self.unknown(format!("{table}/{name}"), &format!("type {kind}"), false);
+                    self.unknown(id, &format!("type {kind}"), false);
+                    continue;
+                }
+                // there without being declared, but not free to be changed
+                let want = Map::from_iter([("type".to_owned(), json!(kind))]);
+                let set = differences(&id, &want, &flatten(table, &found));
+                if !set.is_empty() {
+                    let reason = format!("built in, but set: {}", set.join(", "));
+                    self.unknown(id, &reason, false);
                 }
             }
         }
@@ -187,7 +200,7 @@ impl Run<'_> {
     /// Roles, configuration, issuers and keys of a PKI mount.
     fn pki(&mut self, mount: &str) -> Result<(), BaoError> {
         self.collection(&format!("{mount}/roles"))?;
-        for config in ["urls", "cluster", "acme"] {
+        for config in ["urls", "cluster", "acme", "crl", "auto-tidy"] {
             self.singleton(&format!("{mount}/config/{config}"))?;
         }
         let pinned: Vec<String> = self
@@ -197,7 +210,7 @@ impl Run<'_> {
             .map(|chain| certificates(chain))
             .unwrap_or_default();
         let mut used = Vec::new();
-        let mut intermediate = false;
+        let mut intermediate = None;
         for issuer in list(self.api, &format!("{mount}/issuers"))? {
             let id = format!("{mount}/issuer/{issuer}");
             let found = self.api.call("GET", &id, None)?.unwrap_or_default();
@@ -205,12 +218,13 @@ impl Run<'_> {
             used.push(text("key_id").to_owned());
             let cert = certificates(text("certificate")).into_iter().next();
             match cert.and_then(|c| pinned.iter().position(|p| *p == c)) {
-                Some(at) => intermediate |= at == 0,
+                Some(0) => intermediate = Some(issuer),
+                Some(_) => {}
                 None => self.unknown(id, "its certificate is not in the declared chain", true),
             }
         }
         if !pinned.is_empty() {
-            let state = if intermediate {
+            let state = if intermediate.is_some() {
                 State::Same
             } else {
                 State::Missing
@@ -218,6 +232,7 @@ impl Run<'_> {
             let command = format!("trust-ops bao import-signed --mount {mount} chain.pem");
             self.declared(format!("{mount}/issuers"), state, command);
         }
+        self.issuer_config(mount, intermediate.as_deref())?;
         for key in list(self.api, &format!("{mount}/keys"))? {
             if !used.contains(&key) {
                 self.unknown(
@@ -226,6 +241,28 @@ impl Run<'_> {
                     true,
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// Which issuer signs: the declared intermediate and no other, once it is
+    /// there.
+    fn issuer_config(&mut self, mount: &str, intermediate: Option<&str>) -> Result<(), BaoError> {
+        let path = format!("{mount}/config/issuers");
+        if self.declared.objects.contains_key(&path) {
+            return Ok(());
+        }
+        let Some(Value::Object(mut found)) = self.api.call("GET", &path, None)? else {
+            return Ok(());
+        };
+        let default = found.remove("default");
+        let mut set = differences(&path, &Map::new(), &found);
+        if intermediate.is_some_and(|id| default.as_ref().and_then(Value::as_str) != Some(id)) {
+            set.push("default".into());
+        }
+        if !set.is_empty() {
+            let reason = format!("not declared, but set: {}", set.join(", "));
+            self.unknown(path, &reason, false);
         }
         Ok(())
     }
