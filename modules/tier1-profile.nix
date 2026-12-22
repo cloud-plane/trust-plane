@@ -8,16 +8,10 @@
 # modules. Requires the lanzaboote module (added by `lib.mkFleet`).
 { config, lib, ... }:
 {
-  system.stateVersion = lib.mkDefault "26.05";
+  # Measured boot (design 4.3).
+  imports = [ ./measured-boot.nix ];
 
-  # Measured boot (design 4.3). The Secure Boot key bundle is created on the
-  # host with `sbctl` during provisioning.
-  boot.loader.systemd-boot.enable = lib.mkForce false;
-  boot.loader.efi.canTouchEfiVariables = true;
-  boot.lanzaboote = {
-    enable = true;
-    pkiBundle = "/var/lib/sbctl";
-  };
+  system.stateVersion = lib.mkDefault "26.05";
 
   # Never swap secrets to disk.
   swapDevices = lib.mkForce [ ];

@@ -69,6 +69,10 @@
   failing sink, root-token revocation + unauthenticated generate-root, cold
   start, voter-loss failover with ring healing, tampered boot state staying
   sealed, clean boot).
+- `secure-boot`: passes (KVM; 5 subtests: Secure Boot on with the lock PCR
+  untouched, unattended unseal bound to PCR 7, refusal with Secure Boot off,
+  unseal again once restored, modified kernel not booted). QEMU firmware only;
+  assumption A14 still needs the real image.
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work

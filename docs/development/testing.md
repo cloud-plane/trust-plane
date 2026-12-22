@@ -29,6 +29,16 @@ weight: 4
   through the unauthenticated endpoints, cold start, voter-loss failover with
   ring healing, a tampered node staying sealed while quorum survives, clean boot
   unsealing again.
+- **`secure-boot`** (1 VM with swtpm, booting a signed lanzaboote image through
+  UEFI firmware, unseal key bound to PCR 7 as on the hosts): Secure Boot is on
+  and nothing has extended the lock PCR; the node unseals after a reboot; with
+  Secure Boot off on the same disk and TPM the TPM refuses the key; with it
+  restored the node unseals again; a modified kernel is not booted. The boot
+  settings are the hosts' own (`modules/measured-boot.nix`). The image layout
+  and the throw-away signing keys come from lanzaboote's test modules, which
+  are not a public interface, so a lock update may break this check. It does not
+  cover real firmware, `sbctl` provisioning, or an old image signed with the
+  same key, which PCR 7 alone accepts.
 
 **The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
 test: a host-side script derivation, no KVM, built by the CI lint job. It pins
