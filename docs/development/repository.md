@@ -59,7 +59,7 @@ nixpkgs 26.05 (openbao, spire, patroni, etcd, tpm2-tools, systemd, ...)
 
 ## The module bundle
 
-`modules/default.nix` is just a bundle that imports the six modules, in this
+`modules/default.nix` is just a bundle that imports the eight modules, in this
 order:
 
 ```
@@ -68,7 +68,7 @@ tpm-unseal.nix     -> options.trust.tpmUnseal  + openbao-unseal.service
 openbao-root.nix   -> options.trust.openbaoRoot + services.openbao config
 spire-db.nix       -> options.trust.spireDb     + etcd/patroni/postgresql
 node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew units
-data-volume.nix    -> options.trust.dataVolume  + crypttab, mounts, init tool
+disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd
 ```

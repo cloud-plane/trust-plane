@@ -4,7 +4,7 @@
 { lib, ... }:
 {
   fileSystems."/" = lib.mkDefault {
-    device = "/dev/disk/by-label/nixos";
+    device = "/dev/mapper/cryptroot";
     fsType = "ext4";
   };
   fileSystems."/boot" = lib.mkDefault {

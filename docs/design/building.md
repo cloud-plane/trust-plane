@@ -213,14 +213,19 @@ PCR 0 and 2 are not used (firmware and option-ROM updates would brick unattended
 recovery). If firmware integrity is required, add PCR 0 and re-run the per-node
 delivery (4.5, steps 4-5) after each firmware update.
 
-**LUKS.** Data volumes (OpenBao Raft, etcd, PostgreSQL) are LUKS2 volumes
-unlocked by `systemd-cryptenroll --tpm2-device` with the same
-`PCR 7 + signed PCR 11` policy (`--tpm2-public-key`), **without** the PCR 14
-lock, and unlocked before the OpenBao unseal step. For now one volume holds all
-of these plus SPIRE and ceremony state, is bound to PCR 7 only, and is unlocked
-just after the initrd, so that a node without it still boots, with its services
-down. They protect
-against offline disk theft only; once unlocked, the volume key is in kernel
+**LUKS.** The whole root filesystem is one LUKS2 volume, unlocked in the initrd
+(`trust.diskEncryption`). Secure Boot verifies the boot image, not the
+filesystem it mounts, so an unencrypted root would let anyone holding the disk
+change what a signed image starts, or copy the Secure Boot signing key.
+
+The TPM slot is bound to `PCR 7` **and** `PCR 15 = zeros`, and the initrd
+measures the volume key into PCR 15 (`tpm2-measure-pcr`, with
+`systemd.tpm2_measured_os=1` on the signed command line). A running system
+therefore cannot unseal the key again, and a substituted root volume leaves a
+value in PCR 15 that the real disk's slot does not accept. The signed PCR 11
+policy is added to the same slot once implemented.
+
+Encryption protects a disk at rest; once unlocked, the volume key is in kernel
 memory. Each volume also has a recovery passphrase held in the escrow set (4.1).
 
 **Boot flow:** OpenBao starts sealed; `openbao-unseal.service` runs before every

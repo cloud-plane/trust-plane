@@ -93,6 +93,6 @@ See the roadmap (`docs/ROADMAP.md`) for the authoritative list. At the time of
 writing:
 
 - `tpm-seal`, `admin-access`, `bao-cluster`: passing (part of `checks`).
-- `secure-boot`, `spire`, `spire-db`, `data-volume`: passing (part of `checks`).
+- `secure-boot`, `spire`, `spire-db`, `disk-encryption`: passing (part of `checks`).
 - Signed PCR 11 policy (`PolicyAuthorize`) is not implemented; `policyPcrs` is
   a plain PCR list (7 on hosts and in `secure-boot`, 13 in the other VM tests).

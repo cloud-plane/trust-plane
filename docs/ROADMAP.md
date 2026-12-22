@@ -61,12 +61,12 @@
 - Node certificates (`trust.nodeCerts`): the `pki-infra` mount, roles and
   policies have no ceremony tooling yet (the VM test sets them up). A failed
   renewal is a failed unit; nothing alerts on it. The node client key that
-  can request new ones is a PEM file (on the data volume), not TPM resident.
-- Data volume (`trust.dataVolume`): bound to PCR 7 only until the signed PCR 11
-  policy exists, so another system signed with the same Secure Boot key opens
-  it. Existing state is not migrated, and there is no re-enrolment tooling after
-  a Secure Boot key change (use the recovery passphrase). Real disks need a
-  `trust-data` partition.
+  can request new ones is a PEM file (on the encrypted root), not TPM resident.
+- Encrypted root (`trust.diskEncryption`): bound to PCR 7 (and an empty PCR 15)
+  only until the signed PCR 11 policy exists, so any image signed with the same
+  Secure Boot key that does not measure the volume key into PCR 15 opens it. The
+  install procedure has not been run as written, and no VM test combines the
+  encrypted root with the lanzaboote chain.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts
@@ -96,10 +96,11 @@
   datastore, leader crash with entries kept and writes resuming, old leader
   rejoining, renewal without restarting etcd or PostgreSQL, all nodes rebooting
   with OpenBao down, renewal resuming).
-- `data-volume`: passes (KVM; 6 subtests: services down until provisioned,
-  `init` refusing a used disk, TPM unlock after reboot, nothing readable on the
-  raw disk, data kept, refusal in another boot state with the recovery
-  passphrase working).
+- `disk-encryption`: passes (KVM; 9 subtests: encrypted install, passphrase on
+  first boot, enrolment refused without Secure Boot when required, unattended
+  boot, nothing readable on the raw disk, no unseal from the running system,
+  refusal in another boot state, re-enrolment, refusal after a substituted
+  root).
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work

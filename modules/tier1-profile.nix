@@ -65,32 +65,9 @@
     };
   };
 
-  # --- Data volume (design 4.3) ---------------------------------------------
-  # Provisioned once per node with `trust-data-volume init`; until then the
-  # services below stay down.
-  trust.dataVolume = {
-    enable = true;
-    directories = {
-      "/var/lib/trust" = {
-        mode = "0755";
-        units = [
-          "openbao"
-          "etcd"
-          "patroni"
-          "trust-certs-restore"
-          "trust-certs-renew"
-        ]
-        ++ lib.optional config.trust.tpmUnseal.enable "openbao-unseal";
-      };
-      "/var/lib/private/openbao".units = [ "openbao" ];
-      "/var/lib/etcd".units = [ "etcd" ];
-      "/var/lib/postgresql" = {
-        mode = "0755";
-        units = [ "patroni" ];
-      };
-      "/var/lib/private/spire/server".units = [ "spire-server" ];
-    };
-  };
+  # --- Encrypted root (design 4.3) ------------------------------------------
+  # The installer creates the volume; `trust-disk enroll` adds the TPM slot.
+  trust.diskEncryption.enable = true;
 
   # --- Node certificates from OpenBao `pki-infra` (design 4.4) -------------
   trust.nodeCerts = {
