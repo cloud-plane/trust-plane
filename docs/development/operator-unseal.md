@@ -135,6 +135,10 @@ paged to disk.
 6. The helper zeroizes its buffers and writes an audit line (operator, target,
    timestamp, result - never the share).
 
+A Raft follower that has just joined reports `sealed` for some seconds after the
+threshold share, with its progress back at zero. Poll the seal status before
+submitting again.
+
 ## Helper tool
 
 A declarative `trust-operator-unseal` (a `pkgs/` derivation beside

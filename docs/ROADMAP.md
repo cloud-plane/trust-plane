@@ -57,11 +57,15 @@
 - Forward audit logs off-host; session recording on bastions.
 - `spire-db`: peers are admitted by the one IPv4 address in `nodes`, so a
   node name with a second address (AAAA) stalls each connection to it. The
-  `spire` database and role are still a manual day-0 step.
+  `spire` database and role are still a manual day-0 step (`lab/trust-lab
+  configure` scripts it for the dev lab only).
 - Node certificates (`trust.nodeCerts`): the `pki-infra` mount, roles and
-  policies have no ceremony tooling yet (the VM test sets them up). A failed
+  policies have no ceremony tooling yet (the VM test sets them up, and `lab/trust-lab
+  configure` does in the dev lab). A failed
   renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
+- The Tier 1 profile declares no OpenBao audit devices (design 7.7 wants two);
+  a site sets `trust.openbaoRoot.auditDevices` itself, before init.
 - Name constraints: the root sets them on the OpenBao intermediates, not yet on
   the transport and admin CAs (design 4.1). The `pki-operators` intermediate has
   no signing profile.

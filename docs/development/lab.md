@@ -11,9 +11,9 @@ state directory and builds against the working tree.
 
 The lab currently ends with three nodes installed, under Secure Boot, with
 encrypted roots that the TPM unlocks, a Tier 1 roster, a Tier 0 root and
-transport CA, and OpenBao answering on each node with a certificate under that
-root. OpenBao initialisation and everything after it are not automated yet, so
-etcd, PostgreSQL and SPIRE do not run.
+transport CA, and an initialised, unsealed three-voter OpenBao cluster with two
+audit devices and its intermediates, an etcd and Patroni cluster, and a SPIRE
+server on each node.
 
 ## Requirements
 
@@ -98,7 +98,14 @@ In production, watch one unattended reboot of each node before relying on it.
 
 Builds each node from the working tree and switches it. Use it after changing a
 module, instead of installing again. Units that cannot run yet are reported and
-tolerated.
+tolerated. A switch never restarts OpenBao, because a restart reseals it;
+`deploy` says which nodes still run the old configuration. Restart those one at a
+time, followers first, and unseal each before the next:
+
+```bash
+lab/trust-lab ssh trust-node-03 sudo systemctl restart openbao
+lab/trust-lab unseal trust-node-03
+```
 
 ### Ceremony
 
@@ -138,6 +145,63 @@ the two requests and installs the certificates. It then starts OpenBao and reads
 its seal status from the lab host with `trust-ops`, which accepts only the pinned
 root.
 
+### Initialise
+
+| Lab                  | Production                                                        |
+| -------------------- | ----------------------------------------------------------------- |
+| `lab/trust-lab init` | [`trust-ops ceremony init`](tier1-cli.md#ceremony-init), once. |
+
+Initialises `trust-node-01` with one share per operator, threshold 2. The shares
+and the root token are in `state/init/`, encrypted to the operators; the root
+token is `bob`'s. A node that is already initialised is left alone.
+
+In production, hand each operator their file and have them decrypt it before
+going on. Declare two audit devices
+(`trust.openbaoRoot.auditDevices`, design 7.7) before this step: the Tier 1
+profile sets none, and adding them later means restarting every node.
+
+### Unseal
+
+| Lab                    | Production                                             |
+| ---------------------- | ------------------------------------------------------ |
+| `lab/trust-lab unseal` | [Operator unseal](operator-unseal.md), node by node. |
+
+Unseals the bootstrap node, then the followers, with the shares of `alice` and
+`bob` (`--operators` picks another two), and checks that the cluster has three
+voters and two audit devices. A follower stays sealed for some seconds after the
+last share, until it has joined.
+
+Run it again after any reboot or OpenBao restart, for the nodes affected:
+
+```bash
+lab/trust-lab ssh trust-node-02 sudo systemctl reboot
+lab/trust-lab unseal trust-node-02
+```
+
+### Configure
+
+| Lab                       | Production                                                                             |
+| ------------------------- | -------------------------------------------------------------------------------------- |
+| `lab/trust-lab configure` | [What the node services need](openbao-bootstrap.md#what-the-node-services-need). |
+
+Mounts `pki-infra` and `pki-spire`, has the offline root sign their
+intermediates, adds the roles and certificate logins, lets each node fetch its
+certificates, creates the SPIRE database on the Patroni leader and waits for the
+three SPIRE servers. It can be run again.
+
+The lab keeps the root token, which later phases read with `bob`'s key.
+Production revokes it (design 4.5 step 8).
+
+### Verify
+
+```bash
+lab/trust-lab verify
+```
+
+Checks each node (unsealed, Secure Boot, TPM unlock, certificates, sealed keys,
+SPIRE, failed units) and the clusters (Raft voters, audit devices, Patroni
+replicas), and fails if any check does.
+
 ## Working with the lab
 
 ```bash
@@ -158,3 +222,5 @@ lab/trust-lab destroy                     # machines, reservations and state
 - Node names resolve through `/etc/hosts`.
 - The TPM is emulated, and the hypervisor can read everything.
 - Secure Boot keys are enrolled without the Microsoft certificates.
+- The OpenBao root token is kept. Admin certificate login, the CI role, Transit
+  keys and quotas of design 4.5 step 7 are not set up.
