@@ -13,9 +13,11 @@ use der::asn1::{BitString, Ia5String, OctetString};
 use der::{Any, Decode, Encode, Sequence};
 use sha2::{Digest, Sha256};
 use x509_cert::ext::Extension;
+use x509_cert::ext::pkix::constraints::name::GeneralSubtree;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{
-    AuthorityKeyIdentifier, BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages, SubjectAltName,
+    AuthorityKeyIdentifier, BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages,
+    NameConstraints, SubjectAltName,
 };
 use x509_cert::name::Name;
 use x509_cert::request::{CertReq, CertReqInfo, Version as ReqVersion};
@@ -43,6 +45,8 @@ const SUBJECT_KEY_ID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.14
 const AUTHORITY_KEY_ID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.35");
 /// `extKeyUsage` extension.
 const EXT_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
+/// `nameConstraints` extension (RFC 5280 4.2.1.10).
+const NAME_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.30");
 /// `subjectAltName` extension.
 const SUBJECT_ALT_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.17");
 /// `id-kp-serverAuth` extended key usage.
@@ -260,6 +264,8 @@ pub enum Profile {
     Node,
     /// An operator's client certificate, signed by the admin CA.
     Operator,
+    /// An intermediate generated inside the root OpenBao, signed by the root.
+    BaoIntermediate,
 }
 
 impl Profile {
@@ -270,14 +276,76 @@ impl Profile {
             Self::SubCa => "sub-ca",
             Self::Node => "node",
             Self::Operator => "operator",
+            Self::BaoIntermediate => "bao-intermediate",
         }
     }
 
     /// Parse a ticket's profile name.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::SubCa, Self::Node, Self::Operator]
-            .into_iter()
-            .find(|p| p.name() == name)
+        [
+            Self::SubCa,
+            Self::Node,
+            Self::Operator,
+            Self::BaoIntermediate,
+        ]
+        .into_iter()
+        .find(|p| p.name() == name)
+    }
+}
+
+/// What a [`Profile::BaoIntermediate`] certificate may certify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Constraints {
+    /// `pki-infra`: these DNS names.
+    Infra(Vec<String>),
+    /// `pki-spire`: this SPIFFE trust domain.
+    Spire(String),
+}
+
+/// The host no URI may have but it: RFC 2606 reserves `.invalid`.
+const NO_URI_HOST: &str = "uri.invalid";
+
+impl Constraints {
+    /// How many CAs may follow below: SPIRE makes its own below `pki-spire`.
+    fn path_len(&self) -> u8 {
+        match self {
+            Self::Infra(_) => 0,
+            Self::Spire(_) => 1,
+        }
+    }
+
+    /// The extension. RFC 5280 restricts only the name types listed, so each
+    /// intermediate lists DNS names and URIs and excludes every address: a
+    /// type left out would be unrestricted.
+    fn name_constraints(&self) -> Result<NameConstraints, X509Error> {
+        let (dns, uri) = match self {
+            Self::Infra(names) => (names.clone(), NO_URI_HOST),
+            Self::Spire(domain) => (vec![domain.clone()], domain.as_str()),
+        };
+        let subtree = |base| GeneralSubtree {
+            base,
+            minimum: 0,
+            maximum: None,
+        };
+        let mut permitted = Vec::new();
+        for name in &dns {
+            permitted.push(subtree(GeneralName::DnsName(Ia5String::new(name)?)));
+        }
+        permitted.push(subtree(GeneralName::UniformResourceIdentifier(
+            Ia5String::new(uri)?,
+        )));
+        // address and mask, both all zero: every IPv4, every IPv6 address
+        let mut excluded = Vec::new();
+        for len in [8, 32] {
+            excluded.push(subtree(GeneralName::IpAddress(OctetString::new(vec![
+                0;
+                len
+            ])?)));
+        }
+        Ok(NameConstraints {
+            permitted_subtrees: Some(permitted),
+            excluded_subtrees: Some(excluded),
+        })
     }
 }
 
@@ -479,6 +547,8 @@ pub struct IssueParams<'a> {
     pub subject_point: &'a [u8],
     /// Subject alternative names (the `node` profile only).
     pub sans: &'a [String],
+    /// Name constraints (the `bao-intermediate` profile only).
+    pub constraints: Option<&'a Constraints>,
     /// 20 random bytes, top bit cleared by the caller.
     pub serial: [u8; 20],
     /// Start of validity, seconds since the epoch.
@@ -490,9 +560,32 @@ pub struct IssueParams<'a> {
 /// The extensions a profile sets, in order, apart from the two key
 /// identifiers: the profile and the ticket's names decide them, never the
 /// request. `check_issued` compares a certificate against the same list.
-fn profile_extensions(profile: Profile, sans: &[String]) -> Result<Vec<Extension>, X509Error> {
+fn profile_extensions(
+    profile: Profile,
+    sans: &[String],
+    constraints: Option<&Constraints>,
+) -> Result<Vec<Extension>, X509Error> {
     let mut extensions = Vec::new();
     match profile {
+        Profile::BaoIntermediate => {
+            let c = constraints.ok_or_else(|| {
+                X509Error::Encode("an intermediate needs its name constraints".into())
+            })?;
+            extensions.push(extension(
+                BASIC_CONSTRAINTS,
+                true,
+                &BasicConstraints {
+                    ca: true,
+                    path_len_constraint: Some(c.path_len()),
+                },
+            )?);
+            extensions.push(extension(
+                KEY_USAGE,
+                true,
+                &KeyUsage(KeyUsages::KeyCertSign | KeyUsages::CRLSign),
+            )?);
+            extensions.push(extension(NAME_CONSTRAINTS, true, &c.name_constraints()?)?);
+        }
         Profile::SubCa => {
             extensions.push(extension(
                 BASIC_CONSTRAINTS,
@@ -548,11 +641,12 @@ pub fn check_issued(
     der: &[u8],
     profile: Profile,
     sans: &[String],
+    constraints: Option<&Constraints>,
     ttl_days: u32,
 ) -> Result<(), X509Error> {
     let cert = x509_cert::Certificate::from_der(der)?;
     let tbs = cert.tbs_certificate();
-    let mut want = profile_extensions(profile, sans)?
+    let mut want = profile_extensions(profile, sans, constraints)?
         .iter()
         .map(Encode::to_der)
         .collect::<Result<Vec<_>, _>>()?;
@@ -606,7 +700,7 @@ pub fn issue(
         authority_cert_issuer: None,
         authority_cert_serial_number: None,
     };
-    let mut extensions = profile_extensions(p.profile, p.sans)?;
+    let mut extensions = profile_extensions(p.profile, p.sans, p.constraints)?;
     extensions.push(extension(SUBJECT_KEY_ID, false, &skid)?);
     extensions.push(extension(AUTHORITY_KEY_ID, false, &akid)?);
 
@@ -673,7 +767,7 @@ pub fn pem(label: &str, der: &[u8]) -> String {
 /// parts, a node's and an operator's are the common name alone.
 pub fn subject_for(profile: Profile, names: &CaNames, cn: &str) -> Result<Name, X509Error> {
     match profile {
-        Profile::SubCa => ca_subject(names, cn),
+        Profile::SubCa | Profile::BaoIntermediate => ca_subject(names, cn),
         Profile::Node | Profile::Operator => common_name(cn),
     }
 }
@@ -827,6 +921,7 @@ mod tests {
                         .into_iter()
                         .filter(|_| profile == Profile::Node)
                         .collect::<Vec<_>>(),
+                    constraints: None,
                     serial: [0x23; 20],
                     not_before: NOW,
                     days: 30,
@@ -931,6 +1026,7 @@ mod tests {
                 subject_cn: "subject",
                 subject_point: csr_key.public_point(),
                 sans: &sans,
+                constraints: None,
                 serial: [0x22; 20],
                 not_before: NOW,
                 days: 30,
@@ -1071,6 +1167,7 @@ mod tests {
                 subject_cn: "subject",
                 subject_point: point,
                 sans: &["n.example.test".to_owned()],
+                constraints: None,
                 serial: [0x22; 20],
                 not_before: NOW,
                 days: 30,
@@ -1100,6 +1197,7 @@ mod tests {
             subject_cn: "subject",
             subject_point: subject.public_point(),
             sans: &[],
+            constraints: None,
             serial: [1; 20],
             not_before: params().not_before + 3650 * 86_400,
             days: 30,

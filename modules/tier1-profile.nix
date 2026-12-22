@@ -69,6 +69,9 @@
   # The installer creates the volume; `trust-disk enroll` adds the TPM slot.
   trust.diskEncryption.enable = true;
 
+  # --- Transport certificates from the offline CA (design 4.3) --------------
+  trust.nodeTls.enable = true;
+
   # --- Node certificates from OpenBao `pki-infra` (design 4.4) -------------
   trust.nodeCerts = {
     enable = true;

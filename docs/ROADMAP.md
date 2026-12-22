@@ -57,16 +57,33 @@
 - Forward audit logs off-host; session recording on bastions.
 - `spire-db`: peers are admitted by the one IPv4 address in `nodes`, so a
   node name with a second address (AAAA) stalls each connection to it. The
-  `spire` database and role are still a manual day-0 step.
+  `spire` database and role are still a manual day-0 step (`lab/trust-lab
+  configure` scripts it for the dev lab only).
 - Node certificates (`trust.nodeCerts`): the `pki-infra` mount, roles and
-  policies have no ceremony tooling yet (the VM test sets them up). A failed
+  policies have no ceremony tooling yet (the VM test sets them up, and `lab/trust-lab
+  configure` does in the dev lab). A failed
   renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
+- The Tier 1 profile declares no OpenBao audit devices (design 7.7 wants two);
+  a site sets `trust.openbaoRoot.auditDevices` itself, before init.
+- Name constraints: the root sets them on the OpenBao intermediates, not yet on
+  the transport and admin CAs (design 4.1). The `pki-operators` intermediate has
+  no signing profile.
+- Transport certificates (`trust.nodeTls`): the keys are plain files (open item
+  11 in design 10), nothing warns before the yearly expiry, a key cannot be
+  rotated without removing it by hand, and a renewal needs an OpenBao restart.
 - Encrypted root (`trust.diskEncryption`): bound to PCR 7 (and an empty PCR 15)
   only until the signed PCR 11 policy exists, so any image signed with the same
-  Secure Boot key that does not measure the volume key into PCR 15 opens it. The
-  install procedure has not been run as written, and no VM test combines the
-  encrypted root with the lanzaboote chain.
+  Secure Boot key that does not measure the volume key into PCR 15 opens it. No
+  automated test combines the encrypted root with the lanzaboote chain; the dev
+  lab (`lab/trust-lab`) runs it by hand. Not tried on real hardware.
+- Node replacement: no revocation, so a lost node's transport client
+  certificate keeps logging in as that node until it expires. Replacing the
+  `bootstrapNode` means changing it in the site by hand
+  ([Node operations](development/node-operations.md)).
+- Secure Boot key rotation is a manual procedure in which the boot files must be
+  signed by hand before the reboot, or the node does not boot. No VM test covers
+  it; `lab/trust-lab rotate-sb` rehearses it.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts
@@ -101,6 +118,9 @@
   boot, nothing readable on the raw disk, no unseal from the running system,
   refusal in another boot state, re-enrolment, refusal after a substituted
   root).
+- `node-tls`: passes (KVM; 6 subtests: keys made on the node, no certificate
+  before the trust anchor, refusal of another CA, name or key, no silent change
+  of the anchor, installation, key permissions).
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work
@@ -133,7 +153,9 @@
   cards, a forged record, ticket and request mismatches, an overlap and a card
   weaker than the manifest's card policy (touch, PIN tries) each refused with
   nothing written, the audit log carrying no share) run in this check's dev
-  build.
+  build. So do those of the OpenBao intermediates (`tests/intermediates.rs`:
+  the root signs `pki-infra` and `pki-spire` with name constraints from the
+  manifest, and `openssl verify` rejects leaves outside them).
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init

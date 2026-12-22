@@ -87,8 +87,9 @@ Rules of thumb:
 ## Installing a node
 
 A tier1 node has an encrypted root (`trust.diskEncryption`). The installer
-creates it; there is no in-place conversion. The commands below have not yet been
-run as written.
+creates it; there is no in-place conversion. The [dev lab](../lab/) runs these
+steps on virtual machines, with a key file in place of the passphrase prompt and
+a prebuilt system; real hardware has not been tried.
 
 From the NixOS installer, with the firmware's Secure Boot key store empty:
 
@@ -111,7 +112,40 @@ The node's hardware configuration mounts `/` from `/dev/mapper/cryptroot`.
 Then enrol the keys in the firmware, turn Secure Boot on, and boot. The first
 boot asks for the recovery passphrase on the console. Run `trust-disk enroll` as
 root and reboot: from then on the TPM unlocks the disk. After a change of the
-Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again.
+Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again
+([Secure Boot key rotation](node-operations.md#secure-boot-key-rotation)).
+
+## Transport certificates
+
+The OpenBao listener and the node's client certificate come from the offline
+transport CA (design 4.3, 4.4). The keys are made on the node by `trust-tls`
+(`trust.nodeTls`, on in the Tier 1 profile); only requests and certificates are
+carried to the [ceremony](tier0-cli.md) and back. On each node, as root:
+
+```bash
+trust-tls install root < root.pem       # compare its printed fingerprint with the ceremony's
+trust-tls csr server > server.csr       # ticket: profile node, SAN = node name and address
+trust-tls csr client > client.csr       # ticket: profile node, SAN = node name
+```
+
+Sign both requests (`ca sign --ca transport`, subject = node name), carry the
+`chain.pem` of each back and install it:
+
+```bash
+trust-tls install server < server.chain.pem
+trust-tls install client < client.chain.pem
+trust-tls status
+systemctl reset-failed openbao && systemctl start openbao
+```
+
+`install` refuses a certificate that is not for this node's key, does not name
+the node or does not chain to the installed root, and refuses to change the root
+without `--replace`. `reset-failed` is needed because OpenBao has been
+restart-looping into systemd's start limit while the files were missing.
+
+For the yearly renewal, run `csr`, sign and `install` again. The key is reused.
+OpenBao reads the files when it starts, so a renewed certificate takes effect at
+the node's next restart, which reseals it.
 
 ## `lib.mkOperatorTrust`
 

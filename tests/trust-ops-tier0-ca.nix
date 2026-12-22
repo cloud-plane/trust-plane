@@ -95,7 +95,7 @@ pkgs.runCommand "trust-ops-tier0-ca"
     openssl verify -CAfile "$root" "$root"
     text=$(openssl x509 -in "$root" -noout -text)
     echo "$text" | grep -q 'Signature Algorithm: ecdsa-with-SHA384'
-    echo "$text" | grep -q 'CA:TRUE, pathlen:1'
+    echo "$text" | grep -q 'CA:TRUE, pathlen:2'
     echo "$text" | grep -q 'Certificate Sign, CRL Sign'
     echo "$text" | grep -q 'Public-Key: (384 bit)'
     echo "$text" | grep -q 'Subject:.*CN *= *example Root CA'

@@ -160,6 +160,39 @@ pub struct EnvCas {
     /// default to [`CardPolicy::default`].
     #[serde(default)]
     pub card_policy: Option<CardPolicy>,
+    /// What the root OpenBao's intermediates may certify (design 4.1). Absent,
+    /// the root signs no intermediate of that env.
+    #[serde(default)]
+    pub intermediates: Option<Intermediates>,
+}
+
+/// The intermediates generated inside the root OpenBao. Their name constraints
+/// come from here, pinned with the document, never from a signing ticket.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intermediates {
+    /// `pki-infra`: service certificates (PostgreSQL, etcd, SPIRE to its DB).
+    #[serde(default, rename = "pki-infra")]
+    pub pki_infra: Option<InfraIntermediate>,
+    /// `pki-spire`: the `UpstreamAuthority` of SPIRE.
+    #[serde(default, rename = "pki-spire")]
+    pub pki_spire: Option<SpireIntermediate>,
+}
+
+/// The limits of `pki-infra`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InfraIntermediate {
+    /// Every DNS name it may certify (each with its subdomains).
+    pub dns_names: Vec<String>,
+}
+
+/// The limits of `pki-spire`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpireIntermediate {
+    /// The SPIFFE trust domain.
+    pub trust_domain: String,
 }
 
 /// A person allowed in both tiers, with a reason.
@@ -307,7 +340,57 @@ pub fn validate(m: &Tier0Manifest) -> Report {
     validate_records(m, &mut r);
     validate_exceptions(m, &mut r);
     validate_ca_names(&m.ca_names, &mut r);
+    validate_intermediates(m, &mut r);
     r
+}
+
+/// A lower-case DNS name: no wildcard, no empty label, not an address.
+fn is_dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.parse::<std::net::IpAddr>().is_err()
+        && name.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// An intermediate's limits name something, and each name is a DNS name: an
+/// empty or odd constraint would limit less than it reads.
+fn validate_intermediates(m: &Tier0Manifest, r: &mut Report) {
+    for (env, cas) in &m.envs {
+        let Some(i) = &cas.intermediates else {
+            continue;
+        };
+        let env = format!("{env:?}").to_ascii_lowercase();
+        let mut names = Vec::new();
+        if let Some(infra) = &i.pki_infra {
+            if infra.dns_names.is_empty() {
+                r.err(
+                    "E_INTERMEDIATE",
+                    format!("tier 0 envs.{env}.intermediates.pki-infra.dns_names is empty"),
+                );
+            }
+            names.extend(infra.dns_names.iter().map(|n| ("pki-infra", n)));
+        }
+        if let Some(spire) = &i.pki_spire {
+            names.push(("pki-spire", &spire.trust_domain));
+        }
+        for (mount, name) in names {
+            if !is_dns_name(name) {
+                r.err(
+                    "E_INTERMEDIATE",
+                    format!(
+                        "tier 0 envs.{env}.intermediates.{mount}: {name:?} is not a lower-case \
+                         DNS name"
+                    ),
+                );
+            }
+        }
+    }
 }
 
 /// The name parts: each fits a distinguished name, the country is a code, a
@@ -839,6 +922,34 @@ mod tests {
             let mut v = good();
             v["envs"]["stage"]["card_policy"] = bad.clone();
             assert!(parse(&v.to_string()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn intermediate_limits_must_be_dns_names() {
+        for (names, domain, ok) in [
+            (
+                serde_json::json!(["node-01", "spire-server"]),
+                "example.test",
+                true,
+            ),
+            (serde_json::json!([]), "example.test", false),
+            (serde_json::json!(["*.example.test"]), "example.test", false),
+            (serde_json::json!(["10.0.0.1"]), "example.test", false),
+            (serde_json::json!(["node-01"]), "", false),
+            (
+                serde_json::json!(["node-01"]),
+                "spiffe://example.test",
+                false,
+            ),
+        ] {
+            let mut v = good();
+            v["envs"]["dev"]["intermediates"] = serde_json::json!({
+                "pki-infra": {"dns_names": names},
+                "pki-spire": {"trust_domain": domain}
+            });
+            let found = check(&v).errors.iter().any(|f| f.code == "E_INTERMEDIATE");
+            assert_eq!(found, !ok, "{names} {domain:?}");
         }
     }
 

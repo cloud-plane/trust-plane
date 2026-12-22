@@ -73,6 +73,59 @@ Option A′); U's escrow stays offline media per design 4.5.
    applies further configuration from the repository afterwards.
 8. Revoke the root token (4.5 step 8); the tool zeroizes memory and exits.
 
+## What the node services need
+
+The Tier 1 nodes (`trust.nodeCerts`, `trust.spire`) expect this configuration,
+with the root token, before etcd, Patroni and SPIRE can start. `<host>` is each
+node's host name. Run it between steps 6 and 8.
+
+1. The two mounts and their intermediates. The keys stay in OpenBao; each
+   request goes to Tier 0, which signs it with a
+   [`bao-intermediate` ticket](../tier0-cli/#the-openbao-intermediates):
+
+   ```sh
+   for m in pki-infra pki-spire; do
+     bao secrets enable -path=$m -max-lease-ttl=8760h pki
+     bao write -field=csr $m/intermediate/generate/internal \
+       common_name="<root_of_trust> <env>-$m CA" key_type=ec key_bits=384 > $m.csr
+   done
+   # carry the requests to Tier 0, bring back issued/<ticket id>/chain.pem
+   bao write pki-infra/intermediate/set-signed certificate=@pki-infra.chain.pem
+   bao write pki-spire/intermediate/set-signed certificate=@pki-spire.chain.pem
+   ```
+
+2. One signing role per certificate the nodes ask for: `node-<host>` for each
+   node, and `spire-db-client` with `allowed_domains=spire-server`.
+
+   ```sh
+   bao write pki-infra/roles/node-<host> allowed_domains=<host> \
+     allow_bare_domains=true allow_subdomains=false allow_localhost=false \
+     allow_ip_sans=false key_type=ec key_bits=256 ttl=168h max_ttl=168h
+   ```
+
+3. Certificate logins, pinned to the transport CA:
+
+   | Name           | Common names   | Policy: `update` on                                    |
+   | -------------- | -------------- | ------------------------------------------------------ |
+   | `node-<host>`  | `<host>`       | `pki-infra/sign/node-<host>`, `…/sign/spire-db-client` |
+   | `spire-server` | all node names | `pki-spire/root/sign-intermediate`                     |
+
+   ```sh
+   bao auth enable cert
+   bao policy write node-<host> node-<host>.hcl
+   bao write auth/cert/certs/node-<host> certificate=@transport-ca.pem \
+     allowed_common_names=<host> token_policies=node-<host> token_ttl=15m
+   ```
+
+4. The SPIRE database, once Patroni has a leader (on the leader):
+
+   ```sh
+   sudo runuser -u patroni -- psql -h /run/patroni-pg -U postgres \
+     -c 'CREATE ROLE spire LOGIN' -c 'CREATE DATABASE spire OWNER spire'
+   ```
+
+`lab/trust-lab configure` does these steps in the [lab](../lab/).
+
 ## Operator-driven variant (model D)
 
 - The site sets `trust.tpmUnseal.enable = false` (design 11.5); OpenBao boots

@@ -53,6 +53,7 @@ relative to the directory, so a log carries no host path.
 | `custodians`                      | Per person: `name`, `card_serial`, the OpenPGP `fingerprint` and the armored `public_key_armor` of the card's encryption subkey.                                                                                                                                                                                      |
 | `root`                            | The root CA: `holders` (`name` and the `piv_object` each holds), `threshold`, `card_policy`.                                                                                                                                                                                                                          |
 | `envs.<env>.transport` / `.admin` | The same for an env's transport CA and optional admin CA.                                                                                                                                                                                                                                                             |
+| `envs.<env>.intermediates` | Optional: what the root OpenBao intermediates may certify. `pki-infra` takes `dns_names` (every name, each with its subdomains), `pki-spire` takes `trust_domain`. Absent, the root signs no intermediate. |
 | `card_policy`                     | `touch` (`off`, `on`, `fixed`) and `min_pin_retries`. A card weaker than the policy is refused before any PIN is spent.                                                                                                                                                                                               |
 
 Validate it with `roster validate` before anything else. The manifest is
@@ -236,15 +237,47 @@ A `sub-ca` ticket also says which CA the certificate is for:
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ca`       | The label of the signer: `root`, `<env>-transport`, `<env>-admin`.                                                                                                                        |
 | `env`      | The env the certificate is for. A root run without `--env` takes the env from here, and the manifest must define it.                                                                      |
-| `profile`  | `sub-ca` (signed by the root), `node` or `operator` (signed by a transport or admin CA). A CA signs its own profile only.                                                                 |
+| `profile`  | `sub-ca` or `bao-intermediate` (signed by the root), `node` or `operator` (signed by a transport or admin CA). A CA signs its own profiles only. |
 | `san`      | Node profile only, and required there.                                                                                                                                                    |
 | `ttl_days` | At least 1, capped by the tool.                                                                                                                                                           |
 | `for_ca`   | `sub-ca` tickets only, and required there: `<env>-transport` or `<env>-admin`. The subject must be `<root_of_trust> <for_ca> CA`, and the request must carry the key of that CA's record. |
+| `mount` | `bao-intermediate` tickets only, and required there: `pki-infra` or `pki-spire`. The subject must be `<root_of_trust> <env>-<mount> CA`. |
 
 The tool also checks that the CA certificate carries the exact subject `ca init`
 gave (including `ca_names`), that the record matches the manifest, that the CSR
 proves possession of its key, and that its subject is the one the ticket names.
-A sub-CA request must carry the manifest's `ca_names`.
+A sub-CA or intermediate request must carry the manifest's `ca_names`.
+
+#### The OpenBao intermediates
+
+`pki-infra` and `pki-spire` keys are generated inside OpenBao; only the request
+leaves (design 4.1). With the request on removable media, the root signs it:
+
+```json
+{
+  "id": "pki-infra-2027",
+  "ca": "root",
+  "env": "prod",
+  "csr_sha256": "<sha256 of the CSR file>",
+  "profile": "bao-intermediate",
+  "mount": "pki-infra",
+  "subject_cn": "example prod-pki-infra CA",
+  "ttl_days": 365
+}
+```
+
+`issued/<ticket id>/chain.pem` is what `<mount>/intermediate/set-signed` takes.
+The name constraints are critical and come from the manifest, never from the
+ticket:
+
+| Mount       | `pathLen` | DNS names          | URIs                                | IP addresses |
+| ----------- | --------- | ------------------ | ----------------------------------- | ------------ |
+| `pki-infra` | 0         | `dns_names`        | none (only the host `uri.invalid`)  | none         |
+| `pki-spire` | 1         | the trust domain   | those of the trust domain           | none         |
+
+The root's own `pathLen` is 2, for `pki-spire` and the CA SPIRE makes below it.
+A root made with `pathLen` 1 cannot issue a working SPIFFE identity and has to
+be made again.
 
 ### `verify`
 

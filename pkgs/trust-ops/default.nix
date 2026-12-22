@@ -13,6 +13,7 @@
   pkg-config,
   pcsclite,
   gnupg,
+  openssl,
   makeWrapper,
   crate ? "trust-ops",
   # Build the offline binary as the dev binary (`--features dev`): the
@@ -77,7 +78,10 @@ rustPlatform.buildRustPackage {
   ++ [ pkg-config ]
   ++ lib.optionals offline [ makeWrapper ];
   buildInputs = [ pcsclite ];
-  nativeCheckInputs = lib.optionals offline [ gnupg ];
+  nativeCheckInputs = lib.optionals offline [
+    gnupg
+    openssl
+  ];
   postInstall = lib.optionalString offline ''
     wrapProgram $out/bin/trust-ops-tier0 --prefix PATH : ${lib.makeBinPath [ gnupg ]}
   '';
