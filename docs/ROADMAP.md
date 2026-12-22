@@ -64,8 +64,8 @@
   configure` does in the dev lab). A failed
   renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
-- The Tier 1 profile declares no OpenBao audit devices (design 7.7 wants two);
-  a site sets `trust.openbaoRoot.auditDevices` itself, before init.
+- The Tier 1 profile's two audit devices are both files on the same node
+  (design 7.7); shipping one off the host is left to the site.
 - Name constraints: the root sets them on the OpenBao intermediates, not yet on
   the transport and admin CAs (design 4.1). The `pki-operators` intermediate has
   no signing profile.

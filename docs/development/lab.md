@@ -156,9 +156,9 @@ and the root token are in `state/init/`, encrypted to the operators; the root
 token is `bob`'s. A node that is already initialised is left alone.
 
 In production, hand each operator their file and have them decrypt it before
-going on. Declare two audit devices
-(`trust.openbaoRoot.auditDevices`, design 7.7) before this step: the Tier 1
-profile sets none, and adding them later means restarting every node.
+going on. The Tier 1 profile declares two file audit devices
+(`trust.openbaoRoot.auditDevices`, design 7.7). A site that wants other sinks
+sets them before this step: changing them later means restarting every node.
 
 ### Unseal
 

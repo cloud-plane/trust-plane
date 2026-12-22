@@ -18,19 +18,6 @@ in
   };
   users.users.deploy.openssh.authorizedKeys.keys = [ lab.automationKey ];
 
-  # Two audit devices (design 7.7). Not a lab difference: the Tier 1 profile
-  # sets none, so every site declares them, before init.
-  trust.openbaoRoot.auditDevices = [
-    {
-      name = "file-1";
-      filePath = "/var/log/openbao/audit-1.log";
-    }
-    {
-      name = "file-2";
-      filePath = "/var/log/openbao/audit-2.log";
-    }
-  ];
-
   # Manual unseal (design 11 D): custodians unseal with their shares.
   trust.tpmUnseal.enable = false;
 
