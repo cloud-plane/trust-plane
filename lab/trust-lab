@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Dev lab: three libvirt VMs installed like production nodes.
+
+See docs/development/lab.md. Only domains and volumes named trust-lab-* are
+touched; `create` adds, and `destroy` removes, three DHCP reservations in the
+libvirt `default` network.
+"""
+
+import argparse
+import json
+import os
+import pty
+import secrets
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+HOME = Path(os.environ.get("TRUST_LAB_DIR", Path.home() / "trust-lab"))
+STATE = HOME / "state"  # keys and passphrases, mode 0700
+VMS = HOME / "vms"  # the libvirt pool: disks and the installer
+SITE = STATE / "site"
+VIRSH = ["virsh", "-q", "-c", "qemu:///system"]
+NETWORK = "default"
+GATEWAY = "192.168.122.1"
+NODES = {
+    f"trust-node-{i:02}": {"address": f"192.168.122.{10 + i}", "mac": f"52:54:00:74:6c:{i:02x}"}
+    for i in (1, 2, 3)
+}
+OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd"
+OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
+
+
+def die(message):
+    sys.exit(f"trust-lab: {message}")
+
+
+def log(message):
+    print(f"trust-lab: {message}", file=sys.stderr, flush=True)
+
+
+def run(argv, **kwargs):
+    kwargs.setdefault("check", True)
+    return subprocess.run(argv, text=True, **kwargs)
+
+
+def out(argv):
+    return run(argv, stdout=subprocess.PIPE).stdout.strip()
+
+
+def virsh(*args, **kwargs):
+    return run([*VIRSH, *args], **kwargs)
+
+
+def domain(node):
+    return f"trust-lab-{node.removeprefix('trust-')}"
+
+
+def domains():
+    return set(out([*VIRSH, "list", "--all", "--name"]).split())
+
+
+# --- SSH ---------------------------------------------------------------------
+
+
+def ssh_argv(node, user, installer=False, key=None):
+    known = "/dev/null" if installer else str(STATE / f"known_hosts.{node}")
+    return [
+        "ssh",
+        "-i",
+        str(key or STATE / "automation"),
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        f"UserKnownHostsFile={known}",
+        "-o",
+        f"StrictHostKeyChecking={'no' if installer else 'accept-new'}",
+        "-o",
+        "LogLevel=ERROR",
+        "-o",
+        "BatchMode=yes" if key is None else "BatchMode=no",
+        "-o",
+        "ConnectTimeout=5",
+        f"{user}@{NODES[node]['address']}",
+    ]
+
+
+def on_installer(node, script, **kwargs):
+    return run([*ssh_argv(node, "root", installer=True), "bash -euo pipefail -s"], input=script, **kwargs)
+
+
+def on_node(node, command, **kwargs):
+    """Run a command on an installed node as the deploy account."""
+    return run([*ssh_argv(node, "deploy"), command], **kwargs)
+
+
+def reachable(node, installer):
+    argv = ssh_argv(node, "root" if installer else "deploy", installer=installer)
+    probe = run([*argv, "test -e /etc/NIXOS"], check=False, capture_output=True)
+    return probe.returncode == 0
+
+
+def wait_for(node, installer, timeout=600):
+    deadline = time.time() + timeout
+    while not reachable(node, installer):
+        if time.time() > deadline:
+            die(f"{node}: no SSH after {timeout}s; see `virsh console {domain(node)}`")
+        time.sleep(3)
+
+
+def reboot_with_passphrase(node, reboot):
+    """Reboot and type the recovery passphrase at the serial prompt."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("virsh", [*VIRSH, "console", "--force", domain(node)])
+    seen = b""
+    try:
+        time.sleep(1)
+        reboot()
+        deadline = time.time() + 600
+        while b"Please enter passphrase" not in seen:
+            if time.time() > deadline:
+                die(f"{node}: no passphrase prompt on the console")
+            if select.select([fd], [], [], 5)[0]:
+                seen = (seen + os.read(fd, 4096))[-4096:]
+        time.sleep(1)
+        os.write(fd, recovery(node).encode() + b"\r")
+        # Keep draining, or the guest blocks on a full console.
+        deadline = time.time() + 600
+        while not reachable(node, installer=False):
+            if time.time() > deadline:
+                die(f"{node}: no SSH after unlocking")
+            while select.select([fd], [], [], 3)[0]:
+                os.read(fd, 4096)
+    finally:
+        os.kill(pid, signal.SIGTERM)
+        os.close(fd)
+        os.waitpid(pid, 0)
+
+
+def recovery(node):
+    return (STATE / f"recovery.{node}").read_text()
+
+
+# --- the simulated downstream repository -------------------------------------
+
+
+def keygen(path, *extra, **kwargs):
+    if not path.exists():
+        run(["ssh-keygen", "-q", "-f", str(path), "-C", path.name, *extra], **kwargs)
+    return (path.parent / f"{path.name}.pub").read_text().strip()
+
+
+def has_security_key():
+    return any(
+        (dev / "idVendor").exists() and (dev / "idVendor").read_text().strip() == "1050"
+        for dev in Path("/sys/bus/usb/devices").iterdir()
+    )
+
+
+def admin_key(no_fido):
+    fido = STATE / "admin_sk"
+    if fido.exists() or (not no_fido and has_security_key() and sys.stdin.isatty()):
+        log("FIDO2 admin key: enter the PIN if asked and touch the security key")
+        return keygen(fido, "-t", "ed25519-sk", "-O", "application=ssh:trust-lab", "-N", "")
+    log("admin key is a software key (no security key, no terminal, or --no-fido)")
+    return keygen(STATE / "admin", "-t", "ed25519", "-N", "")
+
+
+def write_site():
+    SITE.mkdir(exist_ok=True)
+    for name in ("flake.nix", "site.nix", "hardware.nix"):
+        text = (REPO / "lab" / "site" / name).read_text()
+        (SITE / name).write_text(text.replace("@trustPlane@", f"git+file://{REPO}"))
+    admin = next(p for p in (STATE / "admin_sk.pub", STATE / "admin.pub") if p.exists())
+    lab = {
+        "gateway": GATEWAY,
+        "nodes": {n: {"address": v["address"]} for n, v in NODES.items()},
+        "adminKey": admin.read_text().strip(),
+        "automationKey": (STATE / "automation.pub").read_text().strip(),
+    }
+    (SITE / "lab.json").write_text(json.dumps(lab, indent=2) + "\n")
+    if not (SITE / ".git").exists():
+        run(["git", "init", "-q", str(SITE)])
+    run(["git", "-C", str(SITE), "add", "-A"])
+
+
+def nix_build(attr):
+    """Build an output of the site flake against the current tree."""
+    write_site()
+    return out(
+        ["nix", "build", "--no-link", "--print-out-paths", "--no-write-lock-file", f"git+file://{SITE}#{attr}"]
+    )
+
+
+# --- phases ------------------------------------------------------------------
+
+
+def domain_xml(node, iso):
+    return f"""<domain type='kvm'>
+  <name>{domain(node)}</name>
+  <memory unit='GiB'>4</memory>
+  <vcpu>2</vcpu>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <loader readonly='yes' secure='yes' type='pflash'>{OVMF_CODE}</loader>
+    <nvram template='{OVMF_VARS}'/>
+  </os>
+  <features><acpi/><apic/><smm state='on'/></features>
+  <cpu mode='host-passthrough'/>
+  <on_reboot>restart</on_reboot>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='{VMS / (domain(node) + ".qcow2")}'/>
+      <target dev='vda' bus='virtio'/>
+      <boot order='1'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='{iso}'/>
+      <target dev='sda' bus='sata'/>
+      <readonly/>
+      <boot order='2'/>
+    </disk>
+    <interface type='network'>
+      <source network='{NETWORK}'/>
+      <mac address='{NODES[node]["mac"]}'/>
+      <model type='virtio'/>
+      <rom enabled='no'/>
+    </interface>
+    <tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>
+    <serial type='pty'/>
+    <console type='pty'/>
+    <video><model type='virtio'/></video>
+    <graphics type='vnc'/>
+    <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
+  </devices>
+</domain>
+"""
+
+
+def dhcp(action, node, check=True):
+    host = f"<host mac='{NODES[node]['mac']}' name='{node}' ip='{NODES[node]['address']}'/>"
+    virsh("net-update", NETWORK, action, "ip-dhcp-host", host, "--live", "--config", check=check, capture_output=True)
+
+
+def create(args):
+    existing = domains() & {domain(n) for n in NODES}
+    if existing:
+        die(f"{', '.join(sorted(existing))} already defined; run `destroy` first")
+    network = out([*VIRSH, "net-dumpxml", NETWORK])
+    for node, v in NODES.items():
+        if f"'{v['address']}'" in network and v["mac"] not in network:
+            die(f"{v['address']} is already reserved in the {NETWORK} network")
+
+    HOME.mkdir(mode=0o711, exist_ok=True)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    VMS.mkdir(mode=0o755, exist_ok=True)
+    keygen(STATE / "automation", "-t", "ed25519", "-N", "")
+    admin_key(args.no_fido)
+    for node in NODES:
+        path = STATE / f"recovery.{node}"
+        if not path.exists():
+            path.touch(mode=0o600)
+            path.write_text(secrets.token_urlsafe(24))
+        (STATE / f"known_hosts.{node}").unlink(missing_ok=True)
+
+    log("building the installer")
+    iso_dir = Path(nix_build("installer")) / "iso"
+    iso = VMS / "installer.iso"
+    iso.unlink(missing_ok=True)
+    shutil.copy(next(iso_dir.glob("*.iso")), iso)
+    iso.chmod(0o644)
+
+    if "trust-lab" not in out([*VIRSH, "pool-list", "--all", "--name"]).split():
+        virsh("pool-define-as", "trust-lab", "dir", "--target", str(VMS))
+        virsh("pool-autostart", "trust-lab")
+    virsh("pool-start", "trust-lab", check=False, capture_output=True)
+    virsh("pool-refresh", "trust-lab")
+
+    if NETWORK not in out([*VIRSH, "net-list", "--name"]).split():
+        log(f"starting the {NETWORK} network")
+        virsh("net-start", NETWORK)
+
+    for node in NODES:
+        dhcp("delete", node, check=False)
+        dhcp("add-last", node)
+        virsh("vol-create-as", "trust-lab", f"{domain(node)}.qcow2", "24G", "--format", "qcow2")
+        xml = STATE / f"{domain(node)}.xml"
+        xml.write_text(domain_xml(node, iso))
+        virsh("define", str(xml))
+        virsh("start", domain(node))
+    for node in NODES:
+        wait_for(node, installer=True)
+        log(f"{node}: installer is up at {NODES[node]['address']}")
+
+
+MOUNT_TARGET = """
+if ! mountpoint -q /mnt; then
+  [ -e /dev/mapper/cryptroot ] ||
+    cryptsetup open --key-file=/run/recovery /dev/disk/by-partlabel/trust-root cryptroot
+  mount /dev/mapper/cryptroot /mnt
+  mkdir -p /mnt/boot
+  mount -o umask=077 /dev/disk/by-partlabel/ESP /mnt/boot
+fi
+mkdir -p /mnt/var/lib/sbctl /var/lib/sbctl
+mountpoint -q /var/lib/sbctl || mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
+"""
+
+
+def send_recovery(node):
+    run(
+        [*ssh_argv(node, "root", installer=True), "umask 077; cat > /run/recovery"],
+        input=recovery(node),
+    )
+
+
+def install(args):
+    for node in args.nodes:
+        if not reachable(node, installer=True):
+            die(f"{node}: not running the installer")
+        log(f"{node}: building the system")
+        system = nix_build(f"nixosConfigurations.{node}.config.system.build.toplevel")
+        send_recovery(node)
+        log(f"{node}: partitioning, encrypting, creating Secure Boot keys")
+        on_installer(
+            node,
+            """
+umount -R /mnt 2> /dev/null || true
+umount /var/lib/sbctl 2> /dev/null || true
+cryptsetup close cryptroot 2> /dev/null || true
+sgdisk --zap-all /dev/vda
+sgdisk -n 1:0:+1G -t 1:ef00 -c 1:ESP -n 2:0:0 -t 2:8309 -c 2:trust-root /dev/vda
+udevadm settle
+mkfs.vfat -F 32 -n ESP /dev/disk/by-partlabel/ESP
+cryptsetup luksFormat --type luks2 --batch-mode --key-file=/run/recovery /dev/disk/by-partlabel/trust-root
+cryptsetup open --key-file=/run/recovery /dev/disk/by-partlabel/trust-root cryptroot
+mkfs.ext4 -q -L nixos /dev/mapper/cryptroot
+"""
+            + MOUNT_TARGET
+            + "sbctl create-keys\n",
+        )
+        log(f"{node}: copying the system and installing")
+        env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "root", installer=True)[1:-1]))
+        run(
+            ["nix", "copy", "--no-check-sigs", "--to",
+             f"ssh://root@{NODES[node]['address']}?remote-store=local%3Froot%3D%2Fmnt", system],
+            env=env,
+        )  # fmt: skip
+        on_installer(node, f"nixos-install --root /mnt --system {system} --no-root-passwd --no-channel-copy\n")
+        (STATE / f"known_hosts.{node}").unlink(missing_ok=True)
+
+
+def secureboot(args):
+    for node in args.nodes:
+        if not reachable(node, installer=True):
+            die(f"{node}: not running the installer (already done?)")
+        send_recovery(node)
+        log(f"{node}: enrolling the Secure Boot keys")
+        on_installer(
+            node,
+            MOUNT_TARGET
+            + "sbctl enroll-keys --yes-this-might-brick-my-machine\n"
+            + "test -e /mnt/var/lib/sbctl/keys/db/db.key\nsync\n",
+        )
+        log(f"{node}: rebooting into the installed system")
+        reboot_with_passphrase(
+            node,
+            lambda: on_installer(node, "systemd-run --on-active=1 systemctl reboot\n", capture_output=True),
+        )
+        check_secure_boot(node)
+
+
+def check_secure_boot(node):
+    status = on_node(node, "sudo bootctl status", capture_output=True).stdout
+    if "Secure Boot: enabled" not in status:
+        die(f"{node}: Secure Boot is not enabled")
+    log(f"{node}: Secure Boot enabled")
+
+
+def enroll(args):
+    for node in args.nodes:
+        check_secure_boot(node)
+        on_node(node, "sudo trust-disk enroll", input=recovery(node) + "\n")
+        boot_id = on_node(node, "cat /proc/sys/kernel/random/boot_id", capture_output=True).stdout
+        on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", capture_output=True)
+        deadline = time.time() + 600
+        while True:
+            time.sleep(3)
+            probe = on_node(node, "cat /proc/sys/kernel/random/boot_id", check=False, capture_output=True)
+            if probe.returncode == 0 and probe.stdout != boot_id:
+                break
+            if time.time() > deadline:
+                die(f"{node}: did not come back unattended; see `virsh console {domain(node)}`")
+        on_node(node, "test $(findmnt -no SOURCE /) = /dev/mapper/cryptroot")
+        check_secure_boot(node)
+        log(f"{node}: unlocks with the TPM")
+
+
+def ssh(args):
+    key = next(p for p in (STATE / "admin_sk", STATE / "admin") if p.exists())
+    argv = ssh_argv(args.node, "alice", key=key)
+    os.execvp("ssh", [*argv[:-1], "-A", argv[-1], *args.command])
+
+
+def status(_args):
+    defined = domains()
+    for node, v in NODES.items():
+        if domain(node) not in defined:
+            print(f"{node}: not defined")
+        elif reachable(node, installer=False):
+            print(f"{node}: {v['address']} installed system is up")
+        elif reachable(node, installer=True):
+            print(f"{node}: {v['address']} installer is up")
+        else:
+            print(f"{node}: {v['address']} no SSH")
+
+
+def destroy(_args):
+    for node in NODES:
+        if domain(node) in domains():
+            virsh("destroy", domain(node), check=False, capture_output=True)
+            virsh("undefine", domain(node), "--nvram", "--tpm")
+        virsh("vol-delete", "--pool", "trust-lab", f"{domain(node)}.qcow2", check=False, capture_output=True)
+        dhcp("delete", node, check=False)
+    virsh("pool-destroy", "trust-lab", check=False, capture_output=True)
+    virsh("pool-undefine", "trust-lab", check=False, capture_output=True)
+    shutil.rmtree(STATE, ignore_errors=True)
+    (VMS / "installer.iso").unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="trust-lab", description=__doc__.splitlines()[0])
+    phases = parser.add_subparsers(dest="phase", required=True)
+    p = phases.add_parser("create", help="define and boot three VMs from the installer")
+    p.add_argument("--no-fido", action="store_true", help="use a software admin key")
+    p.set_defaults(run=create)
+    for name, func, text in (
+        ("install", install, "encrypt the disk and install"),
+        ("secureboot", secureboot, "enrol Secure Boot keys and boot the installed system"),
+        ("enroll", enroll, "bind the disk to the TPM and reboot unattended"),
+    ):
+        p = phases.add_parser(name, help=text)
+        p.add_argument("nodes", nargs="*", metavar="NODE")
+        p.set_defaults(run=func)
+    p = phases.add_parser("ssh", help="log in as the admin account")
+    p.add_argument("node", choices=NODES)
+    p.add_argument("command", nargs="*")
+    p.set_defaults(run=ssh)
+    phases.add_parser("status", help="what each node is running").set_defaults(run=status)
+    phases.add_parser("destroy", help="remove the VMs, reservations and state").set_defaults(run=destroy)
+
+    args = parser.parse_args()
+    if hasattr(args, "nodes"):
+        args.nodes = args.nodes or list(NODES)
+        unknown = set(args.nodes) - set(NODES)
+        if unknown:
+            die(f"unknown node: {', '.join(sorted(unknown))}")
+    try:
+        args.run(args)
+    except subprocess.CalledProcessError as error:
+        die(f"command failed ({error.returncode}): {' '.join(map(str, error.cmd))}\n{error.stderr or ''}")
+
+
+if __name__ == "__main__":
+    main()

@@ -64,9 +64,9 @@
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - Encrypted root (`trust.diskEncryption`): bound to PCR 7 (and an empty PCR 15)
   only until the signed PCR 11 policy exists, so any image signed with the same
-  Secure Boot key that does not measure the volume key into PCR 15 opens it. The
-  install procedure has not been run as written, and no VM test combines the
-  encrypted root with the lanzaboote chain.
+  Secure Boot key that does not measure the volume key into PCR 15 opens it. No
+  automated test combines the encrypted root with the lanzaboote chain; the dev
+  lab (`lab/trust-lab`) runs it by hand. Not tried on real hardware.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts

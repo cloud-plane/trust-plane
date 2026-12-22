@@ -87,8 +87,9 @@ Rules of thumb:
 ## Installing a node
 
 A tier1 node has an encrypted root (`trust.diskEncryption`). The installer
-creates it; there is no in-place conversion. The commands below have not yet been
-run as written.
+creates it; there is no in-place conversion. The [dev lab](../lab/) runs these
+steps on virtual machines, with a key file in place of the passphrase prompt and
+a prebuilt system; real hardware has not been tried.
 
 From the NixOS installer, with the firmware's Secure Boot key store empty:
 
