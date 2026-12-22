@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Test-only: Nitrokey's OpenPGP applet as a virtual card behind `vpcd`, and a
-# probe that reads it with `trust-ops-card`. Not part of any host or release.
+# Test-only: Nitrokey's OpenPGP and PIV applets on one virtual card behind
+# `vpcd`, and probes that read it with `trust-ops-card`. Not part of any host or
+# release.
 {
   lib,
   rustPlatform,
@@ -10,7 +11,7 @@
   pcsclite,
 }:
 rustPlatform.buildRustPackage {
-  pname = "virtual-openpgp-card";
+  pname = "virtual-card";
   version = "0.1.0";
 
   # the probe uses the card crate of the trust-ops workspace
@@ -21,18 +22,9 @@ rustPlatform.buildRustPackage {
       (lib.fileset.difference ../trust-ops (lib.fileset.maybeMissing ../trust-ops/target))
     ];
   };
-  sourceRoot = "source/virtual-openpgp-card";
+  sourceRoot = "source/virtual-card";
 
-  cargoLock = {
-    lockFile = ./Cargo.lock;
-    # opcard and dev-vpicc are git dependencies from one repository (dev-vpicc
-    # is not published). A hash, not allowBuiltinFetchGit: that would fetch
-    # from GitHub at evaluation, for every `nix flake check`.
-    outputHashes = {
-      "dev-vpicc-0.1.0" = "sha256-xngXkxJzYwxZgHy0miJkEslsK/zVWIbjn59oIC3mkTI=";
-      "opcard-1.11.0" = "sha256-xngXkxJzYwxZgHy0miJkEslsK/zVWIbjn59oIC3mkTI=";
-    };
-  };
+  cargoLock.lockFile = ./Cargo.lock;
 
   # littlefs2-sys generates its bindings with libclang
   nativeBuildInputs = [
@@ -47,7 +39,7 @@ rustPlatform.buildRustPackage {
   preCheck = "unset AWS_LC_SYS_USE_SYSTEM";
 
   meta = {
-    description = "Virtual OpenPGP card (opcard behind vpcd) for trust-plane tests";
+    description = "Virtual OpenPGP and PIV card (behind vpcd) for trust-plane tests";
     license = lib.licenses.asl20;
     platforms = lib.platforms.linux;
   };

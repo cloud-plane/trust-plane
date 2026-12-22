@@ -375,26 +375,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dev-vpicc"
-version = "0.1.0"
-source = "git+https://github.com/Nitrokey/opcard-rs?tag=v1.11.0#1afa203f16d19e0020f4a08d0e5c763d2afe9e1a"
-dependencies = [
- "heapless 0.9.4",
- "iso7816",
- "log",
- "opcard",
- "trussed",
- "trussed-auth",
- "trussed-auth-backend",
- "trussed-chunked",
- "trussed-core",
- "trussed-rsa-alloc",
- "trussed-staging",
- "trussed-wrap-key-to-file",
- "vpicc",
-]
-
-[[package]]
 name = "digest"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -958,7 +938,8 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 [[package]]
 name = "opcard"
 version = "1.11.0"
-source = "git+https://github.com/Nitrokey/opcard-rs?tag=v1.11.0#1afa203f16d19e0020f4a08d0e5c763d2afe9e1a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec1462806549e26630cfe3ad00baec33cd728cfffdad041c1b4f003a96a44327"
 dependencies = [
  "bitflags",
  "cbor-smol",
@@ -1064,6 +1045,30 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[[package]]
+name = "piv-authenticator"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39deae31001221fdd6f80bdd6d80d698e9543020956b68b5e26618c893ccdcb0"
+dependencies = [
+ "cbor-smol",
+ "flexiber",
+ "heapless 0.9.4",
+ "heapless-bytes",
+ "hex-literal 1.1.0",
+ "iso7816",
+ "littlefs2-core",
+ "log",
+ "serde",
+ "subtle",
+ "trussed-auth",
+ "trussed-chunked",
+ "trussed-core",
+ "trussed-hpke",
+ "trussed-rsa-types",
+ "trussed-wrap-key-to-file",
+]
 
 [[package]]
 name = "pkcs1"
@@ -1732,6 +1737,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "trussed-hpke"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb285be4d1ddc4a69c81481fb2148e9f68c4153c6c2e9a3bfd234ab37c225601"
+dependencies = [
+ "serde",
+ "serde-byte-array",
+ "trussed-core",
+]
+
+[[package]]
 name = "trussed-rsa-alloc"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1764,19 +1780,24 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c5574db9d924179d26987219d8fae31e0f2b045a86e286ded7b22e7b602e2c1a"
 dependencies = [
+ "aead",
  "chacha20poly1305",
  "delog",
  "digest 0.10.7",
  "heapless 0.9.4",
  "heapless-bytes",
+ "hex-literal 0.4.1",
+ "hkdf",
  "littlefs2-core",
  "rand_core",
  "salty",
  "serde",
  "serde-byte-array",
+ "sha2 0.10.9",
  "trussed",
  "trussed-chunked",
  "trussed-core",
+ "trussed-hpke",
  "trussed-wrap-key-to-file",
 ]
 
@@ -1849,11 +1870,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "virtual-openpgp-card"
+name = "virtual-card"
 version = "0.1.0"
 dependencies = [
- "dev-vpicc",
+ "heapless 0.9.4",
+ "iso7816",
  "opcard",
+ "piv-authenticator",
+ "trussed",
+ "trussed-auth",
+ "trussed-auth-backend",
+ "trussed-chunked",
+ "trussed-core",
+ "trussed-hpke",
+ "trussed-rsa-alloc",
+ "trussed-staging",
+ "trussed-wrap-key-to-file",
  "trust-ops-card",
  "vpicc",
 ]
