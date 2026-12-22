@@ -24,6 +24,9 @@ in
   # Encrypted root, unlocked by the TPM in the initrd (design 4.3).
   disk-encryption = import ./disk-encryption.nix args;
 
+  # `trust-tls`: the node's transport keys and certificates (design 4.4).
+  node-tls = import ./node-tls.nix args;
+
   # SPIRE datastore: etcd and Patroni, failover under SPIRE (design 8.4).
   spire-db = import ./spire-db.nix args;
 

@@ -68,6 +68,7 @@ tpm-unseal.nix     -> options.trust.tpmUnseal  + openbao-unseal.service
 openbao-root.nix   -> options.trust.openbaoRoot + services.openbao config
 spire-db.nix       -> options.trust.spireDb     + etcd/patroni/postgresql
 node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew units
+node-tls.nix        -> options.trust.nodeTls       + trust-tls (keys, requests, certificates)
 disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd

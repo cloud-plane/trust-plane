@@ -6,6 +6,7 @@
     ./openbao-root.nix
     ./node-certs.nix
     ./disk-encryption.nix
+    ./node-tls.nix
     ./spire-db.nix
     ./spire.nix
     ./admin-access.nix

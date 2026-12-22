@@ -62,6 +62,9 @@
   policies have no ceremony tooling yet (the VM test sets them up). A failed
   renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
+- Transport certificates (`trust.nodeTls`): the keys are plain files (open item
+  11 in design 10), nothing warns before the yearly expiry, a key cannot be
+  rotated without removing it by hand, and a renewal needs an OpenBao restart.
 - Encrypted root (`trust.diskEncryption`): bound to PCR 7 (and an empty PCR 15)
   only until the signed PCR 11 policy exists, so any image signed with the same
   Secure Boot key that does not measure the volume key into PCR 15 opens it. No
@@ -101,6 +104,9 @@
   boot, nothing readable on the raw disk, no unseal from the running system,
   refusal in another boot state, re-enrolment, refusal after a substituted
   root).
+- `node-tls`: passes (KVM; 6 subtests: keys made on the node, no certificate
+  before the trust anchor, refusal of another CA, name or key, no silent change
+  of the anchor, installation, key permissions).
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work

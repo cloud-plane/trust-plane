@@ -54,6 +54,10 @@ weight: 4
   cannot open the original one; the passphrase typed to `sudo trust-disk
   enroll` is not in the sudo I/O log. Secure Boot is off, so it does not cover the
   lanzaboote chain (`secure-boot` does, on an unencrypted root).
+- **`node-tls`** (1 VM): `trust-tls` makes the node's keys and requests; it
+  installs a certificate only if it is for that key, names the node and chains
+  to the installed root, and does not replace the root unasked. The certificates
+  are signed by a test CA, not by `trust-ops-tier0`; the dev lab joins the two.
 - **`spire-db`** (4 VMs: three datastore nodes, each with etcd, Patroni and a
   SPIRE server, and one OpenBao): each node gets its certificates from
   `pki-infra` and keeps the keys sealed to its TPM, which another TPM cannot

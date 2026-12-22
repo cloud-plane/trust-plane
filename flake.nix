@@ -60,6 +60,7 @@
         openbao-root = ./modules/openbao-root.nix;
         node-certs = ./modules/node-certs.nix;
         disk-encryption = ./modules/disk-encryption.nix;
+        node-tls = ./modules/node-tls.nix;
         spire-db = ./modules/spire-db.nix;
         spire = ./modules/spire.nix;
         admin-access = ./modules/admin-access.nix;
