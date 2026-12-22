@@ -10,32 +10,48 @@ then signs the transport CA, which certifies the nodes. In production five
 people who do not operate the cluster do this on an air-gapped host:
 [the ceremony](../root-ca-ceremony.md).
 
-## Operator roster
+## Choose a setup
+
+The ceremony needs no virtual machines. Pick one; every command after this
+section is the same.
+
+### Rehearse on its own
+
+Nothing else needed. From the repository root inside `nix develop`:
 
 ```bash
-lab/trust-lab roster
+W=$HOME/trust-lab/tier0-rehearsal
+C=$W/ceremony K=$W/cards P=$W/people T=$W/tickets
+mkdir -p $C/tier1 $C/audit $K $P $T
+sha() { sha256sum "$1" | cut -d' ' -f1; }
 ```
 
-**Purpose.** Say who operates the cluster, before saying who holds the root: the
-ceremony tool refuses a custodian who is also an operator.
-
-It makes OpenPGP keys for `alice`, `bob` and `carol`, writes the roster (unseal
-threshold 2) into `state/site/roster/` and exports the operators to the ceremony
-directory. Look at both:
+The tool refuses a custodian who is also a cluster operator, so it wants the
+operators' export. There is no cluster here; write a stand-in:
 
 ```bash
-jq . $state/site/roster/roster.json
-jq . $state/ceremony/tier1/lab.json
+jq -n '{version: 1, env: "dev", site: "lab", operators: [
+  {name: "alice", fingerprint: ("A" * 40), card_serial: "LAB-T1-1"}
+]}' > $C/tier1/lab.json
 ```
 
-`--yubikey` takes `alice`'s key from the plugged-in card. It only reads the card;
-the public key must be in your GnuPG keyring, and with `pcscd` running `gpg`
-usually needs `disable-ccid` in `~/.gnupg/scdaemon.conf`. This path has not been
-run.
+### Make the root the lab will use
 
-Production: operators' public keys into the site repository,
-[`lib.mkInventory`](../consuming.md#libmkinventory), then the
-[operator export](../tier1-cli.md#the-operator-export).
+For a lab whose nodes you go on to [initialise](tier1-init.md). It needs the
+[machines](tier1-build.md#create-the-machines), and the operator keys and roster:
+
+```bash
+. lab/env.sh            # in every new shell; sets C, K, P, T and sha
+lab/trust-lab roster    # operators alice, bob, carol, and their export
+mkdir -p $C/audit $K $T
+jq . $C/tier1/lab.json
+```
+
+`roster` is what production does with [`lib.mkInventory`](../consuming.md#libmkinventory)
+and the [operator export](../tier1-cli.md#the-operator-export). With `--yubikey`
+it takes `alice`'s key from the plugged-in card; that path has not been run.
+
+`lab/trust-lab tier0` then does the rest of this page at once. Do not do both.
 
 ## Initialise Tier 0
 
@@ -49,8 +65,8 @@ Ceremony host. The dev build adds software cards (`--cards DIR`) and
 `--degraded`, and refuses `--env prod`:
 
 ```bash
-nix build --no-write-lock-file "$flake#trust-ops-tier0-dev" -o result-tier0
-PATH=$PWD/result-tier0/bin:$PATH
+cargo build --manifest-path pkgs/trust-ops/Cargo.toml --features dev --bin trust-ops-tier0
+PATH=$PWD/pkgs/trust-ops/target/debug:$PATH
 trust-ops-tier0 --help
 trust-ops-tier0 env check --env dev              # refused: this is no ceremony host
 trust-ops-tier0 env check --env dev --degraded   # the same findings, bypassed
@@ -59,19 +75,7 @@ trust-ops-tier0 env check --env dev --degraded   # the same findings, bypassed
 Read what it checks: a network interface up, swap, core dumps, `ptrace_scope`.
 The shipped binary has no `--degraded`; the ceremony host must pass.
 
-### The ceremony directory
-
-```bash
-mkdir -p $C/tier1 $C/audit $K $P $T
-```
-
-To practise on a lab that already has a root, point elsewhere first:
-
-```bash
-W=$HOME/trust-lab/tier0-rehearsal
-C=$W/ceremony K=$W/cards P=$W/people T=$W/tickets
-mkdir -p $C/tier1 $C/audit $K $P $T && cp $state/ceremony/tier1/lab.json $C/tier1/
-```
+### Custodians
 
 Five custodians, each with an OpenPGP key and a card holding it. A real
 custodian brings a YubiKey; this stands in for that:
@@ -97,8 +101,7 @@ done
 may certify:
 
 ```bash
-domain=$(nix eval --raw --no-write-lock-file "$flake#nixosConfigurations.trust-node-01.config.trust.domain")
-jq -s --arg domain "$domain" '{
+jq -s --arg domain trust.example.org '{
   root_of_trust: "trust-lab",
   custodians: .,
   root: {threshold: 3, holders: [.[] | {name}], card_policy: {touch: "on", min_pin_retries: 3}},
@@ -116,6 +119,8 @@ jq -s --arg domain "$domain" '{
 }' $K/t0-{1,2,3,4,5}.json > $C/tier0.json
 pin=$(sha $C/tier0.json)
 ```
+
+`trust.example.org` is the lab nodes' `trust.domain`.
 
 The **pin** is the manifest's hash. Every command below takes it and refuses a
 manifest that changed. In production each custodian compares it with the signed
@@ -219,7 +224,7 @@ OpenBao's intermediates (`--ca root`), on [the next page](tier1-init.md).
 
 ## Pin the root in the roster
 
-Skip this when rehearsing. Operator:
+Only with the lab's root. Operator:
 
 ```bash
 mkdir -p $state/site/pki && cp $C/ca/root/ca.crt.pem $state/site/pki/root.pem
@@ -233,7 +238,7 @@ The operator tool now talks only to servers under this root.
 
 ## Break it
 
-In the rehearsal directory, or restore as shown. Each command must fail.
+Each command must fail; the lines after it restore what it changed.
 
 ```bash
 # a manifest changed after it was pinned
@@ -262,7 +267,6 @@ trust-ops-tier0 verify --ceremony-dir $C --manifest-sha256 $pin
 mv $K/removed.jsonl $log
 ```
 
-Clean up a rehearsal with `rm -rf ~/trust-lab/tier0-rehearsal`, then
-`. lab/env.sh` again.
+Clean up a rehearsal with `rm -rf ~/trust-lab/tier0-rehearsal`.
 
 Next: [initialise the cluster](tier1-init.md).

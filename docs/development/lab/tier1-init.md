@@ -11,8 +11,8 @@ Operator shell, with the offline tool of [Tier 0](tier0.md#the-tool):
 
 ```bash
 . lab/env.sh
-nix build --no-write-lock-file "$flake#trust-ops-tier0-dev" -o result-tier0
-PATH=$PWD/result-tier0/bin:$PATH
+cargo build --manifest-path pkgs/trust-ops/Cargo.toml --features dev --bin trust-ops-tier0
+PATH=$PWD/pkgs/trust-ops/target/debug:$PATH
 pin=$(sha $C/tier0.json)
 ```
 

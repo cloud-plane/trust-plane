@@ -11,7 +11,8 @@ directory and builds against the working tree.
 
 ## Step by step
 
-Follow the pages in order. Each step says what it is for, what to type, what to
+Follow the pages in order. To practise the offline ceremony alone, go straight
+to [Tier 0](tier0.md#rehearse-on-its-own); it needs no machines. Each step says what it is for, what to type, what to
 see and what production does instead.
 
 1. [Tier 1: build the nodes](tier1-build.md): machines, encrypted disk, Secure
