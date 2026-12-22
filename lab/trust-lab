@@ -673,6 +673,12 @@ def node_tls(node):
     """Keys stay on the node; the request comes out, the certificates go in."""
     root = (CEREMONY / "ca" / "root" / "ca.crt.pem").read_text()
     on_node(node, "sudo trust-tls install root", input=root)
+    # A certificate is valid from the second it is signed, and a node that has
+    # just booted may still be behind that.
+    wait_until(
+        f"the clock of {node} to synchronise",
+        lambda: succeeds(node, "timedatectl show -P NTPSynchronized | grep -qx yes"),
+    )
     for kind, san in (("server", [node, NODES[node]["address"]]), ("client", [node])):
         csr = STATE / f"{node}.{kind}.csr"
         csr.write_text(on_node(node, f"sudo trust-tls csr {kind}", stdout=subprocess.PIPE).stdout)
