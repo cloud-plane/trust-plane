@@ -112,7 +112,8 @@ The node's hardware configuration mounts `/` from `/dev/mapper/cryptroot`.
 Then enrol the keys in the firmware, turn Secure Boot on, and boot. The first
 boot asks for the recovery passphrase on the console. Run `trust-disk enroll` as
 root and reboot: from then on the TPM unlocks the disk. After a change of the
-Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again.
+Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again
+([Secure Boot key rotation](node-operations.md#secure-boot-key-rotation)).
 
 ## Transport certificates
 

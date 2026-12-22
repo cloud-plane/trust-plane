@@ -1097,6 +1097,50 @@ def replace(args):
     log(f"{node}: replaced")
 
 
+# What the firmware verifies: the loaders and the unified kernel images. The
+# kernel and initrd beside them are checked by hash, and are not signed.
+SIGNED_FILES = "/boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi"
+
+
+def rotate_sb(args):
+    """New Secure Boot keys, which the TPM answers by refusing the disk."""
+    for node in args.nodes:
+        wait_healthy(node)
+        log(f"{node}: new Secure Boot keys, boot files signed with them")
+        on_node(node, "sudo sbctl rotate-keys")
+        # sbctl re-signs only what is in its own database, not lanzaboote's files.
+        on_node(node, f"for f in $(sudo sh -c 'ls {SIGNED_FILES}'); do sudo sbctl sign $f || exit 1; done")
+        report = on_node(node, f"sudo sh -c 'sbctl verify {SIGNED_FILES}'", stdout=subprocess.PIPE).stdout
+        if "not signed" in report:
+            die(f"{node}: unsigned boot files, do not reboot it:\n{report}")
+
+        log(f"{node}: rebooting; the console asks for the recovery passphrase")
+        reboot_with_passphrase(
+            node, lambda: on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", capture_output=True)
+        )
+        after_rotation(node, args.operators)
+
+
+def after_rotation(node, operators):
+    """Bind the disk and the certificate keys to the new boot state."""
+    check_secure_boot(node)
+    on_node(node, "sudo trust-disk enroll", input=recovery(node) + "\n")
+    restart_machine(node)
+    log(f"{node}: unlocks with the TPM again")
+    on_node(node, "sudo rm -rf /var/tmp/sbctl")
+
+    # The certificate keys were sealed to the old boot state too. New ones
+    # come from the node's own OpenBao, so unseal first.
+    unseal_node(node, operators)
+    on_node(node, "sudo systemctl reset-failed trust-certs-restore trust-certs-renew")
+    on_node(node, "sudo systemctl start trust-certs-renew")
+    on_node(node, "sudo systemctl restart trust-certs-restore")
+    on_node(node, "sudo systemctl reset-failed etcd patroni spire-server")
+    on_node(node, "sudo systemctl restart --no-block etcd patroni spire-server")
+    wait_healthy(node)
+    log(f"{node}: back in all three clusters")
+
+
 def ssh(args):
     key = next(p for p in (STATE / "admin_sk", STATE / "admin") if p.exists())
     argv = ssh_argv(args.node, "alice", key=key)
@@ -1161,10 +1205,13 @@ def main():
         p = phases.add_parser(name, help=text)
         p.add_argument("nodes", nargs="*", metavar="NODE")
         p.set_defaults(run=func)
+    p = phases.add_parser("rotate-sb", help="replace the Secure Boot keys, one node at a time")
+    p.add_argument("nodes", nargs="*", metavar="NODE")
+    p.set_defaults(run=rotate_sb)
     p = phases.add_parser("replace", help="destroy one node, build it again and rejoin it")
     p.add_argument("node", choices=NODES)
     p.set_defaults(run=replace)
-    for name in ("reboot", "renew", "replace"):
+    for name in ("reboot", "renew", "rotate-sb", "replace"):
         phases.choices[name].add_argument(
             "--operators", nargs=2, choices=OPERATORS, default=["alice", "bob"], metavar="NAME"
         )

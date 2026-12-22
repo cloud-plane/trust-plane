@@ -4,7 +4,8 @@ linkTitle: "Node operations"
 weight: 12
 ---
 
-Rebooting, renewing certificates and replacing a node of a running cluster,
+Rebooting, renewing certificates, rotating Secure Boot keys and replacing a node
+of a running cluster,
 for a site on the manual unseal model (`trust.tpmUnseal.enable = false`). The
 [lab](../lab/) rehearses each with one command.
 
@@ -49,6 +50,46 @@ Transport certificates do not. Yearly, for each node:
 3. `sudo trust-tls install server` and `sudo trust-tls install client`.
 4. `sudo systemctl restart openbao`, unseal, then
    `sudo systemctl restart spire-server`.
+
+## Secure Boot key rotation
+
+New keys change PCR 7, so the TPM then refuses both the disk and the sealed node
+certificate keys. Have console access and the node's recovery passphrase ready
+before starting. One node at a time, as root:
+
+1. Replace the keys in the firmware and on disk. The old keys sign the change,
+   so the firmware does not need to be in setup mode. A copy of them lands in
+   `/var/tmp/sbctl`.
+
+   ```sh
+   sbctl rotate-keys
+   ```
+
+2. Sign the boot files with the new keys. `rotate-keys` only re-signs files in
+   `sbctl`'s own database, which holds none of them: **a node rebooted without
+   this step does not boot.** The kernel and initrd under `EFI/nixos` stay
+   unsigned, their hashes are in the signed image.
+
+   ```sh
+   for f in /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi \
+     /boot/EFI/Linux/*.efi; do sbctl sign "$f"; done
+   sbctl verify
+   ```
+
+3. Reboot and type the recovery passphrase on the console.
+4. `trust-disk enroll`, then reboot again: the disk opens unattended. Remove
+   `/var/tmp/sbctl`, which holds the old private keys.
+5. [Unseal](../operator-unseal/). The node certificates come from OpenBao, so
+   this goes first.
+6. Get new certificates and start what was waiting for them:
+
+   ```sh
+   systemctl reset-failed trust-certs-restore trust-certs-renew
+   systemctl start trust-certs-renew
+   systemctl restart trust-certs-restore
+   systemctl reset-failed etcd patroni spire-server
+   systemctl restart etcd patroni spire-server
+   ```
 
 ## Replacing a node
 

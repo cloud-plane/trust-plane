@@ -211,12 +211,14 @@ Run these against a configured lab. The procedures for production are in
 | ------------------------------- | ----------------------------------------------------------------------- |
 | `lab/trust-lab reboot [NODE…]`  | [Reboot and upgrade](node-operations.md#reboot-and-upgrade) (`deploy` first to upgrade). |
 | `lab/trust-lab renew [NODE…]`   | [Certificate renewal](node-operations.md#certificate-renewal).           |
+| `lab/trust-lab rotate-sb [NODE…]` | [Secure Boot key rotation](node-operations.md#secure-boot-key-rotation). |
 | `lab/trust-lab replace <NODE>`  | [Replacing a node](node-operations.md#replacing-a-node).                 |
 
-`reboot` and `renew` take one node at a time and wait until the cluster can
+`rotate-sb` also rehearses the boot with the recovery passphrase. `reboot`,
+`renew` and `rotate-sb` take one node at a time and wait until the cluster can
 lose another. `replace` destroys that VM with its disk and TPM and builds it
 again; if it was the node the others join, another takes that role until
-`destroy`. All three take `--operators`.
+`destroy`. All four take `--operators`.
 
 ## Working with the lab
 

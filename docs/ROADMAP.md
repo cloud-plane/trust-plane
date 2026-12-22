@@ -81,6 +81,9 @@
   certificate keeps logging in as that node until it expires. Replacing the
   `bootstrapNode` means changing it in the site by hand
   ([Node operations](development/node-operations.md)).
+- Secure Boot key rotation is a manual procedure in which the boot files must be
+  signed by hand before the reboot, or the node does not boot. No VM test covers
+  it; `lab/trust-lab rotate-sb` rehearses it.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts
