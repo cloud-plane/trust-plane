@@ -77,6 +77,10 @@
   Secure Boot key that does not measure the volume key into PCR 15 opens it. No
   automated test combines the encrypted root with the lanzaboote chain; the dev
   lab (`lab/trust-lab`) runs it by hand. Not tried on real hardware.
+- Node replacement: no revocation, so a lost node's transport client
+  certificate keeps logging in as that node until it expires. Replacing the
+  `bootstrapNode` means changing it in the site by hand
+  ([Node operations](development/node-operations.md)).
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts

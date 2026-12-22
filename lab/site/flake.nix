@@ -13,6 +13,7 @@
       lab = builtins.fromJSON (builtins.readFile ./lab.json);
       inherit (trust-plane.inputs) nixpkgs;
       fleet = trust-plane.lib.mkFleet {
+        inherit (lab) bootstrapNode;
         nodes = builtins.mapAttrs (_: node: { inherit (node) address; }) lab.nodes;
         extraModules = [
           ./site.nix

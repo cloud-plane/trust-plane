@@ -36,7 +36,6 @@ CEREMONY = STATE / "ceremony"  # the Tier 0 ceremony directory: public data only
 CARDS = STATE / "cards"  # software cards of the Tier 0 custodians
 ROSTER = SITE / "roster"  # the Tier 1 site directory
 ARTIFACTS = STATE / "init"  # PGP-wrapped shares and root token: ciphertext only
-BOOTSTRAP = "trust-node-01"  # the only node that is ever initialised
 OPERATORS = ("alice", "bob", "carol")  # Tier 1, unseal threshold 2
 CUSTODIANS = tuple(f"t0-{i}" for i in range(1, 6))  # Tier 0, threshold 3
 VIRSH = ["virsh", "-q", "-c", "qemu:///system"]
@@ -69,6 +68,12 @@ def out(argv):
 
 def virsh(*args, **kwargs):
     return run([*VIRSH, *args], **kwargs)
+
+
+def bootstrap():
+    """The node the others `retry_join`: the one initialised, until it is replaced."""
+    marker = STATE / "bootstrap"
+    return marker.read_text() if marker.exists() else next(iter(NODES))
 
 
 def domain(node):
@@ -198,6 +203,7 @@ def write_site():
         "adminKey": admin.read_text().strip(),
         "automationKey": (STATE / "automation.pub").read_text().strip(),
         "operators": load(STATE / "operators.json"),
+        "bootstrapNode": bootstrap(),
     }
     (SITE / "lab.json").write_text(json.dumps(lab, indent=2) + "\n")
     if not (SITE / ".git").exists():
@@ -269,6 +275,22 @@ def dhcp(action, node, check=True):
     virsh("net-update", NETWORK, action, "ip-dhcp-host", host, "--live", "--config", check=check, capture_output=True)
 
 
+def define_vm(node):
+    """A new machine with a blank disk, booting the installer."""
+    virsh("vol-create-as", "trust-lab", f"{domain(node)}.qcow2", "24G", "--format", "qcow2")
+    xml = STATE / f"{domain(node)}.xml"
+    xml.write_text(domain_xml(node, VMS / "installer.iso"))
+    virsh("define", str(xml))
+    virsh("start", domain(node))
+
+
+def remove_vm(node):
+    if domain(node) in domains():
+        virsh("destroy", domain(node), check=False, capture_output=True)
+        virsh("undefine", domain(node), "--nvram", "--tpm")
+    virsh("vol-delete", "--pool", "trust-lab", f"{domain(node)}.qcow2", check=False, capture_output=True)
+
+
 def create(args):
     existing = domains() & {domain(n) for n in NODES}
     if existing:
@@ -310,11 +332,7 @@ def create(args):
     for node in NODES:
         dhcp("delete", node, check=False)
         dhcp("add-last", node)
-        virsh("vol-create-as", "trust-lab", f"{domain(node)}.qcow2", "24G", "--format", "qcow2")
-        xml = STATE / f"{domain(node)}.xml"
-        xml.write_text(domain_xml(node, iso))
-        virsh("define", str(xml))
-        virsh("start", domain(node))
+        define_vm(node)
     for node in NODES:
         wait_for(node, installer=True)
         log(f"{node}: installer is up at {NODES[node]['address']}")
@@ -403,20 +421,25 @@ def check_secure_boot(node):
     log(f"{node}: Secure Boot enabled")
 
 
+def restart_machine(node):
+    """Reboot, and wait for the node to come back with nobody at its console."""
+    boot_id = on_node(node, "cat /proc/sys/kernel/random/boot_id", capture_output=True).stdout
+    on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", capture_output=True)
+    deadline = time.time() + 600
+    while True:
+        time.sleep(3)
+        probe = on_node(node, "cat /proc/sys/kernel/random/boot_id", check=False, capture_output=True)
+        if probe.returncode == 0 and probe.stdout != boot_id:
+            return
+        if time.time() > deadline:
+            die(f"{node}: did not come back unattended; see `virsh console {domain(node)}`")
+
+
 def enroll(args):
     for node in args.nodes:
         check_secure_boot(node)
         on_node(node, "sudo trust-disk enroll", input=recovery(node) + "\n")
-        boot_id = on_node(node, "cat /proc/sys/kernel/random/boot_id", capture_output=True).stdout
-        on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", capture_output=True)
-        deadline = time.time() + 600
-        while True:
-            time.sleep(3)
-            probe = on_node(node, "cat /proc/sys/kernel/random/boot_id", check=False, capture_output=True)
-            if probe.returncode == 0 and probe.stdout != boot_id:
-                break
-            if time.time() > deadline:
-                die(f"{node}: did not come back unattended; see `virsh console {domain(node)}`")
+        restart_machine(node)
         on_node(node, "test $(findmnt -no SOURCE /) = /dev/mapper/cryptroot")
         check_secure_boot(node)
         log(f"{node}: unlocks with the TPM")
@@ -697,8 +720,9 @@ def operator_gpg(name, *args, **kwargs):
 
 
 def init(args):
-    if seal_status(BOOTSTRAP)["initialized"] == "true":
-        log(f"{BOOTSTRAP}: already initialised")
+    first = bootstrap()
+    if seal_status(first)["initialized"] == "true":
+        log(f"{first}: already initialised")
         return
     if ARTIFACTS.exists():
         # Shares of an earlier cluster. Kept: they are the only copy.
@@ -706,7 +730,7 @@ def init(args):
     ARTIFACTS.mkdir(mode=0o700)
     # The root token goes to a software key, so configuring needs no card.
     trust_ops(
-        "ceremony", "init", "--node", BOOTSTRAP, "--actor", "alice",
+        "ceremony", "init", "--node", first, "--actor", "alice",
         "--out-dir", str(ARTIFACTS), "--root-token-recipient", "bob",
     )  # fmt: skip
 
@@ -717,7 +741,7 @@ def unseal_node(node, operators):
     # A follower is initialised once it has found the leader.
     while status["initialized"] != "true":
         if time.time() > deadline:
-            die(f"{node}: not initialised; run `init`, and unseal {BOOTSTRAP} first")
+            die(f"{node}: not initialised; run `init`, and unseal {bootstrap()} first")
         time.sleep(3)
         status = seal_status(node)
     for name in operators:
@@ -757,10 +781,14 @@ def bao_call(method, path, body=None, missing_ok=False):
         try:
             with urllib.request.urlopen(request, context=context, timeout=30) as reply:
                 text = reply.read()
-                return json.loads(text).get("data") if text else None
+                reply = json.loads(text) if text else {}
+                return reply.get("data", reply)
         except urllib.error.HTTPError as error:
             if error.code == 404 and missing_ok:
                 return None
+            if error.code == 503:
+                failure = f"{node}: sealed"
+                continue
             die(f"{method} {path}: {error.code} {error.read().decode(errors='replace').strip()}")
         except OSError as error:
             failure = f"{node}: {error}"
@@ -777,7 +805,7 @@ def raft_peers():
 
 def unseal(args):
     # The leader first: followers cannot join a sealed cluster.
-    for node in sorted(args.nodes, key=lambda n: n != BOOTSTRAP):
+    for node in sorted(args.nodes, key=lambda n: n != bootstrap()):
         unseal_node(node, args.operators)
     deadline = time.time() + 120
     while True:
@@ -939,9 +967,134 @@ def verify(args):
     peers = raft_peers()
     check("Raft: three voters", sorted(p["node_id"] for p in peers if p["voter"]) == sorted(NODES))
     check("OpenBao: two audit devices", len(bao_get("sys/audit")) >= 2)
+    check("etcd: three healthy members", etcd_healthy())
     check("Patroni: a leader and two streaming replicas", bool(patroni_leader()))
     if failed:
         die(f"{len(failed)} checks failed")
+
+
+# --- operations --------------------------------------------------------------
+
+
+def wait_healthy(node):
+    """Until the cluster can afford to lose another node."""
+    wait_until("Raft to be healthy", lambda: bao_get("sys/storage/raft/autopilot/state")["healthy"])
+    wait_until("three healthy etcd members", etcd_healthy)
+    wait_until("Patroni to have two streaming replicas", patroni_leader)
+    wait_until(f"the SPIRE server on {node}", spire_healthy(node), timeout=300)
+
+
+def reboot(args):
+    """A rolling reboot: the upgrade procedure after `deploy`."""
+    for node in args.nodes:
+        wait_healthy(node)
+        log(f"{node}: rebooting")
+        restart_machine(node)
+        check_secure_boot(node)
+        unseal_node(node, args.operators)
+        wait_healthy(node)
+        log(f"{node}: back in all three clusters")
+
+
+def certificate(node, path):
+    return on_node(node, f"sudo cat {path}", stdout=subprocess.PIPE).stdout
+
+
+def main_pids(node):
+    return on_node(node, "systemctl show -P MainPID etcd patroni", stdout=subprocess.PIPE).stdout
+
+
+def renew(args):
+    """Replace every node's certificates before they expire."""
+    for node in args.nodes:
+        wait_healthy(node)
+        before, pids = certificate(node, "/run/certs/db.pem"), main_pids(node)
+        on_node(node, "sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew")
+        if certificate(node, "/run/certs/db.pem") == before:
+            die(f"{node}: the node certificate did not change")
+        if main_pids(node) != pids:
+            die(f"{node}: etcd or Patroni restarted for a new certificate")
+        log(f"{node}: node certificates renewed, etcd and Patroni kept running")
+    for node in args.nodes:
+        wait_healthy(node)
+        log(f"{node}: new transport certificates")
+        before = certificate(node, "/var/lib/trust/tls/node-client.pem")
+        node_tls(node)
+        if certificate(node, "/var/lib/trust/tls/node-client.pem") == before:
+            die(f"{node}: the transport certificate did not change")
+        # OpenBao reads its listener certificate only when it starts.
+        on_node(node, "sudo systemctl restart openbao")
+        unseal_node(node, args.operators)
+        on_node(node, "sudo systemctl restart --no-block spire-server")
+        wait_healthy(node)
+        log(f"{node}: OpenBao and SPIRE serve with them")
+
+
+def etcd_healthy():
+    """All three members answer and can commit."""
+    health = etcdctl(next(iter(NODES)), "endpoint health --cluster -w json", check=False)
+    return [m["health"] for m in json.loads(health or "[]")] == [True] * len(NODES)
+
+
+def etcdctl(node, arguments, **kwargs):
+    tls = "/run/spire-db/etcd"
+    command = (
+        f"sudo etcdctl --endpoints=https://{node}:2379 --cacert={tls}/ca.pem"
+        f" --cert={tls}/cert.pem --key={tls}/key.pem {arguments}"
+    )
+    return on_node(node, command, stdout=subprocess.PIPE, **kwargs).stdout
+
+
+def forget_member(node, survivor):
+    """Remove a lost node from the Raft and etcd clusters."""
+    if any(p["node_id"] == node for p in raft_peers()):
+        bao_call("POST", "sys/storage/raft/remove-peer", {"server_id": node})
+    for member in json.loads(etcdctl(survivor, "member list -w json"))["members"]:
+        if f"https://{node}:2380" in member["peerURLs"]:
+            etcdctl(survivor, f"member remove {member['ID']:x}")
+
+
+def join_etcd(node, survivor):
+    """Add an empty node to the running etcd cluster, which it must not bootstrap."""
+    etcdctl(survivor, f"member add {node} --peer-urls=https://{node}:2380")
+    dropin = "/run/systemd/system/etcd.service.d"
+    on_node(
+        node,
+        f"sudo mkdir -p {dropin} && printf '[Service]\\nEnvironment=ETCD_INITIAL_CLUSTER_STATE=existing\\n'"
+        f" | sudo tee {dropin}/join.conf >/dev/null && sudo systemctl daemon-reload",
+    )
+
+
+def replace(args):
+    """Lose a node, disk and TPM included, and build its successor."""
+    node = args.node
+    survivors = [n for n in NODES if n != node]
+    for other in survivors:
+        if seal_status(other)["sealed"] != "false":
+            die(f"{other}: sealed; losing {node} now would leave no quorum")
+    if node == bootstrap():
+        (STATE / "bootstrap").write_text(survivors[0])
+        log(f"{node} was the node the others join: now {survivors[0]}")
+
+    log(f"{node}: destroying the machine and its disk")
+    remove_vm(node)
+    (STATE / f"known_hosts.{node}").unlink(missing_ok=True)
+    wait_until("a leader among the survivors", lambda: bao_call("GET", "sys/leader").get("leader_address"))
+    log(f"{node}: removing the old member from Raft and etcd")
+    forget_member(node, survivors[0])
+
+    define_vm(node)
+    wait_for(node, installer=True)
+    one = argparse.Namespace(nodes=[node])
+    install(one)
+    secureboot(one)
+    enroll(one)
+    tls(one)
+    unseal_node(node, args.operators)
+    join_etcd(node, survivors[0])
+    configure(args)
+    wait_healthy(node)
+    log(f"{node}: replaced")
 
 
 def ssh(args):
@@ -967,10 +1120,7 @@ def destroy(_args):
     for home in PEOPLE.glob("*"):
         run(["gpgconf", "--homedir", str(home), "--kill", "all"], check=False)
     for node in NODES:
-        if domain(node) in domains():
-            virsh("destroy", domain(node), check=False, capture_output=True)
-            virsh("undefine", domain(node), "--nvram", "--tpm")
-        virsh("vol-delete", "--pool", "trust-lab", f"{domain(node)}.qcow2", check=False, capture_output=True)
+        remove_vm(node)
         dhcp("delete", node, check=False)
     virsh("pool-destroy", "trust-lab", check=False, capture_output=True)
     virsh("pool-undefine", "trust-lab", check=False, capture_output=True)
@@ -1004,6 +1154,20 @@ def main():
     p.set_defaults(run=unseal)
     phases.add_parser("configure", help="OpenBao mounts and roles, node certificates, SPIRE database").set_defaults(run=configure)
     phases.add_parser("verify", help="check every node and cluster").set_defaults(run=verify)
+    for name, func, text in (
+        ("reboot", reboot, "reboot the nodes one at a time and unseal each"),
+        ("renew", renew, "renew node and transport certificates, one node at a time"),
+    ):
+        p = phases.add_parser(name, help=text)
+        p.add_argument("nodes", nargs="*", metavar="NODE")
+        p.set_defaults(run=func)
+    p = phases.add_parser("replace", help="destroy one node, build it again and rejoin it")
+    p.add_argument("node", choices=NODES)
+    p.set_defaults(run=replace)
+    for name in ("reboot", "renew", "replace"):
+        phases.choices[name].add_argument(
+            "--operators", nargs=2, choices=OPERATORS, default=["alice", "bob"], metavar="NAME"
+        )
     p = phases.add_parser("ssh", help="log in as the admin account")
     p.add_argument("node", choices=NODES)
     p.add_argument("command", nargs="*")

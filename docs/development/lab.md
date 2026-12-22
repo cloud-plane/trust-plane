@@ -202,6 +202,22 @@ Checks each node (unsealed, Secure Boot, TPM unlock, certificates, sealed keys,
 SPIRE, failed units) and the clusters (Raft voters, audit devices, Patroni
 replicas), and fails if any check does.
 
+## Operations
+
+Run these against a configured lab. The procedures for production are in
+[Node operations](node-operations.md).
+
+| Lab                             | Production                                                              |
+| ------------------------------- | ----------------------------------------------------------------------- |
+| `lab/trust-lab reboot [NODE…]`  | [Reboot and upgrade](node-operations.md#reboot-and-upgrade) (`deploy` first to upgrade). |
+| `lab/trust-lab renew [NODE…]`   | [Certificate renewal](node-operations.md#certificate-renewal).           |
+| `lab/trust-lab replace <NODE>`  | [Replacing a node](node-operations.md#replacing-a-node).                 |
+
+`reboot` and `renew` take one node at a time and wait until the cluster can
+lose another. `replace` destroys that VM with its disk and TPM and builds it
+again; if it was the node the others join, another takes that role until
+`destroy`. All three take `--operators`.
+
 ## Working with the lab
 
 ```bash

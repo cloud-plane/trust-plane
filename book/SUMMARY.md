@@ -27,6 +27,7 @@
 - [Tier 1 CLI (trust-ops)](development/tier1-cli.md)
 - [OpenBao bootstrap (day-0)](development/openbao-bootstrap.md)
 - [Operator unseal (M-of-N manual)](development/operator-unseal.md)
+- [Node operations](development/node-operations.md)
 - [Dev lab (three virtual nodes)](development/lab.md)
 - [Testing and playground](development/testing.md)
 - [Continuous integration](development/ci.md)
