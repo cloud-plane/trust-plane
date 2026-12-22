@@ -84,6 +84,15 @@ Rules of thumb:
 - Run the upstream VM tests against a new trust-plane revision before bumping
   the pin; the downstream repository only needs to evaluate and build its hosts.
 
+## Data volume
+
+The tier1 profile keeps OpenBao, etcd, PostgreSQL, SPIRE and `/var/lib/trust`
+on a LUKS2 volume (`trust.dataVolume`). Give each node a blank partition labelled
+`trust-data`, or set `trust.dataVolume.device`. After the first deploy, with
+Secure Boot already on, run `trust-data-volume init` as root, put the recovery
+passphrase in escrow and reboot. Only then place TLS material under
+`/var/lib/trust`: before that the services stay down.
+
 ## `lib.mkOperatorTrust`
 
 Builds the pinned operator pool for the optional operator listener (design

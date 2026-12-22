@@ -21,6 +21,9 @@ in
   # SPIRE server and agent under the root OpenBao (design 3.2, 4.4).
   spire = import ./spire.nix args;
 
+  # LUKS data volume, unlocked by the TPM (design 4.3).
+  data-volume = import ./data-volume.nix args;
+
   # SPIRE datastore: etcd and Patroni, failover under SPIRE (design 8.4).
   spire-db = import ./spire-db.nix args;
 

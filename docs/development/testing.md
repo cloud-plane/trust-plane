@@ -46,6 +46,12 @@ weight: 4
   certificate the role does not accept, a restart still serves from the stored CA,
   and without the CA key the server gets none. It does not
   cover the Patroni cluster (`trust.spireDb`) or a production node attestor.
+- **`data-volume`** (1 VM with swtpm and two spare disks): before `init`, the
+  node boots and OpenBao and etcd stay down; `init` refuses a used disk; after
+  it, a reboot unlocks the volume with the TPM and both services start on it;
+  their data is not readable from the raw disk and survives a reboot; after
+  PCR 7 changes the TPM refuses and the recovery passphrase still opens it. It
+  does not cover the Tier 1 profile's directory list or a real disk layout.
 - **`spire-db`** (4 VMs: three datastore nodes, each with etcd, Patroni and a
   SPIRE server, and one OpenBao): each node gets its certificates from
   `pki-infra` and keeps the keys sealed to its TPM, which another TPM cannot

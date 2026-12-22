@@ -216,7 +216,10 @@ delivery (4.5, steps 4-5) after each firmware update.
 **LUKS.** Data volumes (OpenBao Raft, etcd, PostgreSQL) are LUKS2 volumes
 unlocked by `systemd-cryptenroll --tpm2-device` with the same
 `PCR 7 + signed PCR 11` policy (`--tpm2-public-key`), **without** the PCR 14
-lock, and unlocked in initrd before the OpenBao unseal step. They protect
+lock, and unlocked before the OpenBao unseal step. For now one volume holds all
+of these plus SPIRE and ceremony state, is bound to PCR 7 only, and is unlocked
+just after the initrd, so that a node without it still boots, with its services
+down. They protect
 against offline disk theft only; once unlocked, the volume key is in kernel
 memory. Each volume also has a recovery passphrase held in the escrow set (4.1).
 
