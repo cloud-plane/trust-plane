@@ -243,14 +243,21 @@ lock).
 | Consumer                                     | Source                                                                                  | TTL                     | Renewal                                |
 | -------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------- | -------------------------------------- |
 | OpenBao listener, node client                | offline transport CA                                                                    | 1 year                  | annual ceremony, reload                |
-| PostgreSQL, etcd, SPIRE-to-DB clients        | `pki-infra`                                                                             | 7 days                  | OpenBao Agent at 1/3 remaining, reload |
+| PostgreSQL, etcd, SPIRE-to-DB clients        | `pki-infra`                                                                             | 7 days                  | timer at 1/3 remaining, reload         |
 | Human operator certs                         | `pki-operators`                                                                         | <= 8 hours              | re-issued by the person after login    |
 | SPIRE server signing CA                      | `pki-spire` via UpstreamAuthority (Vault-compatible plugin, [item A9](../assumptions/)) | 7-14 days               | SPIRE at half-life                     |
 | X.509 SVIDs (Raft mTLS, SQL mTLS, workloads) | SPIRE                                                                                   | 1 hour default          | SPIRE agent                            |
 | JWT-SVIDs to OpenBao                         | SPIRE                                                                                   | minutes, audience `bao` | per request                            |
 
-Keys and certificates live in tmpfs (`0600`) except TPM-resident keys; renewal
-uses OpenBao Agent templating and alerts at 50% TTL consumed without renewal.
+Keys and certificates live in tmpfs (`0600`) except TPM-resident keys; OpenBao
+Agent templating renews them and alerts at 50% TTL consumed without renewal.
+
+The PostgreSQL, etcd and SPIRE-to-DB certificates are the exception, because the
+cluster must come back while OpenBao is down. Each node generates the key, has
+`pki-infra` sign the request, and stores the key sealed to its TPM (PCR 7). It
+is unsealed to tmpfs at boot without calling OpenBao, and a timer renews it, so
+an outage of up to a third of the TTL (about two days) is survived, reboots
+included. The keys cannot stay inside the TPM: etcd reads them as files.
 
 ### 4.5 Day-0 provisioning ceremony
 

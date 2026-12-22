@@ -55,13 +55,19 @@
   operator identity, the ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
   node certificate flow.
 - Forward audit logs off-host; session recording on bastions.
-- VM test for `spire-db` (Patroni/etcd failover).
+- `spire-db`: peers are admitted by the one IPv4 address in `nodes`, so a
+  node name with a second address (AAAA) stalls each connection to it. The
+  `spire` database and role are still a manual day-0 step.
+- Node certificates (`trust.nodeCerts`): the `pki-infra` mount, roles and
+  policies have no ceremony tooling yet (the VM test sets them up). A failed
+  renewal is a failed unit; nothing alerts on it. The node client key that
+  can request new ones is a plain file, so the sealed keys protect little
+  until the data volumes are LUKS encrypted (design 4.3).
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
-  server reads its certificates as systemd credentials, so renewal (OpenBao
-  Agent, design 4.4) must restart it.
+  server reads its certificates as systemd credentials, so a renewal restarts
+  it. Renewal of the OpenBao client certificate (yearly, design 4.4) is manual.
 - Lock PCR is 14 (non-resettable; systemd uses 15, 23 is resettable). Verify on the real image that nothing extends 14 before unseal.
-- Module `spire-db` evaluates but is untested.
 
 ## Test status (TCG, no KVM)
 
@@ -80,6 +86,12 @@
   CA from OpenBao over a PostgreSQL datastore, workload SVID, chain to the
   offline root, restart on the stored CA without an OpenBao login, refusal of
   an unaccepted certificate and recovery).
+- `spire-db`: passes (KVM; 11 subtests: certificates issued by `pki-infra` with
+  TPM-sealed keys, etcd over mutual TLS, Patroni leader with synchronous
+  standby, certificate-only database access, three SPIRE servers on one
+  datastore, leader crash with entries kept and writes resuming, old leader
+  rejoining, renewal without restarting etcd or PostgreSQL, all nodes rebooting
+  with OpenBao down, renewal resuming).
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work

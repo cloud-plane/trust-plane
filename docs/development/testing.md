@@ -46,6 +46,18 @@ weight: 4
   certificate the role does not accept, a restart still serves from the stored CA,
   and without the CA key the server gets none. It does not
   cover the Patroni cluster (`trust.spireDb`) or a production node attestor.
+- **`spire-db`** (4 VMs: three datastore nodes, each with etcd, Patroni and a
+  SPIRE server, and one OpenBao): each node gets its certificates from
+  `pki-infra` and keeps the keys sealed to its TPM, which another TPM cannot
+  open; etcd and Patroni form over mutual TLS with a synchronous standby; only the mapped certificate opens the database; the
+  three SPIRE servers share it; after the leader crashes a replica takes over,
+  entries are kept and writes resume; the old leader rejoins as a replica; a
+  renewal reaches etcd and PostgreSQL without a restart; with OpenBao down all
+  three nodes reboot and the stack returns. The
+  `spire` database and role are created by the test, as the day-0 ceremony
+  would. Test names are pinned to IPv4, which the module's peer rules assume.
+  It does not cover network partitions, certificate expiry or renewal of the node
+  client certificate.
 
 **The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
 test: a host-side script derivation, no KVM, built by the CI lint job. It pins

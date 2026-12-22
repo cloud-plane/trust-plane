@@ -21,6 +21,9 @@ in
   # SPIRE server and agent under the root OpenBao (design 3.2, 4.4).
   spire = import ./spire.nix args;
 
+  # SPIRE datastore: etcd and Patroni, failover under SPIRE (design 8.4).
+  spire-db = import ./spire-db.nix args;
+
   # Operator-driven unseal (design 11 D): sealed boot, threshold, and
   # re-seal/re-unseal in place without a reboot.
   manual-unseal = import ./manual-unseal.nix args;

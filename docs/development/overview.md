@@ -93,8 +93,6 @@ See the roadmap (`docs/ROADMAP.md`) for the authoritative list. At the time of
 writing:
 
 - `tpm-seal`, `admin-access`, `bao-cluster`: passing (part of `checks`).
-- `secure-boot`, `spire`: passing (part of `checks`).
-- `trust.spireDb`: evaluates and builds into the host closures, but has no VM
-  test yet.
+- `secure-boot`, `spire`, `spire-db`: passing (part of `checks`).
 - Signed PCR 11 policy (`PolicyAuthorize`) is not implemented; `policyPcrs` is
   a plain PCR list (7 on hosts and in `secure-boot`, 13 in the other VM tests).

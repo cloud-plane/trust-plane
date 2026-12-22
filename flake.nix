@@ -58,6 +58,7 @@
         trust-common = ./modules/trust-common.nix;
         tpm-unseal = ./modules/tpm-unseal.nix;
         openbao-root = ./modules/openbao-root.nix;
+        node-certs = ./modules/node-certs.nix;
         spire-db = ./modules/spire-db.nix;
         spire = ./modules/spire.nix;
         admin-access = ./modules/admin-access.nix;
