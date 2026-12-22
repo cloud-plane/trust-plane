@@ -122,17 +122,27 @@ that needs `--replace` or `--replace-foreign` and audits what it removed.
 request and certificate and its node certificates' issuer, and that a CA made
 before the section existed is refused.
 
-`openpgp-vpcd` is a spike, not a test of shipped behaviour: whether the Tier 0
-share cards could use the OpenPGP card applet alone, so that another vendor's
-card works. A VM runs Nitrokey's applet (`opcard`, built by
-`pkgs/virtual-openpgp-card`) as a virtual card behind `vpcd`, driven by the real
-`pcscd`, `gpg` and `scdaemon`. It passes these: a holder key generated on the
-card with touch on for decryption; `trust-ops-card` reading the touch mode and
-PIN tries; seven CAs' share objects (Curve25519 holder) in 2116 of the 4096
-bytes of private use data object `0102`, read without a PIN and written only with
-the admin PIN; each share decrypting on the card. With RSA-4096 holders the same
-seven would take 5224 bytes and not fit. The virtual card answers the touch
-itself, and nothing here says how a YubiKey behaves. CI does not run it.
+`openpgp-vpcd` and `piv-vpcd` are spikes, not tests of shipped behaviour:
+whether the Tier 0 share cards could be other than YubiKeys. A VM runs
+Nitrokey's OpenPGP (`opcard`) and PIV (`piv-authenticator`) applets on one
+virtual card (`pkgs/virtual-card`) behind `vpcd`, driven by the real `pcscd`,
+`gpg` and `scdaemon`. Both generate the holder key on the card with touch on for
+decryption, and take the share objects of seven CAs (Curve25519 holder).
+
+- `openpgp-vpcd`: the objects packed into private use data object `0102` take
+  2116 of its 4096 bytes, are read without a PIN and written only with the admin
+  PIN, and each decrypts on the card. With RSA-4096 holders they would take
+  5224 bytes and not fit. `trust-ops-card` reads the touch mode and PIN tries.
+- `piv-vpcd`: one object each in the PIV retired certificate objects from
+  `5FC10D`, read without a PIN, written only with the management key, objects up
+  to 3052 bytes taken, each decrypting on the OpenPGP applet of the same card.
+  The factory management key is 3DES and has to be replaced by AES-256 first.
+  `trust-ops-card` as it is cannot find this card: it selects PIV by the five
+  byte prefix of the application id, the applet wants the nine bytes of
+  SP 800-73, and the test asserts that failure.
+
+The virtual card answers the touch itself, and nothing here says how a YubiKey
+behaves. CI does not run either.
 
 The card layer (`crates/card`) is tested against an in-memory PIV card that
 checks the framing a real card checks (chaining, TLV, the mutual management-key

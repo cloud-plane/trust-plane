@@ -60,4 +60,8 @@ in
   # Spike: Tier 0 share storage and decryption on the OpenPGP applet alone,
   # over Nitrokey's applet as a virtual card (design 4.1, 12.7).
   openpgp-vpcd = import ./openpgp-vpcd args;
+
+  # Spike: share objects in PIV certificate objects and decryption on the
+  # OpenPGP applet of the same virtual card (design 4.1, 12.7).
+  piv-vpcd = import ./piv-vpcd args;
 }

@@ -16,58 +16,13 @@
 # What it cannot show: that a person touched the card (the virtual card answers
 # itself), and how a YubiKey behaves.
 { pkgs, ... }:
-let
-  virtualCard = pkgs.callPackage ../../pkgs/virtual-openpgp-card { };
-  tier0 = pkgs.callPackage ../../pkgs/trust-ops {
-    crate = "trust-ops-tier0";
-    dev = true;
-  };
-  python = pkgs.python3.withPackages (p: [ p.pyscard ]);
-in
 pkgs.testers.runNixOSTest {
   name = "openpgp-vpcd";
 
-  nodes.machine =
-    { config, lib, ... }:
-    {
-      services.pcscd = {
-        enable = true;
-        # vpcd is not hotpluggable and installs outside `pcsc/drivers`, so it
-        # is named by its reader configuration instead of `plugins`
-        readerConfigs = [ (builtins.readFile "${pkgs.vsmartcard-vpcd}/etc/reader.conf.d/vpcd") ];
-      };
-      # without `-x`: the virtual card's connection does not count as a client,
-      # so an idle pcscd would exit under it
-      systemd.services.pcscd = {
-        wantedBy = [ "multi-user.target" ];
-        serviceConfig.ExecStart = lib.mkForce [
-          ""
-          "${lib.getExe config.services.pcscd.package} -f -c /etc/reader.conf"
-        ];
-      };
-
-      systemd.services.virtual-openpgp-card = {
-        wantedBy = [ "multi-user.target" ];
-        after = [ "pcscd.service" ];
-        requires = [ "pcscd.service" ];
-        serviceConfig = {
-          ExecStart = "${virtualCard}/bin/virtual-openpgp-card c0ffee01";
-          Restart = "on-failure";
-          RestartSec = 1;
-        };
-      };
-
-      environment.systemPackages = [
-        pkgs.gnupg
-        pkgs.jq
-        python
-        tier0
-        virtualCard
-      ];
-    };
+  nodes.machine = import ../lib/virtual-card.nix { inherit pkgs; };
 
   testScript = ''
-    machine.wait_for_unit("virtual-openpgp-card.service")
+    machine.wait_for_unit("virtual-card.service")
     machine.succeed("mkdir -m 700 /root/.gnupg && echo disable-ccid > /root/.gnupg/scdaemon.conf")
 
     def release_card():
