@@ -19,6 +19,7 @@ baseline and the fleet builder.
 | `nixosModules.tier1`        | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
 | `lib.mkFleet`               | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                          |
 | `lib.mkInventory`           | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                              |
+| `lib.mkBaoConfig`           | [What the root OpenBao must hold](../openbao-bootstrap/#the-declared-configuration)                                                           |
 | `templates.fleet`           | A skeleton downstream flake                                                                                                                 |
 
 `nixosModules.tier1` sets no site data. It does not declare administrators or

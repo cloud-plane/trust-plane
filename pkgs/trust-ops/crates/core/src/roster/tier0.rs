@@ -164,6 +164,35 @@ pub struct EnvCas {
     /// the root signs no intermediate of that env.
     #[serde(default)]
     pub intermediates: Option<Intermediates>,
+    /// What the transport CA may certify (design 4.1). Absent, the root signs
+    /// no transport CA of that env.
+    #[serde(default)]
+    pub transport_names: Option<TransportNames>,
+}
+
+/// The names and addresses of the Tier 1 nodes: the limits of the transport CA.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransportNames {
+    /// Every DNS name it may certify (each with its subdomains).
+    pub dns_names: Vec<String>,
+    /// Every address it may certify, as `address/prefix`. None: no address.
+    #[serde(default)]
+    pub ip_ranges: Vec<String>,
+}
+
+/// `address/prefix` with no bit set below the prefix.
+pub fn parse_ip_range(range: &str) -> Option<(std::net::IpAddr, u8)> {
+    let (address, prefix) = range.split_once('/')?;
+    let address: std::net::IpAddr = address.parse().ok()?;
+    let prefix: u8 = prefix.parse().ok()?;
+    let (bits, width): (u128, u32) = match address {
+        std::net::IpAddr::V4(a) => (u128::from(a.to_bits()), 32),
+        std::net::IpAddr::V6(a) => (a.to_bits(), 128),
+    };
+    let host = width.checked_sub(u32::from(prefix))?;
+    let low = 1u128.checked_shl(host).map_or(u128::MAX, |b| b - 1);
+    (bits & low == 0).then_some((address, prefix))
 }
 
 /// The intermediates generated inside the root OpenBao. Their name constraints
@@ -341,6 +370,7 @@ pub fn validate(m: &Tier0Manifest) -> Report {
     validate_exceptions(m, &mut r);
     validate_ca_names(&m.ca_names, &mut r);
     validate_intermediates(m, &mut r);
+    validate_transport_names(m, &mut r);
     r
 }
 
@@ -389,6 +419,35 @@ fn validate_intermediates(m: &Tier0Manifest, r: &mut Report) {
                     ),
                 );
             }
+        }
+    }
+}
+
+/// As for the intermediates: an empty or odd constraint limits less than it
+/// reads.
+fn validate_transport_names(m: &Tier0Manifest, r: &mut Report) {
+    for (env, cas) in &m.envs {
+        let Some(t) = &cas.transport_names else {
+            continue;
+        };
+        let at = format!(
+            "tier 0 envs.{}.transport_names",
+            format!("{env:?}").to_ascii_lowercase()
+        );
+        if t.dns_names.is_empty() {
+            r.err("E_TRANSPORT_NAMES", format!("{at}.dns_names is empty"));
+        }
+        for name in t.dns_names.iter().filter(|n| !is_dns_name(n)) {
+            r.err(
+                "E_TRANSPORT_NAMES",
+                format!("{at}: {name:?} is not a lower-case DNS name"),
+            );
+        }
+        for range in t.ip_ranges.iter().filter(|s| parse_ip_range(s).is_none()) {
+            r.err(
+                "E_TRANSPORT_NAMES",
+                format!("{at}: {range:?} is not an address/prefix range"),
+            );
         }
     }
 }

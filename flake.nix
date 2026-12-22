@@ -75,6 +75,8 @@
       lib.mkOperatorTrust = import ./lib/mkOperatorTrust.nix { inherit lib; };
       # `lib.mkInventory { pkgs, fleet, ... }`: the Tier 1 roster derived from the fleet.
       lib.mkInventory = import ./lib/mkInventory.nix { inherit lib; };
+      # `lib.mkBaoConfig { pkgs, fleet, ... }`: what the root OpenBao must hold.
+      lib.mkBaoConfig = import ./lib/mkBaoConfig.nix { inherit lib; };
 
       templates.fleet = {
         path = ./templates/fleet;

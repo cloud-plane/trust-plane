@@ -53,6 +53,7 @@ relative to the directory, so a log carries no host path.
 | `custodians`                      | Per person: `name`, `card_serial`, the OpenPGP `fingerprint` and the armored `public_key_armor` of the card's encryption subkey.                                                                                                                                                                                      |
 | `root`                            | The root CA: `holders` (`name` and the `piv_object` each holds), `threshold`, `card_policy`.                                                                                                                                                                                                                          |
 | `envs.<env>.transport` / `.admin` | The same for an env's transport CA and optional admin CA.                                                                                                                                                                                                                                                             |
+| `envs.<env>.transport_names` | What the transport CA may certify: `dns_names` (every node name, each with its subdomains) and `ip_ranges` (`address/prefix`; absent, no address). Without it the root signs no transport CA. |
 | `envs.<env>.intermediates` | Optional: what the root OpenBao intermediates may certify. `pki-infra` takes `dns_names` (every name, each with its subdomains), `pki-spire` takes `trust_domain`. Absent, the root signs no intermediate. |
 | `card_policy`                     | `touch` (`off`, `on`, `fixed`) and `min_pin_retries`. A card weaker than the policy is refused before any PIN is spent.                                                                                                                                                                                               |
 
@@ -213,6 +214,13 @@ signs once. It holds:
 A `sub-ca` certificate (the root signing a transport or admin CA) is also
 installed as `DIR/ca/<for_ca>/ca.crt.pem`, which must not exist yet. The CA
 needs its certificate there before it can sign.
+
+It carries critical name constraints (design 4.1). A transport CA may certify
+the names and ranges of `envs.<env>.transport_names` only. An admin CA signs
+operator certificates, which carry no network name, so it may certify none:
+no DNS name, URI or address. For the same reason an `operator` ticket's
+`subject_cn` has no `.`: OpenSSL would read it as a host name. A CA certificate signed without them fails
+`verify`; sign the CA again.
 
 **The ticket** authorises one certificate. It is a JSON file, and the CSR must
 carry exactly what it says:

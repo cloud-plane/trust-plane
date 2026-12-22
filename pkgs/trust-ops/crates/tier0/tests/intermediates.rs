@@ -280,3 +280,116 @@ fn a_ticket_outside_what_the_manifest_allows_signs_nothing() {
     assert!(!o.status.success());
     assert!(stderr(&o).contains("intermediates"), "{}", stderr(&o));
 }
+
+/// The root signs the request of the env's `which` CA; its certificate is left
+/// as `<which>.crt`, with `root.crt` beside it.
+fn sub_ca(p: &Pki, which: &str) {
+    let o = p.b.init(which, "dev", &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let label = format!("dev-{which}");
+    let csr = p.b.out().join(&label).join("ca.csr.pem");
+    let ticket = json!({
+        "id": label, "ca": "root", "env": "dev",
+        "csr_sha256": Sha256Hex::of(&fs::read(&csr).unwrap()).as_str(),
+        "profile": "sub-ca", "for_ca": label,
+        "subject_cn": format!("example {label} CA"), "san": [], "ttl_days": 365
+    });
+    let path = p.work().join(format!("{label}.ticket.json"));
+    fs::write(&path, ticket.to_string()).unwrap();
+    let o = p.b.sign_in_tree("root", "dev", &csr, &path);
+    assert!(o.status.success(), "{}", stderr(&o));
+    for (from, to) in [("root", "root".to_owned()), (&*label, which.to_owned())] {
+        fs::copy(
+            p.b.out().join(from).join("ca.crt.pem"),
+            p.work().join(format!("{to}.crt")),
+        )
+        .unwrap();
+    }
+}
+
+/// The `which` CA signs a certificate, left as `<name>.crt`.
+fn signed_by(p: &Pki, which: &str, name: &str, profile: &str, cn: &str, san: &[&str]) {
+    let csr = request(p.work(), name, cn);
+    let ticket = json!({
+        "id": name, "ca": format!("dev-{which}"), "env": "dev",
+        "csr_sha256": Sha256Hex::of(&fs::read(&csr).unwrap()).as_str(),
+        "profile": profile, "subject_cn": cn, "san": san, "ttl_days": 90
+    });
+    let path = p.work().join(format!("{name}.ticket.json"));
+    fs::write(&path, ticket.to_string()).unwrap();
+    let o = p.b.sign_in_tree(which, "dev", &csr, &path);
+    assert!(o.status.success(), "{}", stderr(&o));
+    fs::copy(
+        p.b.issued().join(name).join("cert.crt.pem"),
+        p.work().join(format!("{name}.crt")),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_transport_ca_certifies_the_nodes_and_nothing_else() {
+    let p = Pki::new(&document(false));
+    sub_ca(&p, "transport");
+    for (name, san, allowed) in [
+        ("listed", ["bao-1.example.test", "10.0.0.7"], true),
+        ("other-name", ["bao-9.example.test", "10.0.0.7"], false),
+        ("other-address", ["bao-1.example.test", "10.0.1.7"], false),
+        ("ipv6", ["bao-1.example.test", "::1"], false),
+    ] {
+        signed_by(&p, "transport", name, "node", "bao-1", &san);
+        assert_eq!(verifies(p.work(), name, &["transport"]), allowed, "{san:?}");
+    }
+    let o = p.b.verify(&[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
+fn the_admin_ca_certifies_no_network_name() {
+    let p = Pki::new(&document(false));
+    sub_ca(&p, "admin");
+    let w = p.work();
+    let text = openssl(w, &["x509", "-in", "admin.crt", "-noout", "-text"]);
+    let text = String::from_utf8_lossy(&text.stdout).into_owned();
+    assert!(text.contains("Name Constraints: critical"), "{text}");
+    assert!(text.contains("DNS:invalid"), "{text}");
+    signed_by(&p, "admin", "operator", "operator", "jsmith", &[]);
+    assert!(verifies(w, "operator", &["admin"]));
+    // a dotted name would read as a host name, which this CA may not certify
+    let csr = request(w, "dotted", "j.smith");
+    let ticket = json!({
+        "id": "dotted", "ca": "dev-admin", "env": "dev",
+        "csr_sha256": Sha256Hex::of(&fs::read(&csr).unwrap()).as_str(),
+        "profile": "operator", "subject_cn": "j.smith", "san": [], "ttl_days": 90
+    });
+    let path = w.join("dotted.ticket.json");
+    fs::write(&path, ticket.to_string()).unwrap();
+    let o = p.b.sign_in_tree("admin", "dev", &csr, &path);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("has no '.'"), "{}", stderr(&o));
+    let o = p.b.verify(&[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
+fn a_manifest_without_transport_names_gets_no_transport_ca() {
+    let mut doc = document(false);
+    doc["envs"]["dev"]
+        .as_object_mut()
+        .unwrap()
+        .remove("transport_names");
+    let p = Pki::new(&doc);
+    let o = p.b.init("transport", "dev", &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let csr = p.b.out().join("dev-transport/ca.csr.pem");
+    let ticket = json!({
+        "id": "transport-ca", "ca": "root", "env": "dev",
+        "csr_sha256": Sha256Hex::of(&fs::read(&csr).unwrap()).as_str(),
+        "profile": "sub-ca", "for_ca": "dev-transport",
+        "subject_cn": "example dev-transport CA", "san": [], "ttl_days": 365
+    });
+    let path = p.work().join("t.ticket.json");
+    fs::write(&path, ticket.to_string()).unwrap();
+    let o = p.b.sign_in_tree("root", "dev", &csr, &path);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("transport_names"), "{}", stderr(&o));
+}

@@ -290,6 +290,37 @@ trust-ops node seal-status --site-dir DIR --node node-01
 initialized=true sealed=true progress=1/2 shares=3
 ```
 
+### `cluster status`
+
+```sh
+trust-ops bao login --as alice --card-serial 1234 | trust-ops cluster status
+```
+
+```text
+node                 sealed  role     version  raft
+dus-node-01          no      leader   2.7.3    voter
+dus-node-02          no      standby  2.7.3    voter
+dus-node-03          no      standby  2.7.3    voter
+autopilot: healthy, tolerates 1 failure(s)
+audit devices: file-1, file-2
+```
+
+Reads every node of the roster, and through one of them the Raft members,
+autopilot and the audit devices. The token on stdin is an operator's
+([certificate login](../openbao-bootstrap/#retiring-the-root-token) of an admin
+with `operator`). `--unauthenticated` prints the node table only, for a sealed
+or broken cluster.
+
+| Exit | Meaning |
+| ---- | ------- |
+| 0    | Healthy |
+| 2    | Something is wrong, one `PROBLEM` line each: a node unreachable or sealed, not one active node, a Raft voter missing or a member not in the roster, autopilot unhealthy, fewer than two audit devices |
+| 1    | Could not check: no token, a refused token or a failed read |
+
+It looks at OpenBao only, not at the hosts, etcd, Patroni or SPIRE. A Raft node
+id must be the node's name in the roster, as `trust.openbaoRoot.nodeId` is by
+default. Nothing is written and no local audit file is made.
+
 ### `ceremony init`
 
 The day-0 init (design 4.5, 12.7). The tool validates the roster, then asks the

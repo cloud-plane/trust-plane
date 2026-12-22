@@ -48,6 +48,7 @@ in
   # Operator-listener module option (design 12.9): off by default, rendered
   # config when enabled, assertion without a trust pool. Evaluation only.
   openbao-operator-option = import ./openbao-operator-option.nix args;
+  bao-config = import ./bao-config.nix args;
   operator-trust = import ./operator-trust.nix args;
 
   # `lib.mkInventory` (design 12.5): the roster derived from the fleet, accepted

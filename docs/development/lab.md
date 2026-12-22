@@ -13,7 +13,8 @@ The lab currently ends with three nodes installed, under Secure Boot, with
 encrypted roots that the TPM unlocks, a Tier 1 roster, a Tier 0 root and
 transport CA, and an initialised, unsealed three-voter OpenBao cluster with two
 audit devices and its intermediates, an etcd and Patroni cluster, and a SPIRE
-server on each node.
+server on each node. OpenBao is changed through certificate logins; its root
+token is revoked.
 
 ## Requirements
 
@@ -156,9 +157,9 @@ and the root token are in `state/init/`, encrypted to the operators; the root
 token is `bob`'s. A node that is already initialised is left alone.
 
 In production, hand each operator their file and have them decrypt it before
-going on. Declare two audit devices
-(`trust.openbaoRoot.auditDevices`, design 7.7) before this step: the Tier 1
-profile sets none, and adding them later means restarting every node.
+going on. The Tier 1 profile declares two file audit devices
+(`trust.openbaoRoot.auditDevices`, design 7.7). A site that wants other sinks
+sets them before this step: changing them later means restarting every node.
 
 ### Unseal
 
@@ -167,8 +168,9 @@ profile sets none, and adding them later means restarting every node.
 | `lab/trust-lab unseal` | [Operator unseal](operator-unseal.md), node by node. |
 
 Unseals the bootstrap node, then the followers, with the shares of `alice` and
-`bob` (`--operators` picks another two), and checks that the cluster has three
-voters and two audit devices. A follower stays sealed for some seconds after the
+`bob` (`--operators` picks another two), shows
+[`trust-ops cluster status`](tier1-cli.md#cluster-status), and checks that the
+cluster has three voters and two audit devices. A follower stays sealed for some seconds after the
 last share, until it has joined.
 
 Run it again after any reboot or OpenBao restart, for the nodes affected:
@@ -184,13 +186,18 @@ lab/trust-lab unseal trust-node-02
 | ------------------------- | -------------------------------------------------------------------------------------- |
 | `lab/trust-lab configure` | [What the node services need](openbao-bootstrap.md#what-the-node-services-need). |
 
-Mounts `pki-infra` and `pki-spire`, has the offline root sign their
-intermediates, adds the roles and certificate logins, lets each node fetch its
+Renders the [declared configuration](openbao-bootstrap.md#the-declared-configuration)
+into the site, then runs
+[`trust-ops bao`](openbao-bootstrap.md#what-the-node-services-need), printing each
+command: `apply`, the `pki-infra` and `pki-spire` intermediates signed by the
+offline root, and `verify`. Then it lets each node fetch its
 certificates, creates the SPIRE database on the Patroni leader and waits for the
 three SPIRE servers. It can be run again.
 
-The lab keeps the root token, which later phases read with `bob`'s key.
-Production revokes it (design 4.5 step 8).
+Last, it [retires the root token](openbao-bootstrap.md#retiring-the-root-token):
+it applies with it, proves the `ci` login, revokes it and tries `emergency`
+once. Later phases log in as `ci` to write and as `alice` otherwise. The three
+keys are software keys in `state/identities`.
 
 ### Verify
 
@@ -200,7 +207,8 @@ lab/trust-lab verify
 
 Checks each node (unsealed, Secure Boot, TPM unlock, certificates, sealed keys,
 SPIRE, failed units) and the clusters (Raft voters, audit devices, Patroni
-replicas), and fails if any check does.
+replicas), and fails if any check does. The Raft and audit checks are
+[`trust-ops cluster status`](tier1-cli.md#cluster-status) as `alice`.
 
 ## Operations
 
@@ -230,6 +238,26 @@ virsh -c qemu:///system console trust-lab-node-01
 lab/trust-lab destroy                     # machines, reservations and state
 ```
 
+To run the operator tools by hand, after `configure`, from the repository:
+
+```bash
+nix build .#trust-ops -o result-trust-ops
+alias trust-ops=$PWD/result-trust-ops/bin/trust-ops
+export TRUST_OPS_SITE_DIR=~/trust-lab/state/site/roster
+export TRUST_OPS_NODE=trust-node-01
+
+login() {  # alice, ci or emergency
+  trust-ops bao login --as "$1" \
+    --client-cert ~/trust-lab/state/identities/"$1".pem \
+    --client-key ~/trust-lab/state/identities/"$1".key
+}
+
+login alice | trust-ops cluster status
+login alice | trust-ops bao verify
+```
+
+`ci` can change the configuration, as `lab/trust-lab configure` does.
+
 ## How it differs from production
 
 - The libvirt host is the bastion, the CI runner, the ceremony host and every
@@ -240,5 +268,5 @@ lab/trust-lab destroy                     # machines, reservations and state
 - Node names resolve through `/etc/hosts`.
 - The TPM is emulated, and the hypervisor can read everything.
 - Secure Boot keys are enrolled without the Microsoft certificates.
-- The OpenBao root token is kept. Admin certificate login, the CI role, Transit
-  keys and quotas of design 4.5 step 7 are not set up.
+- The identity keys are files. Transit keys, quotas and `bao-admin-*` roles of
+  design 4.5 step 7 are not set up.

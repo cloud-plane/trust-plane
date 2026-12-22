@@ -18,7 +18,9 @@ use clap::Args as ClapArgs;
 use serde::Deserialize;
 use trust_ops_core::audit::{Action, Detail, Outcome, Sha256Hex};
 use trust_ops_core::roster::Env;
-use trust_ops_core::roster::tier0::{CaKind, CaNames, CaRecord, CardPolicy, Tier0Manifest};
+use trust_ops_core::roster::tier0::{
+    CaKind, CaNames, CaRecord, CardPolicy, Tier0Manifest, parse_ip_range,
+};
 use trust_ops_core::shamir::{self, Share};
 
 use super::super::audit_log::now_ms;
@@ -134,6 +136,49 @@ pub(crate) fn profiles_of(which: Which) -> &'static [Profile] {
         Which::Transport => &[Profile::Node],
         Which::Admin => &[Profile::Operator],
     }
+}
+
+/// The name constraints of what `ticket` asks for: a CA carries some, any
+/// other certificate none.
+pub(crate) fn ticket_constraints(
+    t0: &Tier0Manifest,
+    env: &str,
+    profile: Profile,
+    ticket: &Ticket,
+) -> Result<Option<x509::Constraints>, String> {
+    match profile {
+        Profile::BaoIntermediate => constraints_of(t0, env, ticket.mount.as_deref()).map(Some),
+        Profile::SubCa => {
+            sub_ca_constraints(t0, env, ticket.for_ca.as_deref().unwrap_or_default()).map(Some)
+        }
+        Profile::Node | Profile::Operator => Ok(None),
+    }
+}
+
+/// The transport CA takes its limits from the manifest, the admin CA has one.
+fn sub_ca_constraints(
+    t0: &Tier0Manifest,
+    env: &str,
+    for_ca: &str,
+) -> Result<x509::Constraints, String> {
+    if for_ca.ends_with("-admin") {
+        return Ok(x509::Constraints::Admin);
+    }
+    let names = env
+        .parse::<Env>()
+        .ok()
+        .and_then(|e| t0.env(e))
+        .and_then(|cas| cas.transport_names.as_ref())
+        .ok_or_else(|| format!("the manifest has no envs.{env}.transport_names"))?;
+    let ranges = names
+        .ip_ranges
+        .iter()
+        .map(|r| parse_ip_range(r).ok_or_else(|| format!("{r:?} is not an address range")))
+        .collect::<Result<_, _>>()?;
+    Ok(x509::Constraints::Transport(
+        names.dns_names.clone(),
+        ranges,
+    ))
 }
 
 /// What the manifest lets the intermediate of `mount` in `env` certify.
@@ -393,6 +438,14 @@ fn check_ticket(
     x509::common_name(&t.subject_cn).map_err(|e| e.to_string())?;
     check_for_ca(t0, t, profile, env)?;
     check_mount(t0, t, profile, env)?;
+    // OpenSSL holds a dotted CN without a DNS name against the admin CA's DNS
+    // constraint, and would refuse the certificate
+    if profile == Profile::Operator && t.subject_cn.contains('.') {
+        return Err(format!(
+            "an operator's subject_cn has no '.', the ticket says {:?}",
+            t.subject_cn
+        ));
+    }
     match profile {
         Profile::Node if t.san.is_empty() || t.san.len() > MAX_SANS => Err(format!(
             "a node ticket needs 1..={MAX_SANS} subject alternative names"
@@ -629,10 +682,7 @@ fn vet(
     let kind = kind_of(args.session.env(), args.ca);
     check_record(&loaded.record, t0, rec, label, &env, kind)?;
     let profile = check_ticket(t0, &loaded.ticket, &loaded.csr, label, &env, signs)?;
-    let constraints = match profile {
-        Profile::BaoIntermediate => Some(constraints_of(t0, &env, loaded.ticket.mount.as_deref())?),
-        _ => None,
-    };
+    let constraints = ticket_constraints(t0, &env, profile, &loaded.ticket)?;
     let csr_der = x509::pem_decode("CERTIFICATE REQUEST", &loaded.csr.text)
         .map_err(|e| format!("{}: {e}", args.csr.display()))?;
     let csr = x509::parse_csr(&csr_der).map_err(|e| format!("{}: {e}", args.csr.display()))?;
@@ -1260,7 +1310,7 @@ mod tests {
                 subject_cn: &crate::commands::ca::common::root_cn("example"),
                 subject_point: key.public_point(),
                 sans: &[],
-                constraints: None,
+                constraints: Some(&x509::Constraints::Admin),
                 serial: [2; 20],
                 not_before: 1_800_000_000,
                 days: 30,
@@ -1292,7 +1342,7 @@ mod tests {
                     subject_cn: cn,
                     subject_point: sub.public_point(),
                     sans: &[],
-                    constraints: None,
+                    constraints: Some(&x509::Constraints::Admin),
                     serial: [3; 20],
                     not_before: 1_800_000_000,
                     days: 30,

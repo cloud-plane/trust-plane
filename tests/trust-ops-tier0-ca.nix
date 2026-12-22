@@ -71,7 +71,9 @@ pkgs.runCommand "trust-ops-tier0-ca"
         ca_names: {organization: "Example Corp", unit: "Platform Security", country: "DE"},
         custodians: $c,
         root: {threshold: 3, holders: $r, card_policy: {touch: "on", min_pin_retries: 3}},
-        envs: {dev: {transport: {threshold: 3, holders: $t}}}
+        envs: {dev: {transport: {threshold: 3, holders: $t},
+                     transport_names: {dns_names: ["bao-1.example.test"],
+                                       ip_ranges: ["10.0.0.0/24"]}}}
       }' > tier0.json
     # the ceremony directory is what gets committed; shares and cards stay outside it
     mkdir ceremony
@@ -152,6 +154,8 @@ pkgs.runCommand "trust-ops-tier0-ca"
     tc=$(openssl x509 -in ceremony/issued/transport-ca/cert.crt.pem -noout -text)
     echo "$tc" | grep -q 'CA:TRUE, pathlen:0'
     echo "$tc" | grep -q 'Certificate Sign, CRL Sign'
+    echo "$tc" | grep -q 'Name Constraints: critical'
+    echo "$tc" | grep -q 'IP:10.0.0.0/255.255.255.0'
     nc=$(openssl x509 -in ceremony/issued/node-bao-1/cert.crt.pem -noout -text)
     echo "$nc" | grep -q 'CA:FALSE'
     echo "$nc" | grep -q 'TLS Web Server Authentication, TLS Web Client Authentication'

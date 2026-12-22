@@ -31,6 +31,18 @@
     # Raft peers must reach 8200/8201 on each other. Tighten to per-source
     # nftables rules once the management network is final.
     openFirewall = true;
+    # Two audit devices (design 7.7), declared before init: they are created
+    # when the active node is unsealed with them configured.
+    auditDevices = lib.mkDefault [
+      {
+        name = "file-1";
+        filePath = "/var/log/openbao/audit-1.log";
+      }
+      {
+        name = "file-2";
+        filePath = "/var/log/openbao/audit-2.log";
+      }
+    ];
     # Offline-signed transport certificates, provisioned by the ceremony.
     tls = {
       certFile = "/var/lib/trust/tls/server.chain.pem";

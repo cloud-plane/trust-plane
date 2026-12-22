@@ -11,6 +11,9 @@ for a site on the manual unseal model (`trust.tpmUnseal.enable = false`). The
 
 ## One node at a time
 
+[`trust-ops cluster status`](tier1-cli.md#cluster-status) says whether OpenBao
+can lose a node: run it before each step.
+
 Three nodes survive the loss of one. Before touching a node, and again before
 touching the next, check that all three are back:
 
@@ -99,7 +102,10 @@ For a node whose hardware is lost. The other two must be unsealed.
    name unless set), set `bootstrapNode` to a surviving node in the site flake.
    A node built with no peers boots ready to be initialised as a second
    cluster instead of joining. The survivors need no restart.
-2. Remove the old member from both clusters, on a survivor:
+2. Remove the old member from both clusters, on a survivor. The `bao` command
+   needs the token of an admin declared as `operator`, from
+   `trust-ops bao login`
+   ([certificate logins](openbao-bootstrap.md#retiring-the-root-token)):
 
    ```sh
    bao operator raft remove-peer <node>

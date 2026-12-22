@@ -59,16 +59,24 @@
   node name with a second address (AAAA) stalls each connection to it. The
   `spire` database and role are still a manual day-0 step (`lab/trust-lab
   configure` scripts it for the dev lab only).
-- Node certificates (`trust.nodeCerts`): the `pki-infra` mount, roles and
-  policies have no ceremony tooling yet (the VM test sets them up, and `lab/trust-lab
-  configure` does in the dev lab). A failed
-  renewal is a failed unit; nothing alerts on it. The node client key that
+- OpenBao configuration: declared with `lib.mkBaoConfig`, applied and checked
+  by `trust-ops bao`; certificate logins and root token revocation
+  (`bao retire-root`, design 4.5 step 8) are tested by `trust-ops-e2e` with
+  software keys, the card login is not. Nothing runs `verify` on a schedule or
+  alerts on writes (design 7.5); the writer login `ci` is root in effect and who
+  holds it is not decided; there are no `bao-admin-*` roles, `pki-operators`,
+  Transit keys or quotas; making a new root token is a manual `curl` procedure;
+  the SPIRE database has no tooling.
+- `trust-ops cluster status` reads OpenBao only, on demand (tested by
+  `trust-ops-e2e` on one node); hosts, etcd, Patroni and SPIRE are checked by
+  the dev lab alone, and nothing runs either on a schedule.
+- Nodes are to pull and apply their own configuration; only the push by
+  `colmena` exists.
+- Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
-- The Tier 1 profile declares no OpenBao audit devices (design 7.7 wants two);
-  a site sets `trust.openbaoRoot.auditDevices` itself, before init.
-- Name constraints: the root sets them on the OpenBao intermediates, not yet on
-  the transport and admin CAs (design 4.1). The `pki-operators` intermediate has
-  no signing profile.
+- The Tier 1 profile's two audit devices are both files on the same node
+  (design 7.7); shipping one off the host is left to the site.
+- The `pki-operators` intermediate has no signing profile.
 - Transport certificates (`trust.nodeTls`): the keys are plain files (open item
   11 in design 10), nothing warns before the yearly expiry, a key cannot be
   rotated without removing it by hand, and a renewal needs an OpenBao restart.
@@ -127,10 +135,13 @@
   through it; no-cert and wrong-CA clients refused).
 - `openbao-operator-option`: passes (evaluation only — the operator listener is
   off by default, rendered as specified when enabled, asserted without a pool).
+- `bao-config`: passes (evaluation and one build — the identities of
+  `lib.mkBaoConfig`, and refusal of a CA certificate).
 - `trust-ops-e2e`: passes (host-side, no VM — the `trust-ops` CLI against a
   real OpenBao, in the baseline (no client certificate) and with the mTLS
   operator listener (the optional hardening, pinned certificate); wrapped init, encrypted artifacts,
-  stdin unseal, audit chain). Software client identity; the PIV-card signer is
+  stdin unseal, audit chain, certificate logins, root token retirement and a
+  new one by quorum). Software client identity; the PIV-card signer is
   not built.
 - `trust-ops-tier0-offline`: passes (host-side, no VM — no network crate in the
   offline binary's dependency closure). The binary's behaviour (pinned Tier 0

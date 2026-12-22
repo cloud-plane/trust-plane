@@ -55,6 +55,8 @@ pub enum Action {
     CardList,
     /// A card object was cleared (overwritten with nothing; PIV has no delete).
     CardClear,
+    /// A write to OpenBao's bootstrap configuration.
+    BaoConfigure,
     /// Operator enrolment step.
     Enroll,
     /// Node certificate CSR or issuance.

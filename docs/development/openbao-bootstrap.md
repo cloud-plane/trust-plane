@@ -75,47 +75,53 @@ Option A′); U's escrow stays offline media per design 4.5.
 
 ## What the node services need
 
-The Tier 1 nodes (`trust.nodeCerts`, `trust.spire`) expect this configuration,
-with the root token, before etcd, Patroni and SPIRE can start. `<host>` is each
-node's host name. Run it between steps 6 and 8.
+The Tier 1 nodes (`trust.nodeCerts`, `trust.spire`) expect this configuration
+before etcd, Patroni and SPIRE can start. Do it between steps 6 and 8. What
+OpenBao must hold is [declared in the site repository](#the-declared-configuration);
+every command takes the token on stdin, and the site options of
+[Operator unseal](../operator-unseal/) (`--site-dir`, `--node`):
 
-1. The two mounts and their intermediates. The keys stay in OpenBao; each
+```sh
+alias token='gpg --decrypt root-token.pgp'
+```
+
+1. Look at what is missing. `verify` changes nothing; for each object it says
+   why the nodes need it and which `bao` command makes it by hand:
+
+   ```sh
+   token | trust-ops bao verify
+   ```
+
+2. Make it. `apply` writes only what differs, then verifies again:
+
+   ```sh
+   token | trust-ops bao apply --actor <you>
+   ```
+
+   | Object                          | What it is                                                                     |
+   | ------------------------------- | ------------------------------------------------------------------------------ |
+   | mounts `pki-infra`, `pki-spire` | PKI engines; node certificates come from the first, SPIRE's CA from the second |
+   | auth `cert`                     | A node logs in with its transport certificate                                  |
+   | role `node-<host>`              | A certificate with that host name only, for seven days                         |
+   | role `spire-db-client`          | A certificate for `spire-server` only                                          |
+   | login `node-<host>`             | Common name `<host>`: may use its own role and `spire-db-client`               |
+   | login `spire-server`            | Any node: may use `pki-spire/root/sign-intermediate`                           |
+   | policy `bao-verify`             | Read access to everything `verify` compares, for the identity that runs it     |
+
+3. The intermediates. Each key is generated inside OpenBao and stays there; the
    request goes to Tier 0, which signs it with a
-   [`bao-intermediate` ticket](../tier0-cli/#the-openbao-intermediates):
+   [`bao-intermediate` ticket](../tier0-cli/#the-openbao-intermediates). The
+   ticket's `subject_cn` is the one `csr` prints. If the root ceremony set
+   `ca_names`, repeat them with `--organization`, `--unit` and `--country`:
 
    ```sh
-   for m in pki-infra pki-spire; do
-     bao secrets enable -path=$m -max-lease-ttl=8760h pki
-     bao write -field=csr $m/intermediate/generate/internal \
-       common_name="<root_of_trust> <env>-$m CA" key_type=ec key_bits=384 > $m.csr
-   done
-   # carry the requests to Tier 0, bring back issued/<ticket id>/chain.pem
-   bao write pki-infra/intermediate/set-signed certificate=@pki-infra.chain.pem
-   bao write pki-spire/intermediate/set-signed certificate=@pki-spire.chain.pem
+   token | trust-ops bao csr --mount pki-infra --actor <you> > pki-infra.csr
+   # Tier 0: trust-ops-tier0 ca sign; bring back issued/<ticket id>/chain.pem
+   token | trust-ops bao import-signed --mount pki-infra --actor <you> chain.pem
    ```
 
-2. One signing role per certificate the nodes ask for: `node-<host>` for each
-   node, and `spire-db-client` with `allowed_domains=spire-server`.
-
-   ```sh
-   bao write pki-infra/roles/node-<host> allowed_domains=<host> \
-     allow_bare_domains=true allow_subdomains=false allow_localhost=false \
-     allow_ip_sans=false key_type=ec key_bits=256 ttl=168h max_ttl=168h
-   ```
-
-3. Certificate logins, pinned to the transport CA:
-
-   | Name           | Common names   | Policy: `update` on                                    |
-   | -------------- | -------------- | ------------------------------------------------------ |
-   | `node-<host>`  | `<host>`       | `pki-infra/sign/node-<host>`, `…/sign/spire-db-client` |
-   | `spire-server` | all node names | `pki-spire/root/sign-intermediate`                     |
-
-   ```sh
-   bao auth enable cert
-   bao policy write node-<host> node-<host>.hcl
-   bao write auth/cert/certs/node-<host> certificate=@transport-ca.pem \
-     allowed_common_names=<host> token_policies=node-<host> token_ttl=15m
-   ```
+   Then the same for `pki-spire`. Commit both chains and name them in `issuers`:
+   until then `verify` reports the intermediates as unknown.
 
 4. The SPIRE database, once Patroni has a leader (on the leader):
 
@@ -124,7 +130,145 @@ node's host name. Run it between steps 6 and 8.
      -c 'CREATE ROLE spire LOGIN' -c 'CREATE DATABASE spire OWNER spire'
    ```
 
-`lab/trust-lab configure` does these steps in the [lab](../lab/).
+`lab/trust-lab configure` runs these steps in the [lab](../lab/).
+
+## Retiring the root token
+
+Declare who logs in, so that there is a way in without the root token:
+
+```nix
+identities = {
+  admins.alice = { certificate = ./pki/identities/alice.pem; operator = true; };
+  ci = ./pki/identities/ci.pem;
+  emergency = ./pki/identities/emergency.pem;
+};
+```
+
+Each certificate is a self-signed leaf with client authentication usage, pinned
+as it is; a CA is refused.
+
+| Login       | For                                       | May                                                                 | Token      |
+| ----------- | ----------------------------------------- | ------------------------------------------------------------------- | ---------- |
+| `<person>`  | a named admin, key on PIV 9a              | read what `verify` compares; with `operator`, look after Raft peers | 1 h (4 h)  |
+| `ci`        | applying the merged repository            | write mounts, auth methods, policies, roles, logins, PKI            | 15 min     |
+| `emergency` | sealed break-glass (design 7.4)           | everything                                                          | 1 h        |
+
+**`ci` is root in effect:** whoever writes policies can grant themselves
+anything. For now it is run by an operator who applies the merged repository;
+keep its key as you would the root token. Who else may hold it, and whether a
+quorum is needed per change, is not decided (design 7.5).
+
+`login` prints a token to be piped on. With a card it uses PIV 9a:
+
+```sh
+trust-ops bao login --as alice --card-serial 1234 | trust-ops bao verify
+trust-ops bao login --as ci --client-cert ci.pem --client-key ci.key \
+  | trust-ops bao apply --actor <you>
+```
+
+Then, once `verify` reports nothing:
+
+```sh
+{ token; echo
+  trust-ops bao login --as ci --client-cert ci.pem --client-key ci.key
+} | trust-ops bao retire-root --actor <you>
+```
+
+`retire-root` reads the root token and the writer's token, one per line, and
+revokes the root token only if OpenBao is as declared, the second token is not
+root and can write policies, and no other root token exists. There is no
+override. It checks the one writer it is given: log in once as `emergency` too,
+then seal that key.
+
+An admin is removed by removing the entry and running
+`apply --prune auth/cert/certs/<name>`. Tokens already issued live up to four
+hours.
+
+### A new root token
+
+A quorum of share holders can make one (design 7.4). The `api` listener allows
+this without a token. `bao operator generate-root` of OpenBao 2.7 does not use
+these endpoints and is answered `403`, so call them directly:
+
+```sh
+gr() { curl -sf --cacert root.pem "$BAO_ADDR/v1/sys/generate-root/$1" "${@:2}"; }
+attempt=$(gr attempt -X POST)          # keep .nonce and .otp
+nonce=$(jq -r .nonce <<<"$attempt")
+
+# each share holder, until the reply says "complete": true
+gpg --decrypt <you>.pgp | jq -Rc --arg nonce "$nonce" '{key: ., nonce: $nonce}' \
+  | gr update -d @- > reply.json
+
+# the token is .encoded_token XOR .otp
+encoded=$(jq -r .encoded_token reply.json)
+while (( ${#encoded} % 4 )); do encoded+="="; done
+mapfile -t x < <(base64 -d <<<"$encoded" | od -An -v -tu1 -w1)
+mapfile -t y < <(jq -r .otp <<<"$attempt" | tr -d '\n' | od -An -v -tu1 -w1)
+for i in "${!x[@]}"; do printf "\\$(printf %03o $(( x[i] ^ y[i] )))"; done
+```
+
+Revoke it when the task is done.
+
+## The declared configuration
+
+`lib.mkBaoConfig` renders what the root OpenBao must hold into `bao.json` of the
+site directory: the baseline above, derived from the fleet and its audit
+devices, plus what the site adds.
+
+```nix
+baoConfig = trust-plane.lib.mkBaoConfig {
+  inherit pkgs fleet;
+  transportCa = ./pki/transport-ca.pem;
+  issuers.pki-infra = ./pki/pki-infra.chain.pem;
+  issuers.pki-spire = ./pki/pki-spire.chain.pem;
+  modules = [
+    {
+      policies.operators = builtins.readFile ./policy/operators.hcl;
+      objects."auth/cert/certs/ci" = {
+        certificate = builtins.readFile ./pki/admin-ca.pem;
+        allowed_common_names = [ "ci" ];
+        token_policies = [ "bao-verify" ];
+      };
+    }
+  ];
+  committed = ./roster/bao.json;
+};
+# checks.x86_64-linux.bao-config = baoConfig.check;       the file is current
+# packages.x86_64-linux.write-bao-config = baoConfig.write;  renders it
+```
+
+A change is a reviewed commit of `bao.json` (design 7.5). The file is public:
+never put a secret in it, it is in the Nix store.
+Pass its digest from the signed commit as `--config-sha256` to `verify` and
+`apply`, so that a changed copy is refused; without it they warn and print the
+digest.
+
+`trust-ops bao verify` treats it as the whole truth and exits 2 on any finding:
+
+| Finding   | Meaning                                                                        |
+| --------- | ------------------------------------------------------------------------------ |
+| `missing` | Declared, not there                                                            |
+| `differs` | A declared setting is different, or one nobody declared is not at its default  |
+| `unknown` | Not declared: a mount, auth method, audit device, policy, role, login, group, quota, key, issuer, namespace, or an entity with policies of its own. Also anything of a type `verify` cannot inspect |
+
+The built-in engines and token authentication are not declared, but their
+settings must be at their defaults. On `pki` mounts the CRL and automatic tidy
+settings must be too, and the default issuer must be the declared intermediate.
+
+It inspects `pki` and `transit` mounts and `cert`, `approle`, `jwt`/`oidc` and
+`token` auth; any other type is a finding. It does **not** look at plugin
+registrations, `sys/config`, password policies, identity OIDC providers or MFA,
+or the settings of single issuers, and it cannot compare values OpenBao does not
+return.
+
+`apply` writes declared mounts, auth methods, policies and objects, and resets
+undeclared settings on them. It deletes only what is named, for example
+`--prune sys/policies/acl/old`; mounts, auth methods and audit devices are
+removed by hand. Audit devices come from OpenBao's server configuration and are
+only verified.
+
+`verify` is a check at one moment. Something added and removed between two runs
+is seen only in the audit log. Nothing runs it on a schedule yet.
 
 ## Operator-driven variant (model D)
 

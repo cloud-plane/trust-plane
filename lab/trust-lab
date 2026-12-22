@@ -599,6 +599,11 @@ def write_tier0_manifest():
         "envs": {
             "dev": {
                 "transport": {"threshold": 3, "holders": holders},
+                # what the transport CA may certify
+                "transport_names": {
+                    "dns_names": list(NODES),
+                    "ip_ranges": [f"{n['address']}/32" for n in NODES.values()],
+                },
                 # what the OpenBao intermediates may certify
                 "intermediates": {
                     "pki-infra": {"dns_names": [*NODES, "spire-server"]},
@@ -768,14 +773,55 @@ def root_token():
     return operator_gpg("bob", "--decrypt", pgp, capture_output=True).stdout.strip()
 
 
-def bao_call(method, path, body=None, missing_ok=False):
-    """Call `/v1/<path>` with the root token, on the first node that answers."""
+# Certificate logins of the site (design 7.3, 7.4). `alice` reads and looks
+# after Raft, `ci` writes the configuration, `emergency` is the break-glass.
+IDENTITIES = ("alice", "ci", "emergency")
+
+
+def make_identities():
+    """Software key and self-signed certificate per identity, and the public
+    halves in the site. Production keeps the keys on cards or in a secret store."""
+    keys = STATE / "identities"
+    keys.mkdir(mode=0o700, exist_ok=True)
+    (SITE / "pki" / "identities").mkdir(exist_ok=True)
+    for name in IDENTITIES:
+        cert, key = keys / f"{name}.pem", keys / f"{name}.key"
+        if not cert.exists():
+            run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                 "-nodes", "-days", "365", "-keyout", str(key), "-out", str(cert), "-subj", f"/CN={name}",
+                 "-addext", "basicConstraints=critical,CA:FALSE",
+                 "-addext", "extendedKeyUsage=clientAuth"], stderr=subprocess.DEVNULL)  # fmt: skip
+        shutil.copy(cert, SITE / "pki" / "identities" / cert.name)
+
+
+def root_retired():
+    return (STATE / "root-retired").exists()
+
+
+def login(name):
+    """A short-lived token of the identity `name`, from the first node that gives one."""
+    keys = STATE / "identities"
+    for node in NODES:
+        reply = trust_ops(
+            "bao", "login", "--node", node, "--as", name,
+            "--client-cert", str(keys / f"{name}.pem"), "--client-key", str(keys / f"{name}.key"),
+            check=False, capture_output=True,
+        )  # fmt: skip
+        if reply.returncode == 0:
+            return reply.stdout.strip()
+    die(f"no node lets {name} log in; last, {reply.stderr}")
+
+
+def bao_call(method, path, body=None):
+    """Call `/v1/<path>`, on the first node that answers: as the operator
+    `alice`, or with the root token while there is one."""
+    token = login("alice") if root_retired() else root_token()
     context = ssl.create_default_context(cafile=str(SITE / "pki" / "root.pem"))
     for node, v in NODES.items():
         request = urllib.request.Request(
             f"https://{v['address']}:8200/v1/{path}",
             data=None if body is None else json.dumps(body).encode(),
-            headers={"X-Vault-Token": root_token()},
+            headers={"X-Vault-Token": token},
             method=method,
         )
         try:
@@ -784,8 +830,6 @@ def bao_call(method, path, body=None, missing_ok=False):
                 reply = json.loads(text) if text else {}
                 return reply.get("data", reply)
         except urllib.error.HTTPError as error:
-            if error.code == 404 and missing_ok:
-                return None
             if error.code == 503:
                 failure = f"{node}: sealed"
                 continue
@@ -814,74 +858,82 @@ def unseal(args):
         if voters == sorted(NODES) or time.time() > deadline:
             break
         time.sleep(5)
-    for p in sorted(peers, key=lambda p: p["node_id"]):
-        log(f"raft: {p['node_id']} {'leader' if p['leader'] else 'follower'}{'' if p['voter'] else ', not a voter'}")
+    # Shown, not judged: a node not named here may still be sealed.
+    cluster_status()
     if voters != sorted(NODES):
         die("the Raft cluster does not have all three voters")
-    audit = sorted(bao_get("sys/audit"))
-    log(f"audit devices: {', '.join(audit) or 'none'}")
-    if len(audit) < 2:
+    if len(bao_get("sys/audit")) < 2:
         die("fewer than two audit devices; OpenBao creates them when the active node is unsealed with them configured")
 
 
 # --- services ----------------------------------------------------------------
 
 
-def intermediate(mount):
-    """An intermediate whose key never leaves OpenBao, signed by the offline root."""
-    if bao_call("LIST", f"{mount}/issuers", missing_ok=True):
+def bao(command, *args, node, **kwargs):
+    """`trust-ops bao <command>` with a token on stdin, shown as typed: the root
+    token while there is one, then `ci` to write and `alice` to read."""
+    shown = " ".join(["trust-ops bao", command, "--node", node, *map(str, args)])
+    if root_retired():
+        who = "alice" if command == "verify" else "ci"
+        source, token = f"trust-ops bao login --as {who}", login(who)
+    else:
+        source, token = "gpg --decrypt root-token.pgp", root_token()
+    log(f"$ {source} | {shown}")
+    return trust_ops("bao", command, "--node", node, *map(str, args), input=token, **kwargs)
+
+
+def retire_root(node):
+    """Revoke the root token once `ci` is proven to work (design 4.5 step 8),
+    and try the break-glass login once."""
+    if root_retired():
         return
-    cn = f"trust-lab dev-{mount} CA"
-    request = {"common_name": cn, "key_type": "ec", "key_bits": 384}
-    csr = STATE / f"{mount}.csr"
-    csr.write_text(bao_call("POST", f"{mount}/intermediate/generate/internal", request)["csr"].strip() + "\n")
-    log(f"{mount}: signing the intermediate with the offline root")
-    ticket = f"{mount}-{int(time.time())}"
-    issued = sign("root", ticket, csr, "bao-intermediate", cn, [], 365, mount=mount)
-    chain = (issued / "chain.pem").read_text()
-    bao_call("POST", f"{mount}/intermediate/set-signed", {"certificate": chain})
+    log(f"$ (root token; trust-ops bao login --as ci) | trust-ops bao retire-root --node {node}")
+    tokens = f"{root_token()}\n{login('ci')}\n"
+    trust_ops("bao", "retire-root", "--node", node, "--actor", "bob", input=tokens)
+    (STATE / "root-retired").write_text("")
+    trust_ops("bao", "verify", "--node", node, input=login("emergency"))
 
 
-def pki_role(name, common_name):
-    bao_call("POST", f"pki-infra/roles/{name}", {
-        "allowed_domains": [common_name],
-        "allow_bare_domains": True,
-        "allow_subdomains": False,
-        "allow_localhost": False,
-        "allow_ip_sans": False,
-        "key_type": "ec",
-        "key_bits": 256,
-        "ttl": "168h",
-        "max_ttl": "168h",
-    })  # fmt: skip
-
-
-def cert_login(name, common_names, paths, **extra):
-    """A policy to update `paths`, for holders of these transport certificates."""
-    policy = "".join(f'path "{p}" {{ capabilities = ["update"] }}\n' for p in paths)
-    bao_call("PUT", f"sys/policies/acl/{name}", {"policy": policy})
-    bao_call("POST", f"auth/cert/certs/{name}", {
-        "certificate": (CEREMONY / "ca" / "dev-transport" / "ca.crt.pem").read_text(),
-        "allowed_common_names": common_names,
-        "token_policies": [name],
-        **extra,
-    })  # fmt: skip
+def write_bao_config():
+    """Render what OpenBao must hold into the site, as `lib.mkBaoConfig` derives it."""
+    shutil.copy(CEREMONY / "ca" / "dev-transport" / "ca.crt.pem", SITE / "pki" / "transport-ca.pem")
+    for mount in ("pki-infra", "pki-spire"):
+        issued = sorted(CEREMONY.rglob(f"issued/{mount}-*/chain.pem"), key=lambda p: p.stat().st_mtime)
+        if issued:
+            shutil.copy(issued[-1], SITE / "pki" / f"{mount}.chain.pem")
+    make_identities()
+    ROSTER.mkdir(exist_ok=True)
+    (ROSTER / "bao.json").touch()
+    writer = nix_build("packages.x86_64-linux.write-bao-config")
+    run([f"{writer}/bin/write-bao-config", str(ROSTER)], stdout=subprocess.DEVNULL)
+    nix_build("checks.x86_64-linux.bao-config")
 
 
 def configure_openbao():
-    mounts = bao_call("GET", "sys/mounts")
+    """Declare, apply and verify OpenBao with the commands production uses."""
+    node = next(n for n in NODES if seal_status(n)["sealed"] == "false")
+    write_bao_config()
+    # exit 2: intermediates that are not there yet, or not declared yet
+    applied = bao("apply", "--actor", "bob", node=node, check=False)
+    if applied.returncode not in (0, 2):
+        die("bao apply failed")
     for mount in ("pki-infra", "pki-spire"):
-        if f"{mount}/" not in mounts:
-            bao_call("POST", f"sys/mounts/{mount}", {"type": "pki", "config": {"max_lease_ttl": "8760h"}})
-        intermediate(mount)
-    if "cert/" not in bao_call("GET", "sys/auth"):
-        bao_call("POST", "sys/auth/cert", {"type": "cert"})
-    pki_role("spire-db-client", "spire-server")
-    for node in NODES:
-        pki_role(f"node-{node}", node)
-        paths = [f"pki-infra/sign/node-{node}", "pki-infra/sign/spire-db-client"]
-        cert_login(f"node-{node}", [node], paths, token_ttl="15m")
-    cert_login("spire-server", list(NODES), ["pki-spire/root/sign-intermediate"])
+        csr = STATE / f"{mount}.csr"
+        request = bao("csr", "--actor", "bob", "--mount", mount, node=node, check=False,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # fmt: skip
+        if "already has its intermediate" in request.stderr:
+            continue
+        if request.returncode == 0:
+            csr.write_text(request.stdout)
+        elif "waiting for its certificate" not in request.stderr or not csr.exists():
+            die(f"{mount}: no request\n{request.stderr}")
+        log(f"{mount}: signing the intermediate with the offline root")
+        cn = f"trust-lab dev-{mount} CA"
+        issued = sign("root", f"{mount}-{int(time.time())}", csr, "bao-intermediate", cn, [], 365, mount=mount)
+        bao("import-signed", "--actor", "bob", "--mount", mount, issued / "chain.pem", node=node)
+    write_bao_config()
+    bao("verify", node=node)
+    retire_root(node)
 
 
 def wait_until(what, check, timeout=600):
@@ -945,6 +997,16 @@ def configure(args):
         log(f"{node}: SPIRE server healthy")
 
 
+def cluster_status():
+    """`trust-ops cluster status`, as `alice`; as root before there are logins."""
+    if root_retired():
+        source, token = "trust-ops bao login --as alice", login("alice")
+    else:
+        source, token = "gpg --decrypt root-token.pgp", root_token()
+    log(f"$ {source} | trust-ops cluster status")
+    return trust_ops("cluster", "status", input=token, check=False)
+
+
 def verify(args):
     failed = []
 
@@ -964,9 +1026,7 @@ def verify(args):
         units = on_node(node, "systemctl --failed --plain --no-legend", stdout=subprocess.PIPE).stdout.split("\n")
         broken = [u.split()[0] for u in units if u.strip()]
         check(f"{node}: no failed units{': ' + ', '.join(broken) if broken else ''}", not broken)
-    peers = raft_peers()
-    check("Raft: three voters", sorted(p["node_id"] for p in peers if p["voter"]) == sorted(NODES))
-    check("OpenBao: two audit devices", len(bao_get("sys/audit")) >= 2)
+    check("OpenBao: cluster status", cluster_status().returncode == 0)
     check("etcd: three healthy members", etcd_healthy())
     check("Patroni: a leader and two streaming replicas", bool(patroni_leader()))
     if failed:

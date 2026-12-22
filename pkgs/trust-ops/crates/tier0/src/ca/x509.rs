@@ -12,7 +12,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use der::asn1::{BitString, Ia5String, OctetString};
 use der::{Any, Decode, Encode, Sequence};
 use sha2::{Digest, Sha256};
+use std::net::IpAddr;
 use x509_cert::ext::Extension;
+
 use x509_cert::ext::pkix::constraints::name::GeneralSubtree;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{
@@ -293,34 +295,43 @@ impl Profile {
     }
 }
 
-/// What a [`Profile::BaoIntermediate`] certificate may certify.
+/// What a CA certificate the root signs may certify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Constraints {
     /// `pki-infra`: these DNS names.
     Infra(Vec<String>),
     /// `pki-spire`: this SPIFFE trust domain.
     Spire(String),
+    /// The transport CA: the Tier 1 nodes' names and address ranges.
+    Transport(Vec<String>, Vec<(IpAddr, u8)>),
+    /// The admin CA: operator certificates carry no network name.
+    Admin,
 }
 
 /// The host no URI may have but it: RFC 2606 reserves `.invalid`.
 const NO_URI_HOST: &str = "uri.invalid";
 
+/// The one DNS subtree a CA may have that certifies no DNS name.
+const NO_DNS_NAME: &str = "invalid";
+
 impl Constraints {
     /// How many CAs may follow below: SPIRE makes its own below `pki-spire`.
     fn path_len(&self) -> u8 {
         match self {
-            Self::Infra(_) => 0,
             Self::Spire(_) => 1,
+            Self::Infra(_) | Self::Transport(..) | Self::Admin => 0,
         }
     }
 
     /// The extension. RFC 5280 restricts only the name types listed, so each
-    /// intermediate lists DNS names and URIs and excludes every address: a
-    /// type left out would be unrestricted.
+    /// CA lists DNS names, URIs and addresses: a type left out would be
+    /// unrestricted.
     fn name_constraints(&self) -> Result<NameConstraints, X509Error> {
-        let (dns, uri) = match self {
-            Self::Infra(names) => (names.clone(), NO_URI_HOST),
-            Self::Spire(domain) => (vec![domain.clone()], domain.as_str()),
+        let (dns, uri, ranges) = match self {
+            Self::Infra(names) => (names.clone(), NO_URI_HOST, [].as_slice()),
+            Self::Spire(domain) => (vec![domain.clone()], domain.as_str(), [].as_slice()),
+            Self::Transport(names, ranges) => (names.clone(), NO_URI_HOST, ranges.as_slice()),
+            Self::Admin => (vec![NO_DNS_NAME.to_owned()], NO_URI_HOST, [].as_slice()),
         };
         let subtree = |base| GeneralSubtree {
             base,
@@ -334,19 +345,41 @@ impl Constraints {
         permitted.push(subtree(GeneralName::UniformResourceIdentifier(
             Ia5String::new(uri)?,
         )));
-        // address and mask, both all zero: every IPv4, every IPv6 address
+        for (address, prefix) in ranges {
+            permitted.push(subtree(GeneralName::IpAddress(OctetString::new(
+                address_and_mask(*address, *prefix),
+            )?)));
+        }
+        // a family with no permitted range is excluded whole: address and
+        // mask both all zero
         let mut excluded = Vec::new();
-        for len in [8, 32] {
-            excluded.push(subtree(GeneralName::IpAddress(OctetString::new(vec![
-                0;
-                len
-            ])?)));
+        for (len, v4) in [(8, true), (32, false)] {
+            if !ranges.iter().any(|(a, _)| a.is_ipv4() == v4) {
+                excluded.push(subtree(GeneralName::IpAddress(OctetString::new(vec![
+                    0;
+                    len
+                ])?)));
+            }
         }
         Ok(NameConstraints {
             permitted_subtrees: Some(permitted),
-            excluded_subtrees: Some(excluded),
+            excluded_subtrees: (!excluded.is_empty()).then_some(excluded),
         })
     }
+}
+
+/// An address range as a name constraint spells it: address, then mask.
+fn address_and_mask(address: IpAddr, prefix: u8) -> Vec<u8> {
+    let mut out = match address {
+        IpAddr::V4(a) => a.octets().to_vec(),
+        IpAddr::V6(a) => a.octets().to_vec(),
+    };
+    let len = out.len();
+    out.extend((0..len).map(|i| {
+        let bits = usize::from(prefix).saturating_sub(8 * i).min(8);
+        !(0xffu8.checked_shr(bits as u32).unwrap_or(0))
+    }));
+    out
 }
 
 /// The signer's own certificate, as far as issuing needs it.
@@ -513,7 +546,7 @@ pub fn verify(point: &[u8], message: &[u8], signature: &[u8]) -> Result<(), ()> 
 
 /// A subject alternative name from a ticket: an IP address or a plain DNS name.
 pub fn general_name(entry: &str) -> Result<GeneralName, X509Error> {
-    if let Ok(ip) = entry.parse::<std::net::IpAddr>() {
+    if let Ok(ip) = entry.parse::<IpAddr>() {
         return Ok(ip.into());
     }
     let labels_ok = !entry.is_empty()
@@ -547,7 +580,7 @@ pub struct IssueParams<'a> {
     pub subject_point: &'a [u8],
     /// Subject alternative names (the `node` profile only).
     pub sans: &'a [String],
-    /// Name constraints (the `bao-intermediate` profile only).
+    /// Name constraints (the `sub-ca` and `bao-intermediate` profiles).
     pub constraints: Option<&'a Constraints>,
     /// 20 random bytes, top bit cleared by the caller.
     pub serial: [u8; 20],
@@ -587,6 +620,8 @@ fn profile_extensions(
             extensions.push(extension(NAME_CONSTRAINTS, true, &c.name_constraints()?)?);
         }
         Profile::SubCa => {
+            let c = constraints
+                .ok_or_else(|| X509Error::Encode("a sub-CA needs its name constraints".into()))?;
             extensions.push(extension(
                 BASIC_CONSTRAINTS,
                 true,
@@ -600,6 +635,7 @@ fn profile_extensions(
                 true,
                 &KeyUsage(KeyUsages::KeyCertSign | KeyUsages::CRLSign),
             )?);
+            extensions.push(extension(NAME_CONSTRAINTS, true, &c.name_constraints()?)?);
         }
         Profile::Node | Profile::Operator => {
             extensions.push(extension(
@@ -921,7 +957,7 @@ mod tests {
                         .into_iter()
                         .filter(|_| profile == Profile::Node)
                         .collect::<Vec<_>>(),
-                    constraints: None,
+                    constraints: (profile == Profile::SubCa).then_some(&Constraints::Admin),
                     serial: [0x23; 20],
                     not_before: NOW,
                     days: 30,
@@ -1026,7 +1062,7 @@ mod tests {
                 subject_cn: "subject",
                 subject_point: csr_key.public_point(),
                 sans: &sans,
-                constraints: None,
+                constraints: (profile == Profile::SubCa).then_some(&Constraints::Admin),
                 serial: [0x22; 20],
                 not_before: NOW,
                 days: 30,
@@ -1065,7 +1101,13 @@ mod tests {
         assert_eq!(ku.0, KeyUsages::KeyCertSign | KeyUsages::CRLSign);
         assert_eq!(
             ext_ids(&cert),
-            ["2.5.29.19", "2.5.29.15", "2.5.29.14", "2.5.29.35"]
+            [
+                "2.5.29.19",
+                "2.5.29.15",
+                "2.5.29.30",
+                "2.5.29.14",
+                "2.5.29.35"
+            ]
         );
         assert_eq!(cert.tbs_certificate().issuer(), &issuer.subject);
         verify(
@@ -1167,7 +1209,7 @@ mod tests {
                 subject_cn: "subject",
                 subject_point: point,
                 sans: &["n.example.test".to_owned()],
-                constraints: None,
+                constraints: (profile == Profile::SubCa).then_some(&Constraints::Admin),
                 serial: [0x22; 20],
                 not_before: NOW,
                 days: 30,
