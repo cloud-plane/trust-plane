@@ -88,7 +88,7 @@ Rules of thumb:
 ## Installing a node
 
 A tier1 node has an encrypted root (`trust.diskEncryption`). The installer
-creates it; there is no in-place conversion. The [dev lab](../lab/) runs these
+creates it; there is no in-place conversion. The [dev lab](lab/index.md) runs these
 steps on virtual machines, with a key file in place of the passphrase prompt and
 a prebuilt system; real hardware has not been tried.
 

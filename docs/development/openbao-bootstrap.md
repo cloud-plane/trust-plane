@@ -130,7 +130,7 @@ alias token='gpg --decrypt root-token.pgp'
      -c 'CREATE ROLE spire LOGIN' -c 'CREATE DATABASE spire OWNER spire'
    ```
 
-`lab/trust-lab configure` runs these steps in the [lab](../lab/).
+`lab/trust-lab configure` runs these steps in the [lab](lab/index.md).
 
 ## Retiring the root token
 
