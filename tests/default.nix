@@ -56,4 +56,8 @@ in
   # independent tools: openssl on the certificate and the CSR, gpg on the
   # wrapped shares. Host-side, no VM.
   trust-ops-tier0-ca = import ./trust-ops-tier0-ca.nix { inherit pkgs; };
+
+  # Spike: Tier 0 share storage and decryption on the OpenPGP applet alone,
+  # over Nitrokey's applet as a virtual card (design 4.1, 12.7).
+  openpgp-vpcd = import ./openpgp-vpcd args;
 }
