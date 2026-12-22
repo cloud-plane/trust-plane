@@ -11,9 +11,12 @@ use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use serde_json::Value;
+use trust_ops_core::secret::Secret;
 use zeroize::Zeroizing;
 
 use crate::BaoError;
+use crate::api::api_error;
 use crate::http::{MAX_RESPONSE, Response, parse_response};
 use crate::tls::{ClientIdentity, client_config};
 
@@ -143,6 +146,46 @@ impl Client {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Response, BaoError> {
+        self.send(method, path, body, None, timeout)
+    }
+
+    /// One request with a token, and the `data` of its answer. `Ok(None)` is a
+    /// 404: there is no such thing.
+    ///
+    /// # Errors
+    /// On a token that is not one line of text, on connection, TLS or HTTP
+    /// failures, and on any other status.
+    pub fn authed(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        token: &Secret,
+    ) -> Result<Option<Value>, BaoError> {
+        let token = std::str::from_utf8(token.expose())
+            .ok()
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or_else(|| BaoError::Ceremony("that is not an OpenBao token".into()))?;
+        let response = self.send(method, path, body, Some(token), IO_TIMEOUT)?;
+        match response.status {
+            404 => Ok(None),
+            204 => Ok(Some(Value::Null)),
+            200 => {
+                let mut value: Value = serde_json::from_slice(&response.body)?;
+                Ok(Some(value.get_mut("data").map_or(Value::Null, Value::take)))
+            }
+            _ => Err(api_error(&response)),
+        }
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Response, BaoError> {
         let addr = (self.endpoint.host.as_str(), self.endpoint.port)
             .to_socket_addrs()?
             .next()
@@ -164,6 +207,11 @@ impl Client {
             )
             .as_bytes(),
         );
+        if let Some(t) = token {
+            req.extend_from_slice(b"X-Vault-Token: ");
+            req.extend_from_slice(t.as_bytes());
+            req.extend_from_slice(b"\r\n");
+        }
         if let Some(b) = body {
             req.extend_from_slice(
                 format!(

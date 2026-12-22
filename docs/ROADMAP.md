@@ -59,10 +59,12 @@
   node name with a second address (AAAA) stalls each connection to it. The
   `spire` database and role are still a manual day-0 step (`lab/trust-lab
   configure` scripts it for the dev lab only).
-- Node certificates (`trust.nodeCerts`): the `pki-infra` mount, roles and
-  policies have no ceremony tooling yet (the VM test sets them up, and `lab/trust-lab
-  configure` does in the dev lab). A failed
-  renewal is a failed unit; nothing alerts on it. The node client key that
+- OpenBao configuration: declared with `lib.mkBaoConfig`, applied and checked
+  by `trust-ops bao` (tested by `trust-ops-e2e`). Nothing runs `verify` on a
+  schedule or alerts on writes (design 7.5); the baseline has no CI login, admin
+  roles, `pki-operators`, Transit keys or quotas; the SPIRE database and root
+  token revocation (design 4.5 steps 7 and 8) have no tooling.
+- Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - The Tier 1 profile's two audit devices are both files on the same node
   (design 7.7); shipping one off the host is left to the site.

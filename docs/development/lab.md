@@ -184,8 +184,11 @@ lab/trust-lab unseal trust-node-02
 | ------------------------- | -------------------------------------------------------------------------------------- |
 | `lab/trust-lab configure` | [What the node services need](openbao-bootstrap.md#what-the-node-services-need). |
 
-Mounts `pki-infra` and `pki-spire`, has the offline root sign their
-intermediates, adds the roles and certificate logins, lets each node fetch its
+Renders the [declared configuration](openbao-bootstrap.md#the-declared-configuration)
+into the site, then runs
+[`trust-ops bao`](openbao-bootstrap.md#what-the-node-services-need), printing each
+command: `apply`, the `pki-infra` and `pki-spire` intermediates signed by the
+offline root, and `verify`. Then it lets each node fetch its
 certificates, creates the SPIRE database on the Patroni leader and waits for the
 three SPIRE servers. It can be run again.
 

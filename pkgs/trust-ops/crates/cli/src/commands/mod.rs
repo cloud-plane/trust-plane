@@ -8,6 +8,7 @@
 //! and setup shared by the commands that talk to OpenBao.
 
 pub mod audit;
+pub mod bao;
 pub mod ceremony;
 pub mod connect;
 pub mod node;

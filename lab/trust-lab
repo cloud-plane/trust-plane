@@ -773,7 +773,7 @@ def root_token():
     return operator_gpg("bob", "--decrypt", pgp, capture_output=True).stdout.strip()
 
 
-def bao_call(method, path, body=None, missing_ok=False):
+def bao_call(method, path, body=None):
     """Call `/v1/<path>` with the root token, on the first node that answers."""
     context = ssl.create_default_context(cafile=str(SITE / "pki" / "root.pem"))
     for node, v in NODES.items():
@@ -789,8 +789,6 @@ def bao_call(method, path, body=None, missing_ok=False):
                 reply = json.loads(text) if text else {}
                 return reply.get("data", reply)
         except urllib.error.HTTPError as error:
-            if error.code == 404 and missing_ok:
-                return None
             if error.code == 503:
                 failure = f"{node}: sealed"
                 continue
@@ -832,61 +830,51 @@ def unseal(args):
 # --- services ----------------------------------------------------------------
 
 
-def intermediate(mount):
-    """An intermediate whose key never leaves OpenBao, signed by the offline root."""
-    if bao_call("LIST", f"{mount}/issuers", missing_ok=True):
-        return
-    cn = f"trust-lab dev-{mount} CA"
-    request = {"common_name": cn, "key_type": "ec", "key_bits": 384}
-    csr = STATE / f"{mount}.csr"
-    csr.write_text(bao_call("POST", f"{mount}/intermediate/generate/internal", request)["csr"].strip() + "\n")
-    log(f"{mount}: signing the intermediate with the offline root")
-    ticket = f"{mount}-{int(time.time())}"
-    issued = sign("root", ticket, csr, "bao-intermediate", cn, [], 365, mount=mount)
-    chain = (issued / "chain.pem").read_text()
-    bao_call("POST", f"{mount}/intermediate/set-signed", {"certificate": chain})
+def bao(command, *args, node, **kwargs):
+    """`trust-ops bao <command>` with the root token on stdin, shown as typed."""
+    shown = " ".join(["trust-ops bao", command, "--node", node, *map(str, args)])
+    log(f"$ gpg --decrypt root-token.pgp | {shown}")
+    return trust_ops("bao", command, "--node", node, *map(str, args), input=root_token(), **kwargs)
 
 
-def pki_role(name, common_name):
-    bao_call("POST", f"pki-infra/roles/{name}", {
-        "allowed_domains": [common_name],
-        "allow_bare_domains": True,
-        "allow_subdomains": False,
-        "allow_localhost": False,
-        "allow_ip_sans": False,
-        "key_type": "ec",
-        "key_bits": 256,
-        "ttl": "168h",
-        "max_ttl": "168h",
-    })  # fmt: skip
-
-
-def cert_login(name, common_names, paths, **extra):
-    """A policy to update `paths`, for holders of these transport certificates."""
-    policy = "".join(f'path "{p}" {{ capabilities = ["update"] }}\n' for p in paths)
-    bao_call("PUT", f"sys/policies/acl/{name}", {"policy": policy})
-    bao_call("POST", f"auth/cert/certs/{name}", {
-        "certificate": (CEREMONY / "ca" / "dev-transport" / "ca.crt.pem").read_text(),
-        "allowed_common_names": common_names,
-        "token_policies": [name],
-        **extra,
-    })  # fmt: skip
+def write_bao_config():
+    """Render what OpenBao must hold into the site, as `lib.mkBaoConfig` derives it."""
+    shutil.copy(CEREMONY / "ca" / "dev-transport" / "ca.crt.pem", SITE / "pki" / "transport-ca.pem")
+    for mount in ("pki-infra", "pki-spire"):
+        issued = sorted(CEREMONY.rglob(f"issued/{mount}-*/chain.pem"), key=lambda p: p.stat().st_mtime)
+        if issued:
+            shutil.copy(issued[-1], SITE / "pki" / f"{mount}.chain.pem")
+    ROSTER.mkdir(exist_ok=True)
+    (ROSTER / "bao.json").touch()
+    writer = nix_build("packages.x86_64-linux.write-bao-config")
+    run([f"{writer}/bin/write-bao-config", str(ROSTER)], stdout=subprocess.DEVNULL)
+    nix_build("checks.x86_64-linux.bao-config")
 
 
 def configure_openbao():
-    mounts = bao_call("GET", "sys/mounts")
+    """Declare, apply and verify OpenBao with the commands production uses."""
+    node = next(n for n in NODES if seal_status(n)["sealed"] == "false")
+    write_bao_config()
+    # exit 2: intermediates that are not there yet, or not declared yet
+    applied = bao("apply", "--actor", "bob", node=node, check=False)
+    if applied.returncode not in (0, 2):
+        die("bao apply failed")
     for mount in ("pki-infra", "pki-spire"):
-        if f"{mount}/" not in mounts:
-            bao_call("POST", f"sys/mounts/{mount}", {"type": "pki", "config": {"max_lease_ttl": "8760h"}})
-        intermediate(mount)
-    if "cert/" not in bao_call("GET", "sys/auth"):
-        bao_call("POST", "sys/auth/cert", {"type": "cert"})
-    pki_role("spire-db-client", "spire-server")
-    for node in NODES:
-        pki_role(f"node-{node}", node)
-        paths = [f"pki-infra/sign/node-{node}", "pki-infra/sign/spire-db-client"]
-        cert_login(f"node-{node}", [node], paths, token_ttl="15m")
-    cert_login("spire-server", list(NODES), ["pki-spire/root/sign-intermediate"])
+        csr = STATE / f"{mount}.csr"
+        request = bao("csr", "--actor", "bob", "--mount", mount, node=node, check=False,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # fmt: skip
+        if "already has its intermediate" in request.stderr:
+            continue
+        if request.returncode == 0:
+            csr.write_text(request.stdout)
+        elif "waiting for its certificate" not in request.stderr or not csr.exists():
+            die(f"{mount}: no request\n{request.stderr}")
+        log(f"{mount}: signing the intermediate with the offline root")
+        cn = f"trust-lab dev-{mount} CA"
+        issued = sign("root", f"{mount}-{int(time.time())}", csr, "bao-intermediate", cn, [], 365, mount=mount)
+        bao("import-signed", "--actor", "bob", "--mount", mount, issued / "chain.pem", node=node)
+    write_bao_config()
+    bao("verify", node=node)
 
 
 def wait_until(what, check, timeout=600):

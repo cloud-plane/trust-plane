@@ -59,7 +59,7 @@ pub struct InitResponse {
     pub root_token: String,
 }
 
-fn api_error(resp: &Response) -> BaoError {
+pub(crate) fn api_error(resp: &Response) -> BaoError {
     #[derive(Deserialize)]
     struct Errors {
         #[serde(default)]

@@ -70,6 +70,25 @@ let
       certs.alice = ./fixtures/operator-trust/alice.pem;
     };
   };
+  # The configuration of the baseline node's OpenBao, through `lib.mkBaoConfig`.
+  # The CA and the audit paths exist only at run time, so the script fills them in.
+  baoConfig = self.lib.mkBaoConfig {
+    inherit pkgs;
+    fleet = {
+      names = [ "node-02" ];
+      nixosConfigurations.node-02.config.trust.openbaoRoot.auditDevices = [
+        {
+          name = "file-1";
+          filePath = "audit-1.log";
+        }
+        {
+          name = "file-2";
+          filePath = "audit-2.log";
+        }
+      ];
+    };
+    transportCa = "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----";
+  };
   inventory = self.lib.mkInventory {
     inherit pkgs fleet;
     rootOfTrust = "e2e";
@@ -332,6 +351,8 @@ let
     }
     api_addr = "https://127.0.0.1:18300"
     cluster_addr = "https://127.0.0.1:18301"
+    audit "file" "file-1" { options { file_path = "$WORK/audit-1.log" } }
+    audit "file" "file-2" { options { file_path = "$WORK/audit-2.log" } }
     EOT
     "$BAO" server -config=bao2.hcl >server2.log 2>&1 &
     SRV2=$!
@@ -346,7 +367,8 @@ let
     "$TO" node seal-status --manifest base.json --node node-02 \
       | grep -q 'initialized=false sealed=true'
     "$TO" ceremony init --manifest base.json --node node-02 \
-      --audit-dir audit-base --actor alice --out-dir artifacts-base >/dev/null
+      --audit-dir audit-base --actor alice --out-dir artifacts-base \
+      --root-token-recipient op1 >/dev/null
     for i in 1 2 3; do test -s artifacts-base/op$i.pgp; done
     if "$TO" ceremony init --manifest base.json --node node-02 \
       --audit-dir audit-base --actor alice --out-dir artifacts-base2 2>base2.err; then
@@ -365,6 +387,130 @@ let
     grep -q '"identity_kind":"none"' audit-base/*.jsonl
     if grep -q 'client_cert_sha256' audit-base/*.jsonl; then echo "FAIL: baseline audit records a client certificate"; exit 1; fi
 
+    echo "== configuration: all missing, apply, nothing to report =="
+    token() { GNUPGHOME="$WORK/op1" "$GPG" --batch --quiet --pinentry-mode loopback \
+      --passphrase "" --decrypt artifacts-base/root-token.pgp 2>/dev/null; }
+    bo() { cmd=$1; shift; token | "$TO" bao "$cmd" --manifest base.json --node node-02 "$@"; }
+    audited() { cmd=$1; shift; bo "$cmd" --audit-dir audit-base --actor alice "$@"; }
+    applied() { audited apply --config bao.json "$@"; }
+    check() { rc=0; bo verify --config bao.json >verify.out 2>verify.err || rc=$?; }
+    # what lib.mkBaoConfig renders for the node, with this run's CA and paths
+    "$JQ" --rawfile ca transport.pem --arg dir "$WORK" '
+      (.objects[] | select(has("certificate")) | .certificate) = ($ca | rtrimstr("\n"))
+      | .audit |= with_entries(.value.file_path = "\($dir)/\(.key | sub("file"; "audit")).log")
+    ' ${baoConfig.file} >bao.json
+    # the standby-free single node answers once it has taken over
+    up=0
+    for _ in $(seq 1 60); do
+      check; [ "$rc" = 2 ] && { up=1; break; }
+      sleep 1
+    done
+    [ "$up" = 1 ] || { cat verify.err; exit 1; }
+    cat verify.out
+    grep -q '^missing sys/mounts/pki-infra' verify.out
+    grep -q 'bao secrets enable -path=pki-infra -max-lease-ttl=8760h pki' verify.out
+    if grep -q '^unknown' verify.out; then echo "FAIL: a fresh OpenBao has unknowns"; exit 1; fi
+    applied >apply.out || { cat apply.out; exit 1; }
+    check
+    [ "$rc" = 0 ] || { cat verify.out; exit 1; }
+    if echo not-the-token | "$TO" bao verify --manifest base.json --node node-02 \
+      --config bao.json >/dev/null 2>bad.err; then
+      echo "FAIL: a wrong token was accepted"; exit 1; fi
+    grep -q '403' bad.err
+
+    API=https://127.0.0.1:18300/v1
+    api() { # method, path, [body]
+      "$CURL" -sf --cacert transport.pem -X "$1" -H "X-Vault-Token: $(token)" \
+        ''${3:+-d "$3"} "$API/$2"
+    }
+
+    echo "== the verifying identity reads everything and changes nothing =="
+    reader=$(api POST auth/token/create '{"policies":["bao-verify"],"no_default_policy":true}' \
+      | "$JQ" -r .auth.client_token)
+    echo "$reader" | "$TO" bao verify --manifest base.json --node node-02 --config bao.json \
+      >reader.out || { cat reader.out; exit 1; }
+    [ "$("$CURL" -s -o /dev/null -w '%{http_code}' --cacert transport.pem \
+      -H "X-Vault-Token: $reader" -X PUT -d '{"policy":""}' "$API/sys/policies/acl/x")" = 403 ]
+
+    echo "== closed world: what nobody declared is found, and only named things go =="
+    api POST sys/policies/acl/backdoor '{"policy":"path \"*\" { capabilities = [\"sudo\"] }"}'
+    api POST auth/cert/certs/backdoor \
+      "$("$JQ" -n --rawfile c transport.pem '{certificate:$c, token_policies:["backdoor"]}')"
+    api POST sys/mounts/hidden '{"type":"kv"}'
+    api POST pki-infra/roles/node-node-02 \
+      "$("$JQ" -c '.objects["pki-infra/roles/node-node-02"] + {allow_subdomains: true}' bao.json)"
+    check
+    [ "$rc" = 2 ]
+    cat verify.out
+    grep -q '^unknown sys/policies/acl/backdoor' verify.out
+    grep -q '^unknown auth/cert/certs/backdoor' verify.out
+    grep -q '^unknown sys/mounts/hidden' verify.out
+    grep -q '^differs pki-infra/roles/node-node-02 (allow_subdomains)' verify.out
+    # a plain apply puts settings back and deletes nothing
+    rc=0; applied >apply.out || rc=$?
+    [ "$rc" = 2 ]
+    check
+    if grep -q '^differs' verify.out; then echo "FAIL: not put back"; exit 1; fi
+    grep -q '^unknown sys/policies/acl/backdoor' verify.out
+    if applied --prune sys/mounts/hidden >/dev/null 2>&1; then
+      echo "FAIL: pruned a mount"; exit 1; fi
+    rc=0; applied --prune auth/cert/certs/backdoor --prune sys/policies/acl/backdoor \
+      >apply.out || rc=$?
+    [ "$rc" = 2 ]
+    api DELETE sys/mounts/hidden
+    check
+    [ "$rc" = 0 ] || { cat verify.out; exit 1; }
+
+    echo "== intermediates: key inside OpenBao, signed outside, imported =="
+    printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > int.ext
+    for m in pki-infra pki-spire; do
+      audited csr --mount "$m" >"$m.csr"
+      if audited csr --mount "$m" >/dev/null 2>again.err; then
+        echo "FAIL: a second key over a waiting one"; exit 1; fi
+      grep -q 'waiting for its certificate' again.err
+      "$OPENSSL" req -in "$m.csr" -noout -subject -nameopt RFC2253 | grep -q "CN=e2e dev-$m CA"
+      # the transport CA stands in for the offline root
+      "$OPENSSL" x509 -req -in "$m.csr" -CA transport.pem -CAkey transport.key \
+        -CAcreateserial -days 10 -extfile int.ext -out "$m.pem" 2>/dev/null
+      cat "$m.pem" transport.pem > "$m.chain.pem"
+      audited import-signed --mount "$m" "$m.chain.pem"
+    done
+    # an intermediate nobody declared is a finding until its chain is pinned
+    check
+    [ "$rc" = 2 ]
+    grep -q '^unknown pki-infra/issuer/' verify.out
+    "$JQ" --rawfile i pki-infra.chain.pem --rawfile s pki-spire.chain.pem \
+      '.issuers = {"pki-infra": $i, "pki-spire": $s}' bao.json >pinned.json
+    mv pinned.json bao.json
+    check
+    [ "$rc" = 0 ] || { cat verify.out; exit 1; }
+
+    echo "== a node logs in with its transport certificate and gets its own name =="
+    "$OPENSSL" req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout node.key -out node.csr -subj "/CN=node-02" 2>/dev/null
+    printf 'extendedKeyUsage=clientAuth\n' > node.ext
+    "$OPENSSL" x509 -req -in node.csr -CA transport.pem -CAkey transport.key \
+      -CAcreateserial -days 10 -extfile node.ext -out node.pem 2>/dev/null
+    login=$("$CURL" -sf --cacert transport.pem --cert node.pem --key node.key \
+      -d '{"name":"node-node-02"}' "$API/auth/cert/login" | "$JQ" -r .auth.client_token)
+    ask() { # role, common name
+      "$OPENSSL" req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+        -keyout leaf.key -out leaf.csr -subj "/CN=$2" 2>/dev/null
+      "$JQ" -n --rawfile csr leaf.csr --arg cn "$2" '{csr:$csr, common_name:$cn}' \
+        | "$CURL" -s -o leaf.json -w '%{http_code}' --cacert transport.pem \
+          -H "X-Vault-Token: $login" -d @- "$API/pki-infra/sign/$1"
+    }
+    [ "$(ask node-node-02 node-02)" = 200 ]
+    "$JQ" -r .data.certificate leaf.json \
+      | "$OPENSSL" verify -CAfile transport.pem -untrusted pki-infra.pem
+    [ "$(ask node-node-02 node-09)" = 400 ]
+    [ "$(ask spire-db-client spire-server)" = 200 ]
+
+    echo "== the configuration is audited and the token is nowhere =="
+    grep -q '"action":"bao_configure"' audit-base/*.jsonl
+    if grep -rqF "$(token)" audit-base; then echo "FAIL: the token is in the audit log"; exit 1; fi
+    for f in audit-base/*.jsonl; do "$TO" audit verify "$f" >/dev/null; done
+
     {
       echo "trust-ops-e2e: PASS"
       echo "- operator listener (hardening): refused without an identity, works with"
@@ -379,6 +525,8 @@ let
       echo "- the roster's nodes come from the fleet (mkInventory); the operator's"
       echo "  day runs from the site directory, the environment and the roster pin"
       echo "- every stderr line is level-tagged, a refused run prints no result"
+      echo "- bao verify/apply: undeclared objects found, only named ones deleted; a"
+      echo "  node's certificate login gets its own name and no other"
       echo "- export-operators feeds the offline tool: disjoint passes, an"
       echo "  operator fingerprint also in Tier 0 is refused"
     } > "$out/SUMMARY"

@@ -38,12 +38,25 @@
         apiCa = if builtins.pathExists ./pki/root.pem then ./pki/root.pem else null;
         committed = ./roster/roster.json;
       };
+
+      # What the root OpenBao must hold (design 4.5 step 7): the baseline from
+      # the fleet, and the intermediates the offline root has signed so far.
+      baoConfig = trust-plane.lib.mkBaoConfig {
+        inherit pkgs fleet;
+        transportCa = ./pki/transport-ca.pem;
+        issuers = nixpkgs.lib.filterAttrs (_: builtins.pathExists) (
+          nixpkgs.lib.genAttrs [ "pki-infra" "pki-spire" ] (mount: ./pki + "/${mount}.chain.pem")
+        );
+        committed = ./roster/bao.json;
+      };
     in
     {
       inherit (fleet) nixosConfigurations;
 
       checks.x86_64-linux.roster = inventory.check;
       packages.x86_64-linux.write-roster = inventory.write;
+      checks.x86_64-linux.bao-config = baoConfig.check;
+      packages.x86_64-linux.write-bao-config = baoConfig.write;
       packages.x86_64-linux.trust-ops = trust-plane.packages.x86_64-linux.trust-ops;
       # The dev build of the offline tool: software cards and `--degraded`, as
       # the lab host is no ceremony host. Never use it for real keys.

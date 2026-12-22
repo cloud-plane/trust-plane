@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Against an OpenBao that keeps what is written and hands it back.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use super::*;
+
+/// The fake: what was written, by path.
+#[derive(Default)]
+struct Fake {
+    stored: RefCell<BTreeMap<String, Value>>,
+    writes: RefCell<Vec<String>>,
+}
+
+impl Fake {
+    fn put(&self, path: &str, value: Value) {
+        self.stored.borrow_mut().insert(path.to_owned(), value);
+    }
+}
+
+impl Api for Fake {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<Value>, BaoError> {
+        match method {
+            "DELETE" => {
+                self.stored.borrow_mut().remove(path);
+                self.writes.borrow_mut().push(format!("delete {path}"));
+            }
+            "POST" => {
+                self.writes.borrow_mut().push(path.to_owned());
+                self.put(path, body.cloned().unwrap_or_default());
+            }
+            _ => {
+                let stored = self.stored.borrow();
+                if let Some(base) = path.strip_suffix(LIST) {
+                    let prefix = format!("{base}/");
+                    // issuers and keys are listed under one path, read under another
+                    let keys: Vec<&str> = stored
+                        .keys()
+                        .filter_map(|k| k.strip_prefix(&prefix))
+                        .filter(|k| !k.contains('/'))
+                        .collect();
+                    if keys.is_empty() {
+                        return Ok(stored.get(path).cloned());
+                    }
+                    return Ok(Some(json!({ "keys": keys })));
+                }
+                if ["sys/mounts", "sys/auth", "sys/audit"].contains(&path) {
+                    let prefix = format!("{path}/");
+                    let table: Map<String, Value> = stored
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            let name = k.strip_prefix(&prefix)?;
+                            Some((format!("{name}/"), v.clone()))
+                        })
+                        .collect();
+                    return Ok(Some(table.into()));
+                }
+                return Ok(stored.get(path).cloned());
+            }
+        }
+        Ok(Some(json!({})))
+    }
+}
+
+fn declared() -> Declared {
+    Declared::parse(
+        br#"{
+          "version": 1,
+          "mounts": {"pki-infra": {"type": "pki", "max_lease_ttl": 3600}},
+          "auth": {"cert": {"type": "cert"}},
+          "policies": {"node-a": "path \"pki-infra/sign/node-a\" { capabilities = [\"update\"] }"},
+          "objects": {
+            "auth/cert/certs/node-a": {"certificate": "PEM", "allowed_common_names": ["a"]},
+            "pki-infra/roles/node-a": {"allowed_domains": ["a"], "allow_any_name": false}
+          }
+        }"#,
+    )
+    .unwrap()
+}
+
+/// What is not as declared, as `(id, state)`.
+fn drift(api: &Fake, declared: &Declared) -> Vec<(String, State)> {
+    verify(api, declared)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.state != State::Same)
+        .map(|f| (f.id, f.state))
+        .collect()
+}
+
+fn applied() -> Fake {
+    let api = Fake::default();
+    let findings = verify(&api, &declared()).unwrap();
+    apply(&api, &declared(), &findings, |_| Ok(())).unwrap();
+    api
+}
+
+fn unknown(found: &[(String, State)]) -> Vec<&str> {
+    found
+        .iter()
+        .filter(|(_, s)| matches!(s, State::Unknown(_)))
+        .map(|(id, _)| id.as_str())
+        .collect()
+}
+
+#[test]
+fn apply_leaves_nothing_to_report() {
+    let api = applied();
+    assert_eq!(drift(&api, &declared()), []);
+}
+
+#[test]
+fn whatever_nobody_declared_is_reported() {
+    let api = applied();
+    api.put("sys/policies/acl/backdoor", json!({"policy": "x"}));
+    api.put(
+        "sys/policies/acl/default",
+        json!({"policy": "path \"*\" {}"}),
+    );
+    api.put("auth/cert/certs/backdoor", json!({}));
+    api.put("sys/mounts/kv", json!({"type": "kv"}));
+    api.put("sys/quotas/rate-limit/q", json!({}));
+    api.put("sys/namespaces/hidden", json!({}));
+    api.put("identity/entity/id/e1", json!({"policies": ["node-a"]}));
+    api.put("identity/entity/id/e2", json!({"policies": []}));
+    api.put("auth/cert/config", json!({"disable_binding": true}));
+    let found = drift(&api, &declared());
+    let mut ids = unknown(&found);
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [
+            "auth/cert/certs/backdoor",
+            "auth/cert/config",
+            "identity/entity/id/e1",
+            "sys/mounts/kv",
+            "sys/namespaces/hidden",
+            "sys/policies/acl/backdoor",
+            "sys/policies/acl/default",
+            "sys/quotas/rate-limit/q",
+        ]
+    );
+}
+
+#[test]
+fn a_setting_nobody_declared_is_reported_and_put_back() {
+    let api = applied();
+    let mut role = api.stored.borrow()["pki-infra/roles/node-a"].clone();
+    role["allow_subdomains"] = true.into();
+    role["enforce_hostnames"] = false.into();
+    api.put("pki-infra/roles/node-a", role);
+    let State::Differs(mut keys) = drift(&api, &declared())[0].1.clone() else {
+        panic!("not reported");
+    };
+    keys.sort_unstable();
+    assert_eq!(keys, ["allow_subdomains", "enforce_hostnames"]);
+    let findings = verify(&api, &declared()).unwrap();
+    apply(&api, &declared(), &findings, |_| Ok(())).unwrap();
+    let role = api.stored.borrow()["pki-infra/roles/node-a"].clone();
+    assert_eq!(role["enforce_hostnames"], true);
+}
+
+#[test]
+fn prune_deletes_what_is_named_or_nothing() {
+    let api = applied();
+    api.put("sys/policies/acl/old", json!({"policy": "x"}));
+    api.put("sys/policies/acl/kept", json!({"policy": "x"}));
+    api.put("sys/mounts/kv", json!({"type": "kv"}));
+    let findings = verify(&api, &declared()).unwrap();
+    for bad in [
+        "sys/mounts/kv",
+        "sys/policies/acl/node-a",
+        "sys/policies/acl/nothing",
+    ] {
+        let ids = ["sys/policies/acl/old".to_owned(), bad.to_owned()];
+        assert!(prune(&api, &findings, &ids, |_| Ok(())).is_err(), "{bad}");
+    }
+    assert!(api.stored.borrow().contains_key("sys/policies/acl/old"));
+    let ids = ["sys/policies/acl/old".to_owned()];
+    prune(&api, &findings, &ids, |_| Ok(())).unwrap();
+    assert!(!api.stored.borrow().contains_key("sys/policies/acl/old"));
+    assert!(api.stored.borrow().contains_key("sys/policies/acl/kept"));
+}
+
+#[test]
+fn another_engine_at_the_path_is_not_replaced() {
+    let api = Fake::default();
+    api.put("sys/mounts/pki-infra", json!({"type": "kv"}));
+    let findings = verify(&api, &declared()).unwrap();
+    let e = apply(&api, &declared(), &findings, |_| Ok(())).unwrap_err();
+    assert!(e.to_string().contains("not replaced"), "{e}");
+    assert!(api.writes.borrow().is_empty());
+}
+
+#[test]
+fn only_the_declared_intermediate_passes() {
+    let cert =
+        |body: &str| format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+    let mut declared = declared();
+    declared
+        .issuers
+        .insert("pki-infra".into(), cert("INT") + &cert("ROOT"));
+    let api = applied();
+    assert_eq!(
+        drift(&api, &declared),
+        [("pki-infra/issuers".to_owned(), State::Missing)]
+    );
+    api.put("pki-infra/issuers?list=true", json!({"keys": ["i", "r"]}));
+    api.put(
+        "pki-infra/issuer/i",
+        json!({"certificate": cert("INT"), "key_id": "k"}),
+    );
+    api.put(
+        "pki-infra/issuer/r",
+        json!({"certificate": cert("ROOT"), "key_id": ""}),
+    );
+    api.put("pki-infra/keys?list=true", json!({"keys": ["k"]}));
+    assert_eq!(drift(&api, &declared), []);
+    api.put(
+        "pki-infra/issuer/i",
+        json!({"certificate": cert("EVIL"), "key_id": "k"}),
+    );
+    assert_eq!(unknown(&drift(&api, &declared)), ["pki-infra/issuer/i"]);
+}
+
+#[test]
+fn what_verify_cannot_see_cannot_be_declared() {
+    for bad in [
+        r#"{"version": 1, "objects": {"sys/config/cors": {}}}"#,
+        r#"{"version": 1, "objects": {"kv/data/x": {}}}"#,
+        r#"{"version": 1, "mounts": {"a/b": {"type": "pki"}}}"#,
+        r#"{"version": 1, "issuers": {"pki-infra": "PEM"}}"#,
+        r#"{"version": 2}"#,
+        r#"{"version": 1, "polices": {}}"#,
+    ] {
+        assert!(Declared::parse(bad.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn names_cannot_leave_their_path() {
+    assert_eq!(
+        url("a/b c?x\r\n?list=true"),
+        "/v1/a/b%20c%3Fx%0D%0A?list=true"
+    );
+}
+
+#[test]
+fn a_second_key_is_not_generated_over_a_waiting_one() {
+    let api = Fake::default();
+    api.put("pki-infra/keys?list=true", json!({"keys": ["k1"]}));
+    let e = csr(&api, "pki-infra", &Subject::default()).unwrap_err();
+    assert!(e.to_string().contains("bao delete pki-infra/key/k1"), "{e}");
+    assert!(api.writes.borrow().is_empty());
+}
+
+#[test]
+fn only_a_chain_is_imported() {
+    let api = Fake::default();
+    let one = "-----BEGIN CERTIFICATE-----\n";
+    assert!(import_signed(&api, "pki-infra", one).is_err());
+    import_signed(&api, "pki-infra", &one.repeat(2)).unwrap();
+    assert_eq!(*api.writes.borrow(), ["pki-infra/intermediate/set-signed"]);
+}

@@ -47,6 +47,9 @@ enum Command {
     /// Node status.
     #[command(subcommand)]
     Node(commands::node::Node),
+    /// OpenBao's day-0 bootstrap configuration.
+    #[command(subcommand)]
+    Bao(commands::bao::Bao),
 }
 
 /// Parse the command line and dispatch.
@@ -57,5 +60,6 @@ fn main() -> ExitCode {
         Command::Ceremony(cmd) => cmd.run(),
         Command::Unseal(cmd) => cmd.run(),
         Command::Node(cmd) => cmd.run(),
+        Command::Bao(cmd) => cmd.run(),
     }
 }
