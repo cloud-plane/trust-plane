@@ -313,6 +313,7 @@ def create(args):
 
     HOME.mkdir(mode=0o711, exist_ok=True)
     STATE.mkdir(mode=0o700, exist_ok=True)
+    STATE.chmod(0o700)
     VMS.mkdir(mode=0o755, exist_ok=True)
     keygen(STATE / "automation", "-t", "ed25519", "-N", "")
     admin_key(args.no_fido)
@@ -1330,6 +1331,9 @@ def main():
         unknown = set(args.nodes) - set(NODES)
         if unknown:
             die(f"unknown node: {', '.join(sorted(unknown))}")
+    # Every other phase builds on the keys and the site that `create` writes.
+    if args.phase not in ("create", "status", "destroy") and not (STATE / "automation.pub").exists():
+        die("no lab: run `create` first")
     try:
         args.run(args)
     except subprocess.CalledProcessError as error:
