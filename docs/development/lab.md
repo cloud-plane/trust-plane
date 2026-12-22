@@ -10,9 +10,10 @@ hand. It plays the part of a downstream repository: `lab/site` is copied to the
 state directory and builds against the working tree.
 
 The lab currently ends with three nodes installed, under Secure Boot, with
-encrypted roots that the TPM unlocks. The key ceremony, TLS material and OpenBao
-initialisation are not automated yet, so the trust-plane services that need them
-do not run.
+encrypted roots that the TPM unlocks, a Tier 1 roster, a Tier 0 root and
+transport CA, and OpenBao answering on each node with a certificate under that
+root. OpenBao initialisation and everything after it are not automated yet, so
+etcd, PostgreSQL and SPIRE do not run.
 
 ## Requirements
 
@@ -89,6 +90,54 @@ Adds the TPM slot, reboots, and fails unless the node comes back unattended.
 
 In production, watch one unattended reboot of each node before relying on it.
 
+### Deploy a change
+
+| Lab                    | Production          |
+| ---------------------- | ------------------- |
+| `lab/trust-lab deploy` | `colmena apply`, from CI. |
+
+Builds each node from the working tree and switches it. Use it after changing a
+module, instead of installing again. Units that cannot run yet are reported and
+tolerated.
+
+### Ceremony
+
+| Lab                      | Production                                                      |
+| ------------------------ | --------------------------------------------------------------- |
+| `lab/trust-lab ceremony` | [Tier 0 ceremony](root-ca-ceremony.md) on the air-gapped host. |
+
+Makes, in the order production needs:
+
+1. OpenPGP keys of the Tier 1 operators `alice`, `bob` and `carol`, and the
+   roster from them (`lib.mkInventory`, unseal threshold 2) in
+   `state/site/roster/`.
+2. The operator export of that roster into the ceremony directory
+   `state/ceremony/`.
+3. Five Tier 0 custodians with software cards and `tier0.json` (3 of 5).
+4. The root CA, the `dev` transport CA and the root's signature on it, then
+   `verify` on the directory.
+5. The roster again, now pinning the root.
+
+`--yubikey` takes `alice`'s key from the plugged-in card instead. It only reads
+the card; the public key must already be in your GnuPG keyring. `gpg` must be
+able to open the card: with `pcscd` running that usually means `disable-ccid` in
+`~/.gnupg/scdaemon.conf`. This path has not been run.
+
+The lab uses the dev build of `trust-ops-tier0` (software cards, `--degraded`,
+env `dev`). Production uses the shipped binary with each custodian's YubiKey, and
+the Tier 0 and Tier 1 people are different people in both.
+
+### Transport certificates
+
+| Lab                 | Production                                                                  |
+| ------------------- | --------------------------------------------------------------------------- |
+| `lab/trust-lab tls` | [`trust-tls`](consuming.md#transport-certificates) on each node, a ceremony in between. |
+
+On each node: installs the root, makes the two keys, has the transport CA sign
+the two requests and installs the certificates. It then starts OpenBao and reads
+its seal status from the lab host with `trust-ops`, which accepts only the pinned
+root.
+
 ## Working with the lab
 
 ```bash
@@ -101,7 +150,9 @@ lab/trust-lab destroy                     # machines, reservations and state
 
 ## How it differs from production
 
-- The libvirt host is both the bastion and the CI runner.
+- The libvirt host is the bastion, the CI runner, the ceremony host and every
+  operator's laptop.
+- The people are key pairs in `state/people`; Tier 0 cards are directories.
 - Manual unseal (`trust.tpmUnseal.enable = false`); the TPM path needs a
   single-share mode that `trust-ops` does not have yet.
 - Node names resolve through `/etc/hosts`.
