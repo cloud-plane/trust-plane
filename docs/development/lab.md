@@ -192,8 +192,10 @@ offline root, and `verify`. Then it lets each node fetch its
 certificates, creates the SPIRE database on the Patroni leader and waits for the
 three SPIRE servers. It can be run again.
 
-The lab keeps the root token, which later phases read with `bob`'s key.
-Production revokes it (design 4.5 step 8).
+Last, it [retires the root token](openbao-bootstrap.md#retiring-the-root-token):
+it applies with it, proves the `ci` login, revokes it and tries `emergency`
+once. Later phases log in as `ci` to write and as `alice` otherwise. The three
+keys are software keys in `state/identities`.
 
 ### Verify
 
@@ -243,5 +245,5 @@ lab/trust-lab destroy                     # machines, reservations and state
 - Node names resolve through `/etc/hosts`.
 - The TPM is emulated, and the hypervisor can read everything.
 - Secure Boot keys are enrolled without the Microsoft certificates.
-- The OpenBao root token is kept. Admin certificate login, the CI role, Transit
-  keys and quotas of design 4.5 step 7 are not set up.
+- The identity keys are files. Transit keys, quotas and `bao-admin-*` roles of
+  design 4.5 step 7 are not set up.

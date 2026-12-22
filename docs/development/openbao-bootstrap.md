@@ -132,6 +132,83 @@ alias token='gpg --decrypt root-token.pgp'
 
 `lab/trust-lab configure` runs these steps in the [lab](../lab/).
 
+## Retiring the root token
+
+Declare who logs in, so that there is a way in without the root token:
+
+```nix
+identities = {
+  admins.alice = { certificate = ./pki/identities/alice.pem; operator = true; };
+  ci = ./pki/identities/ci.pem;
+  emergency = ./pki/identities/emergency.pem;
+};
+```
+
+Each certificate is a self-signed leaf with client authentication usage, pinned
+as it is; a CA is refused.
+
+| Login       | For                                       | May                                                                 | Token      |
+| ----------- | ----------------------------------------- | ------------------------------------------------------------------- | ---------- |
+| `<person>`  | a named admin, key on PIV 9a              | read what `verify` compares; with `operator`, look after Raft peers | 1 h (4 h)  |
+| `ci`        | applying the merged repository            | write mounts, auth methods, policies, roles, logins, PKI            | 15 min     |
+| `emergency` | sealed break-glass (design 7.4)           | everything                                                          | 1 h        |
+
+**`ci` is root in effect:** whoever writes policies can grant themselves
+anything. For now it is run by an operator who applies the merged repository;
+keep its key as you would the root token. Who else may hold it, and whether a
+quorum is needed per change, is not decided (design 7.5).
+
+`login` prints a token to be piped on. With a card it uses PIV 9a:
+
+```sh
+trust-ops bao login --as alice --card-serial 1234 | trust-ops bao verify
+trust-ops bao login --as ci --client-cert ci.pem --client-key ci.key \
+  | trust-ops bao apply --actor <you>
+```
+
+Then, once `verify` reports nothing:
+
+```sh
+{ token; echo
+  trust-ops bao login --as ci --client-cert ci.pem --client-key ci.key
+} | trust-ops bao retire-root --actor <you>
+```
+
+`retire-root` reads the root token and the writer's token, one per line, and
+revokes the root token only if OpenBao is as declared, the second token is not
+root and can write policies, and no other root token exists. There is no
+override. It checks the one writer it is given: log in once as `emergency` too,
+then seal that key.
+
+An admin is removed by removing the entry and running
+`apply --prune auth/cert/certs/<name>`. Tokens already issued live up to four
+hours.
+
+### A new root token
+
+A quorum of share holders can make one (design 7.4). The `api` listener allows
+this without a token. `bao operator generate-root` of OpenBao 2.7 does not use
+these endpoints and is answered `403`, so call them directly:
+
+```sh
+gr() { curl -sf --cacert root.pem "$BAO_ADDR/v1/sys/generate-root/$1" "${@:2}"; }
+attempt=$(gr attempt -X POST)          # keep .nonce and .otp
+nonce=$(jq -r .nonce <<<"$attempt")
+
+# each share holder, until the reply says "complete": true
+gpg --decrypt <you>.pgp | jq -Rc --arg nonce "$nonce" '{key: ., nonce: $nonce}' \
+  | gr update -d @- > reply.json
+
+# the token is .encoded_token XOR .otp
+encoded=$(jq -r .encoded_token reply.json)
+while (( ${#encoded} % 4 )); do encoded+="="; done
+mapfile -t x < <(base64 -d <<<"$encoded" | od -An -v -tu1 -w1)
+mapfile -t y < <(jq -r .otp <<<"$attempt" | tr -d '\n' | od -An -v -tu1 -w1)
+for i in "${!x[@]}"; do printf "\\$(printf %03o $(( x[i] ^ y[i] )))"; done
+```
+
+Revoke it when the task is done.
+
 ## The declared configuration
 
 `lib.mkBaoConfig` renders what the root OpenBao must hold into `bao.json` of the
@@ -191,8 +268,7 @@ removed by hand. Audit devices come from OpenBao's server configuration and are
 only verified.
 
 `verify` is a check at one moment. Something added and removed between two runs
-is seen only in the audit log. Nothing runs it on a schedule yet: a CI job does,
-with a token of the `bao-verify` policy.
+is seen only in the audit log. Nothing runs it on a schedule yet.
 
 ## Operator-driven variant (model D)
 

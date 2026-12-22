@@ -773,14 +773,55 @@ def root_token():
     return operator_gpg("bob", "--decrypt", pgp, capture_output=True).stdout.strip()
 
 
+# Certificate logins of the site (design 7.3, 7.4). `alice` reads and looks
+# after Raft, `ci` writes the configuration, `emergency` is the break-glass.
+IDENTITIES = ("alice", "ci", "emergency")
+
+
+def make_identities():
+    """Software key and self-signed certificate per identity, and the public
+    halves in the site. Production keeps the keys on cards or in a secret store."""
+    keys = STATE / "identities"
+    keys.mkdir(mode=0o700, exist_ok=True)
+    (SITE / "pki" / "identities").mkdir(exist_ok=True)
+    for name in IDENTITIES:
+        cert, key = keys / f"{name}.pem", keys / f"{name}.key"
+        if not cert.exists():
+            run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                 "-nodes", "-days", "365", "-keyout", str(key), "-out", str(cert), "-subj", f"/CN={name}",
+                 "-addext", "basicConstraints=critical,CA:FALSE",
+                 "-addext", "extendedKeyUsage=clientAuth"], stderr=subprocess.DEVNULL)  # fmt: skip
+        shutil.copy(cert, SITE / "pki" / "identities" / cert.name)
+
+
+def root_retired():
+    return (STATE / "root-retired").exists()
+
+
+def login(name):
+    """A short-lived token of the identity `name`, from the first node that gives one."""
+    keys = STATE / "identities"
+    for node in NODES:
+        reply = trust_ops(
+            "bao", "login", "--node", node, "--as", name,
+            "--client-cert", str(keys / f"{name}.pem"), "--client-key", str(keys / f"{name}.key"),
+            check=False, capture_output=True,
+        )  # fmt: skip
+        if reply.returncode == 0:
+            return reply.stdout.strip()
+    die(f"no node lets {name} log in; last, {reply.stderr}")
+
+
 def bao_call(method, path, body=None):
-    """Call `/v1/<path>` with the root token, on the first node that answers."""
+    """Call `/v1/<path>`, on the first node that answers: as the operator
+    `alice`, or with the root token while there is one."""
+    token = login("alice") if root_retired() else root_token()
     context = ssl.create_default_context(cafile=str(SITE / "pki" / "root.pem"))
     for node, v in NODES.items():
         request = urllib.request.Request(
             f"https://{v['address']}:8200/v1/{path}",
             data=None if body is None else json.dumps(body).encode(),
-            headers={"X-Vault-Token": root_token()},
+            headers={"X-Vault-Token": token},
             method=method,
         )
         try:
@@ -831,10 +872,28 @@ def unseal(args):
 
 
 def bao(command, *args, node, **kwargs):
-    """`trust-ops bao <command>` with the root token on stdin, shown as typed."""
+    """`trust-ops bao <command>` with a token on stdin, shown as typed: the root
+    token while there is one, then `ci` to write and `alice` to read."""
     shown = " ".join(["trust-ops bao", command, "--node", node, *map(str, args)])
-    log(f"$ gpg --decrypt root-token.pgp | {shown}")
-    return trust_ops("bao", command, "--node", node, *map(str, args), input=root_token(), **kwargs)
+    if root_retired():
+        who = "alice" if command == "verify" else "ci"
+        source, token = f"trust-ops bao login --as {who}", login(who)
+    else:
+        source, token = "gpg --decrypt root-token.pgp", root_token()
+    log(f"$ {source} | {shown}")
+    return trust_ops("bao", command, "--node", node, *map(str, args), input=token, **kwargs)
+
+
+def retire_root(node):
+    """Revoke the root token once `ci` is proven to work (design 4.5 step 8),
+    and try the break-glass login once."""
+    if root_retired():
+        return
+    log(f"$ (root token; trust-ops bao login --as ci) | trust-ops bao retire-root --node {node}")
+    tokens = f"{root_token()}\n{login('ci')}\n"
+    trust_ops("bao", "retire-root", "--node", node, "--actor", "bob", input=tokens)
+    (STATE / "root-retired").write_text("")
+    trust_ops("bao", "verify", "--node", node, input=login("emergency"))
 
 
 def write_bao_config():
@@ -844,6 +903,7 @@ def write_bao_config():
         issued = sorted(CEREMONY.rglob(f"issued/{mount}-*/chain.pem"), key=lambda p: p.stat().st_mtime)
         if issued:
             shutil.copy(issued[-1], SITE / "pki" / f"{mount}.chain.pem")
+    make_identities()
     ROSTER.mkdir(exist_ok=True)
     (ROSTER / "bao.json").touch()
     writer = nix_build("packages.x86_64-linux.write-bao-config")
@@ -875,6 +935,7 @@ def configure_openbao():
         bao("import-signed", "--actor", "bob", "--mount", mount, issued / "chain.pem", node=node)
     write_bao_config()
     bao("verify", node=node)
+    retire_root(node)
 
 
 def wait_until(what, check, timeout=600):

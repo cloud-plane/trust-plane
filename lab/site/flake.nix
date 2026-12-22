@@ -47,6 +47,18 @@
         issuers = nixpkgs.lib.filterAttrs (_: builtins.pathExists) (
           nixpkgs.lib.genAttrs [ "pki-infra" "pki-spire" ] (mount: ./pki + "/${mount}.chain.pem")
         );
+        identities =
+          if builtins.pathExists ./pki/identities then
+            {
+              admins.alice = {
+                certificate = ./pki/identities/alice.pem;
+                operator = true;
+              };
+              ci = ./pki/identities/ci.pem;
+              emergency = ./pki/identities/emergency.pem;
+            }
+          else
+            null;
         committed = ./roster/bao.json;
       };
     in

@@ -178,6 +178,36 @@ impl Client {
         }
     }
 
+    /// Log in with the client identity against the certificate role `name`
+    /// and return the token.
+    ///
+    /// # Errors
+    /// Without an identity, on transport failures, or when OpenBao refuses.
+    pub fn cert_login(&self, name: &str) -> Result<Secret, BaoError> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            auth: Auth,
+        }
+        #[derive(serde::Deserialize)]
+        struct Auth {
+            client_token: String,
+        }
+        if self.identity.is_none() {
+            return Err(BaoError::Tls(
+                "a certificate login needs a client identity (--card-serial, or \
+                 --client-cert and --client-key)"
+                    .into(),
+            ));
+        }
+        let body = serde_json::to_vec(&serde_json::json!({"name": name}))?;
+        let response = self.request("POST", "/v1/auth/cert/login", Some(&body))?;
+        if response.status != 200 {
+            return Err(api_error(&response));
+        }
+        let reply: Reply = serde_json::from_slice(&response.body)?;
+        Ok(Secret::new(reply.auth.client_token.into_bytes()))
+    }
+
     fn send(
         &self,
         method: &str,

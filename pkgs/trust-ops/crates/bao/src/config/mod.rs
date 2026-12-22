@@ -21,11 +21,13 @@ use crate::client::Client;
 mod ceremony;
 mod compare;
 mod live;
+mod retire;
 #[cfg(test)]
 mod tests;
 
 pub use ceremony::{Subject, csr, has_issuer, import_signed};
 pub use live::verify;
+pub use retire::retire_root;
 
 /// The mounts whose intermediates Tier 0 signs.
 pub const PKI_MOUNTS: [&str; 2] = ["pki-infra", "pki-spire"];

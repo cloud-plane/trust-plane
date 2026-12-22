@@ -311,3 +311,94 @@ fn undeclared_pki_maintenance_settings_are_reported() {
     ids.sort_unstable();
     assert_eq!(ids, ["pki-infra/config/auto-tidy", "pki-infra/config/crl"]);
 }
+
+/// Tokens over the fake: what each is, and what it may do.
+struct Holder<'a> {
+    api: &'a Fake,
+    policies: &'a str,
+    may_write: bool,
+}
+
+impl Api for Holder<'_> {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<Value>, BaoError> {
+        let revoked = self.policies == "root"
+            && self
+                .api
+                .writes
+                .borrow()
+                .iter()
+                .any(|w| w.ends_with("revoke-self"));
+        match path {
+            "auth/token/lookup-self" if revoked => Err(BaoError::Status {
+                status: 403,
+                message: "permission denied".into(),
+            }),
+            "auth/token/lookup-self" => Ok(Some(
+                json!({"policies": [self.policies], "accessor": self.policies}),
+            )),
+            "sys/capabilities-self" => {
+                let c = if self.may_write { "update" } else { "read" };
+                Ok(Some(json!({"sys/policies/acl/bao-ci": [c]})))
+            }
+            "auth/token/lookup-accessor" => {
+                let accessor = body
+                    .and_then(|b| b["accessor"].as_str())
+                    .unwrap_or_default();
+                Ok(Some(
+                    json!({"policies": [accessor.trim_start_matches("second-")]}),
+                ))
+            }
+            _ => self.api.call(method, path, body),
+        }
+    }
+}
+
+#[test]
+fn root_is_retired_only_with_another_writer_and_no_drift() {
+    let fake = applied();
+    fake.put(
+        "auth/token/accessors?list=true",
+        json!({"keys": ["root", "ci"]}),
+    );
+    let declared = declared();
+    let token = |policies, may_write| Holder {
+        api: &fake,
+        policies,
+        may_write,
+    };
+    let root = token("root", true);
+    let revoked = || {
+        fake.writes
+            .borrow()
+            .iter()
+            .any(|w| w.ends_with("revoke-self"))
+    };
+    let refused = |writer: &Holder<'_>, why: &str| {
+        let e = retire_root(&root, writer, &declared)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(why), "{e}");
+        assert!(!revoked());
+    };
+    refused(&token("bao-verify", false), "cannot write");
+    refused(&token("root", true), "root token too");
+    fake.put(
+        "auth/token/accessors?list=true",
+        json!({"keys": ["root", "second-root"]}),
+    );
+    refused(&token("bao-ci", true), "another root token");
+    fake.put(
+        "auth/token/accessors?list=true",
+        json!({"keys": ["root", "ci"]}),
+    );
+    fake.put("sys/policies/acl/backdoor", json!({"policy": ""}));
+    refused(&token("bao-ci", true), "not as declared");
+    fake.stored.borrow_mut().remove("sys/policies/acl/backdoor");
+    retire_root(&root, &token("bao-ci", true), &declared).unwrap();
+    assert!(revoked());
+}

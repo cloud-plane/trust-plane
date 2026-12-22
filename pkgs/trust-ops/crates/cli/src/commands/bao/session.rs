@@ -60,17 +60,38 @@ const CONFIG_FILE: &str = "bao.json";
 
 /// Read the token from stdin, at most 4096 bytes.
 pub fn read_token() -> Result<Secret, String> {
+    let raw = read_stdin()?;
+    let token = raw.trim_ascii();
+    if token.is_empty() {
+        return Err("no token on stdin".into());
+    }
+    Ok(Secret::new(token.to_vec()))
+}
+
+/// Read two tokens from stdin, one per line.
+pub fn read_two_tokens() -> Result<(Secret, Secret), String> {
+    let raw = read_stdin()?;
+    let mut lines = raw
+        .split(|b| *b == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .filter(|l| !l.is_empty());
+    match (lines.next(), lines.next(), lines.next()) {
+        (Some(first), Some(second), None) => {
+            Ok((Secret::new(first.to_vec()), Secret::new(second.to_vec())))
+        }
+        _ => Err("expected two tokens on stdin, one per line: root, then the writer's".into()),
+    }
+}
+
+/// Stdin, at most 4096 bytes.
+fn read_stdin() -> Result<Zeroizing<Vec<u8>>, String> {
     let mut raw: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
     std::io::stdin()
         .lock()
         .take(4096)
         .read_to_end(&mut raw)
         .map_err(|e| format!("cannot read the token from stdin: {e}"))?;
-    let token = raw.trim_ascii();
-    if token.is_empty() {
-        return Err("no token on stdin".into());
-    }
-    Ok(Secret::new(token.to_vec()))
+    Ok(raw)
 }
 
 /// Print the findings and return how many are not as declared. With `all`,

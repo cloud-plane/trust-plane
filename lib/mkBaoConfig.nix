@@ -29,6 +29,14 @@
   # Mount name -> the certificate chain its intermediate was imported with (text
   # or path, `issued/<ticket id>/chain.pem`). `verify` accepts no other.
   issuers ? { },
+  # Who logs in with a certificate of their own, or null:
+  #   {
+  #     admins.<name> = { certificate; operator ? false; };  # read; Raft peers
+  #     ci = <certificate>;         # writes the configuration: root in effect
+  #     emergency = <certificate>;  # sealed break-glass: everything (design 7.4)
+  #   }
+  # Certificates are self-signed leaves, PEM text or path, each pinned as is.
+  identities ? null,
   # Modules that add to or override the baseline: `mounts`, `auth`, `audit`,
   # `policies`, `objects` and `why`.
   modules ? [ ],
@@ -61,6 +69,102 @@ let
     max_ttl = leafTtl;
   };
   updateOn = paths: lib.concatMapStrings (p: "path \"${p}\" { capabilities = [\"update\"] }\n") paths;
+
+  policy =
+    rules:
+    lib.concatStrings (
+      lib.mapAttrsToList (
+        path: caps: "path \"${path}\" { capabilities = ${builtins.toJSON caps} }\n"
+      ) rules
+    );
+  manage = [
+    "create"
+    "read"
+    "update"
+    "delete"
+    "list"
+  ];
+
+  # What `bao apply`, `csr` and `import-signed` write. Whoever writes policies
+  # can grant themselves anything: this login is root in effect.
+  ciPolicy =
+    verifyPolicy
+    + policy (
+      {
+        "sys/mounts/*" = manage;
+        "sys/auth/*" = manage ++ [ "sudo" ];
+        "sys/policies/acl/*" = manage;
+      }
+      // lib.genAttrs [
+        "sys/quotas/rate-limit/*"
+        "identity/group/name/*"
+        "auth/+/certs/*"
+        "auth/+/role/*"
+        "auth/token/roles/*"
+        "+/roles/*"
+        "+/keys/*"
+        "+/config/*"
+        "+/issuer/*"
+        "+/key/*"
+        "+/intermediate/*"
+        "+/intermediate/generate/internal"
+      ] (_: manage)
+    );
+
+  identityPolicies = {
+    bao-ci = ciPolicy;
+    bao-operator = policy {
+      "sys/storage/raft/configuration" = [ "read" ];
+      "sys/storage/raft/autopilot/state" = [ "read" ];
+      "sys/storage/raft/remove-peer" = [ "update" ];
+    };
+    bao-emergency = policy {
+      "*" = manage ++ [
+        "patch"
+        "sudo"
+      ];
+    };
+  };
+
+  # name -> certificate, policies, token lifetime
+  logins =
+    let
+      one = certificate: token_policies: ttl: max: {
+        certificate = lib.trim (readText certificate);
+        inherit token_policies;
+        token_ttl = ttl;
+        token_max_ttl = max;
+      };
+      admins = lib.mapAttrs (
+        _: a:
+        one a.certificate ([ "bao-verify" ] ++ lib.optional (a.operator or false) "bao-operator") 3600 (
+          4 * 3600
+        )
+      ) (identities.admins or { });
+      reserved = [
+        "ci"
+        "emergency"
+        "spire-server"
+      ]
+      ++ map (n: "node-${n}") nodes;
+      clash = lib.intersectLists reserved (lib.attrNames admins);
+      all = admins // {
+        ci = one identities.ci [ "bao-ci" ] tokenTtl tokenTtl;
+        emergency = one identities.emergency [ "bao-emergency" ] 3600 3600;
+      };
+      certificates = lib.mapAttrsToList (_: l: l.certificate) all;
+    in
+    if identities == null then
+      { }
+    else
+      assert lib.assertMsg (
+        identities ? ci && identities ? emergency
+      ) "mkBaoConfig: identities needs both ci and emergency";
+      assert lib.assertMsg (clash == [ ]) "mkBaoConfig: admin names taken: ${toString clash}";
+      assert lib.assertMsg (
+        lib.unique certificates == certificates
+      ) "mkBaoConfig: two identities share a certificate";
+      all;
 
   # What `verify` reads, for a token that can change nothing.
   verifyPolicy =
@@ -143,7 +247,8 @@ let
         // {
           spire-server = updateOn [ "pki-spire/root/sign-intermediate" ];
           bao-verify = verifyPolicy;
-        };
+        }
+        // lib.optionalAttrs (identities != null) identityPolicies;
       objects =
         lib.listToAttrs (
           lib.concatMap (node: [
@@ -156,7 +261,8 @@ let
         // {
           "pki-infra/roles/${spireDbRole}" = role "spire-server";
           "auth/cert/certs/spire-server" = login "spire-server" nodes;
-        };
+        }
+        // lib.mapAttrs' (name: l: lib.nameValuePair "auth/cert/certs/${name}" l) logins;
       why = {
         "sys/mounts/pki-infra" = "issues the certificates of PostgreSQL, etcd and SPIRE's database client";
         "sys/mounts/pki-spire" = "signs the CA of each SPIRE server";
@@ -170,7 +276,10 @@ let
           (lib.nameValuePair "pki-infra/roles/node-${node}" "${node} may ask for a certificate with its own name only")
           (lib.nameValuePair "auth/cert/certs/node-${node}" "${node} renews its node certificates")
         ]) nodes
-      );
+      )
+      // lib.mapAttrs' (
+        name: _: lib.nameValuePair "auth/cert/certs/${name}" "the certificate login of ${name}"
+      ) logins;
     };
 
   inherit
@@ -215,13 +324,27 @@ let
   file =
     pkgs.runCommand "bao-config.json"
       {
-        nativeBuildInputs = [ pkgs.jq ];
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.openssl
+        ];
         json = builtins.toJSON declaration;
         passAsFile = [ "json" ];
       }
-      ''
-        jq -S . "$jsonPath" > "$out"
-      '';
+      (
+        # pinned as is: a CA certificate would let whatever it signs log in
+        lib.concatStrings (
+          lib.mapAttrsToList (name: l: ''
+            if openssl x509 -noout -text -in ${pkgs.writeText "${name}.pem" l.certificate} | grep -q 'CA:TRUE'; then
+              echo >&2 "identity ${name}: the certificate is a CA; give a leaf"
+              exit 1
+            fi
+          '') logins
+        )
+        + ''
+          jq -S . "$jsonPath" > "$out"
+        ''
+      );
 
   write = pkgs.writeShellApplication {
     name = "write-bao-config";

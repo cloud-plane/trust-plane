@@ -67,6 +67,9 @@ its compensating control (extra review, logging alert) in the change system.
   `bao-admin-pki`, `bao-admin-auth`, `bao-security-officer`, `bao-auditor`,
   `bao-issue-operator-cert`); nobody holds all; no human policy has `sudo` on
   `sys/` paths that change trust.
+  *Current state:* identity groups name entity ids that exist only after a
+  first login, so `lib.mkBaoConfig` attaches policies to the certificate logins,
+  and has `bao-verify`, `bao-operator`, `bao-ci` and `bao-emergency` only.
 - **Service identities** (CI, per-node OpenBao Agent, SPIRE upstream authority):
   cert auth, narrow policies, short-lived tokens, no human-readable credentials.
 - **Joiner/mover/leaver:** access by reviewed commit plus ticket; offboarding
@@ -104,6 +107,10 @@ its compensating control (extra review, logging alert) in the change system.
   Vault-Enterprise-style control groups are not assumed in OpenBao
   ([item A6](../assumptions/)). A scheduled job diffs live configuration against
   the repository and alerts on drift.
+  *Current state:* an operator applies the merged repository with the `ci`
+  login; nothing enforces the approvals, and no job diffs on a schedule. Who may
+  hold that login is undecided. Nodes are to pull and apply their own system
+  configuration instead of being pushed to.
 - **Deployment** (colmena) runs from a dedicated CI runner in the Tier 1 admin
   network: protected `main`, signed commits, two approvals, CI builds and signs
   the closure; deploy credentials are short-lived and held by the runner. A new
