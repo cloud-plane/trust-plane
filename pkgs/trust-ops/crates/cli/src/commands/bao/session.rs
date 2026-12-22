@@ -124,7 +124,7 @@ pub fn report(findings: &[Finding], all: bool) -> usize {
 }
 
 /// A name from OpenBao, without what would steer the terminal.
-fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
             let escape = c.is_control();

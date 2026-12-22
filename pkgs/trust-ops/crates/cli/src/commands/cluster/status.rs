@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `trust-ops cluster status`
 
+use std::fmt::Write;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,7 +9,7 @@ use std::process::ExitCode;
 use clap::Args as ClapArgs;
 use trust_ops_bao::status::{ClusterState, NodeState, cluster_state, node_state, problems};
 
-use crate::commands::bao::read_token;
+use crate::commands::bao::{read_token, shown};
 use crate::commands::connect::{SiteArgs, client_for, load_identity, load_manifest};
 
 /// Arguments.
@@ -41,12 +42,12 @@ pub fn run(args: &Args) -> ExitCode {
         Ok(found) if found.is_empty() => ExitCode::SUCCESS,
         Ok(found) => {
             for problem in &found {
-                println!("PROBLEM {problem}");
+                println!("PROBLEM {}", shown(problem));
             }
             ExitCode::from(2)
         }
         Err(e) => {
-            error!("cluster status failed: {e}");
+            error!("cluster status failed: {}", shown(&e));
             ExitCode::FAILURE
         }
     }
@@ -86,19 +87,19 @@ fn status(args: &Args) -> Result<Vec<String>, String> {
     let usable = nodes.iter().position(|n| n.error.is_none() && !n.sealed);
     let cluster = match (&token, usable) {
         (Some(token), Some(i)) => Some(cluster_state(&clients[i], token).map_err(|e| {
-            print(&nodes, None);
+            print!("{}", render(&nodes, None));
             format!("cannot read the cluster: {e}")
         })?),
         _ => None,
     };
-    print(&nodes, cluster.as_ref());
+    print!("{}", render(&nodes, cluster.as_ref()));
     Ok(problems(&nodes, cluster.as_ref()))
 }
 
-/// The node table, and the cluster below it.
-fn print(nodes: &[NodeState], cluster: Option<&ClusterState>) {
-    println!(
-        "{:<20} {:<7} {:<8} {:<8} raft",
+/// The node table, and the cluster below it. Whatever a server sent is escaped.
+fn render(nodes: &[NodeState], cluster: Option<&ClusterState>) -> String {
+    let mut out = format!(
+        "{:<20} {:<7} {:<8} {:<8} raft\n",
         "node", "sealed", "role", "version"
     );
     for node in nodes {
@@ -115,17 +116,43 @@ fn print(nodes: &[NodeState], cluster: Option<&ClusterState>) {
                 None => "absent",
             }
         });
-        println!(
+        // writing to a String cannot fail
+        let _ = writeln!(
+            out,
             "{:<20} {sealed:<7} {role:<8} {:<8} {raft}",
-            node.name, node.version
+            node.name,
+            shown(&node.version)
         );
     }
     if let Some(c) = cluster {
-        println!(
+        let _ = writeln!(
+            out,
             "autopilot: {}, tolerates {} failure(s)",
             if c.healthy { "healthy" } else { "unhealthy" },
             c.failure_tolerance
         );
-        println!("audit devices: {}", c.audit_devices.join(", "));
+        let _ = writeln!(out, "audit devices: {}", shown(&c.audit_devices.join(", ")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_server_sends_cannot_steer_the_terminal() {
+        let node = NodeState {
+            name: "a".into(),
+            version: "\u{1b}[2J".into(),
+            ..NodeState::default()
+        };
+        let cluster = ClusterState {
+            audit_devices: vec!["x\r\nPROBLEM".into()],
+            ..ClusterState::default()
+        };
+        let text = render(&[node], Some(&cluster));
+        assert!(!text.contains(['\u{1b}', '\r']), "{text:?}");
+        assert_eq!(text.lines().count(), 4, "{text:?}");
     }
 }

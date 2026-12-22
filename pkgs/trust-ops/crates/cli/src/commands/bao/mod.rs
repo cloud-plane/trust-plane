@@ -10,7 +10,7 @@ mod login;
 mod retire_root;
 mod session;
 
-pub(crate) use session::read_token;
+pub(crate) use session::{read_token, shown};
 mod verify;
 
 use std::process::ExitCode;
