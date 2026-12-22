@@ -30,7 +30,7 @@ use trust_ops_core::roster::{self, Env};
 
 use super::ca::{Ticket, env_name, file_safe};
 use super::ca::{Which, check_ca_cert, check_record, kind_of, select};
-use super::ca::{constraints_of, profiles_of};
+use super::ca::{profiles_of, ticket_constraints};
 use super::session::{AUDIT_DIR, MANIFEST_FILE, TIER1_DIR};
 use crate::ca::record::{BUILD, CaRecordFile};
 use crate::ca::x509::{self, Profile};
@@ -412,13 +412,8 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
                 .join(" and ")
         ));
     }
-    let constraints = match profile {
-        Profile::BaoIntermediate => Some(
-            constraints_of(t0, &ticket.env, ticket.mount.as_deref())
-                .map_err(|e| format!("{}: {e}", rel("ticket.json")))?,
-        ),
-        _ => None,
-    };
+    let constraints = ticket_constraints(t0, &ticket.env, profile, &ticket)
+        .map_err(|e| format!("{}: {e}", rel("ticket.json")))?;
     x509::check_issued(
         &cert,
         profile,

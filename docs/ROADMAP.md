@@ -66,9 +66,7 @@
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - The Tier 1 profile's two audit devices are both files on the same node
   (design 7.7); shipping one off the host is left to the site.
-- Name constraints: the root sets them on the OpenBao intermediates, not yet on
-  the transport and admin CAs (design 4.1). The `pki-operators` intermediate has
-  no signing profile.
+- The `pki-operators` intermediate has no signing profile.
 - Transport certificates (`trust.nodeTls`): the keys are plain files (open item
   11 in design 10), nothing warns before the yearly expiry, a key cannot be
   rotated without removing it by hand, and a renewal needs an OpenBao restart.

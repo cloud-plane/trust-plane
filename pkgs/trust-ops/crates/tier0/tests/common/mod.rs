@@ -155,7 +155,9 @@ pub fn document(passphrase_layer: bool) -> Value {
             "dev": {
                 "transport": {"threshold": 3, "passphrase_layer": passphrase_layer,
                               "holders": holders()},
-                "admin": {"threshold": 3, "holders": holders()}
+                "admin": {"threshold": 3, "holders": holders()},
+                "transport_names": {"dns_names": ["bao-1.example.test"],
+                                    "ip_ranges": ["10.0.0.0/24"]}
             },
             "stage": {"transport": {"threshold": 3, "holders": holders()}}
         }

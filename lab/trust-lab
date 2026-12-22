@@ -599,6 +599,11 @@ def write_tier0_manifest():
         "envs": {
             "dev": {
                 "transport": {"threshold": 3, "holders": holders},
+                # what the transport CA may certify
+                "transport_names": {
+                    "dns_names": list(NODES),
+                    "ip_ranges": [f"{n['address']}/32" for n in NODES.values()],
+                },
                 # what the OpenBao intermediates may certify
                 "intermediates": {
                     "pki-infra": {"dns_names": [*NODES, "spire-server"]},
