@@ -9,6 +9,8 @@ mod import_signed;
 mod login;
 mod retire_root;
 mod session;
+
+pub(crate) use session::read_token;
 mod verify;
 
 use std::process::ExitCode;

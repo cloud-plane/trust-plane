@@ -858,13 +858,11 @@ def unseal(args):
         if voters == sorted(NODES) or time.time() > deadline:
             break
         time.sleep(5)
-    for p in sorted(peers, key=lambda p: p["node_id"]):
-        log(f"raft: {p['node_id']} {'leader' if p['leader'] else 'follower'}{'' if p['voter'] else ', not a voter'}")
+    # Shown, not judged: a node not named here may still be sealed.
+    cluster_status()
     if voters != sorted(NODES):
         die("the Raft cluster does not have all three voters")
-    audit = sorted(bao_get("sys/audit"))
-    log(f"audit devices: {', '.join(audit) or 'none'}")
-    if len(audit) < 2:
+    if len(bao_get("sys/audit")) < 2:
         die("fewer than two audit devices; OpenBao creates them when the active node is unsealed with them configured")
 
 
@@ -999,6 +997,16 @@ def configure(args):
         log(f"{node}: SPIRE server healthy")
 
 
+def cluster_status():
+    """`trust-ops cluster status`, as `alice`; as root before there are logins."""
+    if root_retired():
+        source, token = "trust-ops bao login --as alice", login("alice")
+    else:
+        source, token = "gpg --decrypt root-token.pgp", root_token()
+    log(f"$ {source} | trust-ops cluster status")
+    return trust_ops("cluster", "status", input=token, check=False)
+
+
 def verify(args):
     failed = []
 
@@ -1018,9 +1026,7 @@ def verify(args):
         units = on_node(node, "systemctl --failed --plain --no-legend", stdout=subprocess.PIPE).stdout.split("\n")
         broken = [u.split()[0] for u in units if u.strip()]
         check(f"{node}: no failed units{': ' + ', '.join(broken) if broken else ''}", not broken)
-    peers = raft_peers()
-    check("Raft: three voters", sorted(p["node_id"] for p in peers if p["voter"]) == sorted(NODES))
-    check("OpenBao: two audit devices", len(bao_get("sys/audit")) >= 2)
+    check("OpenBao: cluster status", cluster_status().returncode == 0)
     check("etcd: three healthy members", etcd_healthy())
     check("Patroni: a leader and two streaming replicas", bool(patroni_leader()))
     if failed:

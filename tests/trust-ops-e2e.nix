@@ -352,7 +352,7 @@ let
     "$TO" roster validate base.json
     mkdir data2
     cat > bao2.hcl <<EOT
-    storage "raft" { path = "$WORK/data2" node_id = "e2e-node-2" }
+    storage "raft" { path = "$WORK/data2" node_id = "node-02" }
     listener "tcp" {
       address = "127.0.0.1:18300"
       tls_cert_file = "$WORK/srv.pem"
@@ -579,6 +579,27 @@ let
     if with alice apply --audit-dir audit-base --actor alice >/dev/null 2>denied.err; then
       echo "FAIL: an admin wrote the configuration"; exit 1; fi
     grep -q 403 denied.err
+
+    echo "== cluster status: an operator sees it all, and each fault is told =="
+    status() { "$TO" cluster status --manifest base.json "$@"; }
+    healthy=0
+    for _ in $(seq 1 60); do
+      login_as alice | status >status.out 2>status.err && { healthy=1; break; }
+      sleep 2
+    done
+    [ "$healthy" = 1 ] || { cat status.out status.err; exit 1; }
+    grep -Eq '^node-02 +no +leader +[0-9.]+ +voter$' status.out
+    grep -q '^audit devices: file-1, file-2$' status.out
+    status --unauthenticated </dev/null >status.out
+    grep -Eq '^node-02 +no +leader' status.out
+    rc=0; login_as ci | status >status.out 2>status.err || rc=$?
+    [ "$rc" = 1 ] || { echo "FAIL: ci read the cluster"; exit 1; }
+    grep -q 403 status.err
+    "$JQ" '.nodes += [{name:"node-03",ip:"127.0.0.1",api_url:"https://127.0.0.1:1"}]' base.json >more.json
+    rc=0; login_as alice | "$TO" cluster status --manifest more.json >status.out 2>/dev/null || rc=$?
+    [ "$rc" = 2 ] || { cat status.out; exit 1; }
+    grep -q '^PROBLEM node-03: cannot be read' status.out
+    grep -q '^PROBLEM node-03: not a Raft voter' status.out
 
     echo "== the root token goes only when another writer works =="
     retire() { # the writer's identity

@@ -11,6 +11,9 @@ for a site on the manual unseal model (`trust.tpmUnseal.enable = false`). The
 
 ## One node at a time
 
+[`trust-ops cluster status`](tier1-cli.md#cluster-status) says whether OpenBao
+can lose a node: run it before each step.
+
 Three nodes survive the loss of one. Before touching a node, and again before
 touching the next, check that all three are back:
 

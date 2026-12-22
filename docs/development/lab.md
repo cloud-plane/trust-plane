@@ -13,7 +13,8 @@ The lab currently ends with three nodes installed, under Secure Boot, with
 encrypted roots that the TPM unlocks, a Tier 1 roster, a Tier 0 root and
 transport CA, and an initialised, unsealed three-voter OpenBao cluster with two
 audit devices and its intermediates, an etcd and Patroni cluster, and a SPIRE
-server on each node.
+server on each node. OpenBao is changed through certificate logins; its root
+token is revoked.
 
 ## Requirements
 
@@ -167,8 +168,9 @@ sets them before this step: changing them later means restarting every node.
 | `lab/trust-lab unseal` | [Operator unseal](operator-unseal.md), node by node. |
 
 Unseals the bootstrap node, then the followers, with the shares of `alice` and
-`bob` (`--operators` picks another two), and checks that the cluster has three
-voters and two audit devices. A follower stays sealed for some seconds after the
+`bob` (`--operators` picks another two), shows
+[`trust-ops cluster status`](tier1-cli.md#cluster-status), and checks that the
+cluster has three voters and two audit devices. A follower stays sealed for some seconds after the
 last share, until it has joined.
 
 Run it again after any reboot or OpenBao restart, for the nodes affected:
@@ -205,7 +207,8 @@ lab/trust-lab verify
 
 Checks each node (unsealed, Secure Boot, TPM unlock, certificates, sealed keys,
 SPIRE, failed units) and the clusters (Raft voters, audit devices, Patroni
-replicas), and fails if any check does.
+replicas), and fails if any check does. The Raft and audit checks are
+[`trust-ops cluster status`](tier1-cli.md#cluster-status) as `alice`.
 
 ## Operations
 
@@ -234,6 +237,26 @@ lab/trust-lab ssh trust-node-01
 virsh -c qemu:///system console trust-lab-node-01
 lab/trust-lab destroy                     # machines, reservations and state
 ```
+
+To run the operator tools by hand, after `configure`, from the repository:
+
+```bash
+nix build .#trust-ops -o result-trust-ops
+alias trust-ops=$PWD/result-trust-ops/bin/trust-ops
+export TRUST_OPS_SITE_DIR=~/trust-lab/state/site/roster
+export TRUST_OPS_NODE=trust-node-01
+
+login() {  # alice, ci or emergency
+  trust-ops bao login --as "$1" \
+    --client-cert ~/trust-lab/state/identities/"$1".pem \
+    --client-key ~/trust-lab/state/identities/"$1".key
+}
+
+login alice | trust-ops cluster status
+login alice | trust-ops bao verify
+```
+
+`ci` can change the configuration, as `lab/trust-lab configure` does.
 
 ## How it differs from production
 

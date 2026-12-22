@@ -67,6 +67,9 @@
   holds it is not decided; there are no `bao-admin-*` roles, `pki-operators`,
   Transit keys or quotas; making a new root token is a manual `curl` procedure;
   the SPIRE database has no tooling.
+- `trust-ops cluster status` reads OpenBao only, on demand (tested by
+  `trust-ops-e2e` on one node); hosts, etcd, Patroni and SPIRE are checked by
+  the dev lab alone, and nothing runs either on a schedule.
 - Nodes are to pull and apply their own configuration; only the push by
   `colmena` exists.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that

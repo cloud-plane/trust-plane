@@ -28,6 +28,20 @@ pub struct SealStatus {
     /// Shares submitted so far.
     #[serde(default)]
     pub progress: u64,
+    /// OpenBao's version.
+    #[serde(default)]
+    pub version: String,
+}
+
+/// `sys/leader`, the fields the tool uses.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Leader {
+    /// Whether the node asked is the active one.
+    #[serde(default)]
+    pub is_self: bool,
+    /// Address of the active node; empty when there is none.
+    #[serde(default)]
+    pub leader_address: String,
 }
 
 /// `sys/init` request (PGP-wrapped output).
@@ -96,6 +110,14 @@ impl Client {
     /// On transport, status or JSON errors.
     pub fn seal_status(&self) -> Result<SealStatus, BaoError> {
         self.call("GET", "/v1/sys/seal-status", None)
+    }
+
+    /// `GET /v1/sys/leader` (unauthenticated, unsealed nodes only).
+    ///
+    /// # Errors
+    /// On transport, status or JSON errors.
+    pub fn leader(&self) -> Result<Leader, BaoError> {
+        self.call("GET", "/v1/sys/leader", None)
     }
 
     /// `PUT /v1/sys/init`.

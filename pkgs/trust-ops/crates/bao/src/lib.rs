@@ -15,6 +15,7 @@ pub mod config;
 pub mod error;
 pub mod http;
 pub mod piv;
+pub mod status;
 pub mod tls;
 
 pub use error::BaoError;
