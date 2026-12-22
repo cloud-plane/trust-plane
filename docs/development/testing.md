@@ -29,6 +29,43 @@ weight: 4
   through the unauthenticated endpoints, cold start, voter-loss failover with
   ring healing, a tampered node staying sealed while quorum survives, clean boot
   unsealing again.
+- **`secure-boot`** (1 VM with swtpm, booting a signed lanzaboote image through
+  UEFI firmware, unseal key bound to PCR 7 as on the hosts): Secure Boot is on
+  and nothing has extended the lock PCR; the node unseals after a reboot; with
+  Secure Boot off on the same disk and TPM the TPM refuses the key; with it
+  restored the node unseals again; a modified kernel is not booted. The boot
+  settings are the hosts' own (`modules/measured-boot.nix`). The image layout
+  and the throw-away signing keys come from lanzaboote's test modules, which
+  are not a public interface, so a lock update may break this check. It does not
+  cover real firmware, `sbctl` provisioning, or an old image signed with the
+  same key, which PCR 7 alone accepts.
+- **`spire`** (1 VM): the `trust.spire` server stores its data in PostgreSQL
+  over mutual TLS and gets its signing CA from the OpenBao `pki-spire` mount
+  with certificate authentication; an agent joins by token and a workload gets
+  an X.509 SVID that chains through `pki-spire` to the offline root; with a
+  certificate the role does not accept, a restart still serves from the stored CA,
+  and without the CA key the server gets none. It does not
+  cover the Patroni cluster (`trust.spireDb`) or a production node attestor.
+- **`disk-encryption`** (1 VM with swtpm, booted through systemd-boot): the
+  first boot of an encrypted root asks for the passphrase; after
+  `trust-disk enroll` it boots unattended and nothing written is readable from
+  the raw disk; the running system cannot unseal the disk key; another PCR 7
+  value is refused while the passphrase still opens; a substituted root volume
+  cannot open the original one; the passphrase typed to `sudo trust-disk
+  enroll` is not in the sudo I/O log. Secure Boot is off, so it does not cover the
+  lanzaboote chain (`secure-boot` does, on an unencrypted root).
+- **`spire-db`** (4 VMs: three datastore nodes, each with etcd, Patroni and a
+  SPIRE server, and one OpenBao): each node gets its certificates from
+  `pki-infra` and keeps the keys sealed to its TPM, which another TPM cannot
+  open; etcd and Patroni form over mutual TLS with a synchronous standby; only the mapped certificate opens the database; the
+  three SPIRE servers share it; after the leader crashes a replica takes over,
+  entries are kept and writes resume; the old leader rejoins as a replica; a
+  renewal reaches etcd and PostgreSQL without a restart; with OpenBao down all
+  three nodes reboot and the stack returns. The
+  `spire` database and role are created by the test, as the day-0 ceremony
+  would. Test names are pinned to IPv4, which the module's peer rules assume.
+  It does not cover network partitions, certificate expiry or renewal of the node
+  client certificate.
 
 **The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
 test: a host-side script derivation, no KVM, built by the CI lint job. It pins

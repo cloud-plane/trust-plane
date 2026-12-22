@@ -84,6 +84,35 @@ Rules of thumb:
 - Run the upstream VM tests against a new trust-plane revision before bumping
   the pin; the downstream repository only needs to evaluate and build its hosts.
 
+## Installing a node
+
+A tier1 node has an encrypted root (`trust.diskEncryption`). The installer
+creates it; there is no in-place conversion. The commands below have not yet been
+run as written.
+
+From the NixOS installer, with the firmware's Secure Boot key store empty:
+
+```bash
+# Partitions: an ESP labelled ESP, and the rest with partition label trust-root.
+cryptsetup luksFormat /dev/disk/by-partlabel/trust-root   # recovery passphrase: escrow it
+cryptsetup open /dev/disk/by-partlabel/trust-root cryptroot
+mkfs.ext4 /dev/mapper/cryptroot
+mount /dev/mapper/cryptroot /mnt
+mkdir -p /mnt/boot && mount /dev/disk/by-label/ESP /mnt/boot
+# Create the signing key on the encrypted disk, never outside it.
+mkdir -p /mnt/var/lib/sbctl /var/lib/sbctl
+mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
+sbctl create-keys
+nixos-install --flake .#trust-node-01
+```
+
+The node's hardware configuration mounts `/` from `/dev/mapper/cryptroot`.
+
+Then enrol the keys in the firmware, turn Secure Boot on, and boot. The first
+boot asks for the recovery passphrase on the console. Run `trust-disk enroll` as
+root and reboot: from then on the TPM unlocks the disk. After a change of the
+Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again.
+
 ## `lib.mkOperatorTrust`
 
 Builds the pinned operator pool for the optional operator listener (design

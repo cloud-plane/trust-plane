@@ -4,6 +4,8 @@
     ./trust-common.nix
     ./tpm-unseal.nix
     ./openbao-root.nix
+    ./node-certs.nix
+    ./disk-encryption.nix
     ./spire-db.nix
     ./spire.nix
     ./admin-access.nix

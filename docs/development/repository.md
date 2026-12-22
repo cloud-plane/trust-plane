@@ -59,7 +59,7 @@ nixpkgs 26.05 (openbao, spire, patroni, etcd, tpm2-tools, systemd, ...)
 
 ## The module bundle
 
-`modules/default.nix` is just a bundle that imports the six modules, in this
+`modules/default.nix` is just a bundle that imports the eight modules, in this
 order:
 
 ```
@@ -67,6 +67,8 @@ trust-common.nix   -> options.trust.domain, options.trust.tier1Nodes (shared bas
 tpm-unseal.nix     -> options.trust.tpmUnseal  + openbao-unseal.service
 openbao-root.nix   -> options.trust.openbaoRoot + services.openbao config
 spire-db.nix       -> options.trust.spireDb     + etcd/patroni/postgresql
+node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew units
+disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd
 ```
@@ -113,9 +115,13 @@ the settings interlock:
   CN `spire-server` to role `spire`.
 - `trust.spire.server` connects to the DB with `sslmode=verify-full` (a
   comma-separated host list lets the driver follow the Patroni leader), uses a
-  **memory KeyManager** (no long-term signing key on disk) and a **vault
-  UpstreamAuthority** (OpenBao `pki-spire` mount, cert auth). The agent section
-  is for downstream workloads.
+  **disk KeyManager** (so that it restarts while OpenBao is down) and a **vault
+  UpstreamAuthority** (OpenBao `pki-spire` mount, cert auth). Its certificates
+  and keys are passed as systemd credentials, so a renewed file takes effect on
+  restart. No node attestor is chosen; the site configures one. The agent
+  section is for downstream workloads.
+- `trust.nodeCerts` issues the database certificates from OpenBao `pki-infra`,
+  keeps their keys sealed to the TPM and renews them (design 4.4).
 - `trust.adminAccess` sets `users.mutableUsers = false`, locks root, configures
   sshd (`PermitRootLogin no`, key-only, `AllowUsers` = declared users +
   `extraAllowedUsers`, agent forwarding allowed **only** for admins via a

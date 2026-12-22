@@ -4,7 +4,16 @@
 #
 # The signing CA comes from the root OpenBao `pki-spire` mount through the
 # `vault` UpstreamAuthority (cert auth with the node identity, not a SPIRE JWT).
-# UNTESTED SKELETON; there is no VM test yet (docs/ROADMAP.md).
+# The `spire` VM test covers the server and one agent on a single node.
+#
+# Certificates and keys reach the server as systemd credentials: it runs as a
+# dynamic user and cannot read root-only files. A renewed file therefore takes
+# effect only when `spire-server.service` restarts.
+#
+# The server's own CA key is kept on disk, so that it can restart while OpenBao
+# is down, for as long as that CA is valid.
+#
+# No node attestor is chosen here; the site configures one on both sides.
 {
   config,
   lib,
@@ -12,6 +21,8 @@
 }:
 let
   cfg = config.trust.spire;
+  # Expanded by SPIRE at start (`services.spire.server.expandEnv`).
+  cred = "$CREDENTIALS_DIRECTORY";
 in
 {
   options.trust.spire = {
@@ -69,7 +80,6 @@ in
             bind_address = cfg.server.bindAddress;
             bind_port = 8081;
             trust_domain = config.trust.domain;
-            data_dir = "/var/lib/spire-server";
             log_level = "INFO";
             # Short CA lifetime: rotation at half-life, tolerates days of
             # OpenBao outage (design 3.2).
@@ -77,44 +87,53 @@ in
             default_x509_svid_ttl = "1h";
           };
           plugins = {
-            DataStore = [
-              {
-                sql.plugin_data = {
-                  database_type = "postgres";
-                  connection_string = lib.concatStringsSep " " [
-                    "host=${cfg.server.database.host}"
-                    "dbname=spire"
-                    # DB role; the client certificate CN `spire-server` is
-                    # mapped to it by pg_ident (see spire-db.nix).
-                    "user=spire"
-                    "target_session_attrs=read-write"
-                    "sslmode=verify-full"
-                    "sslcert=${cfg.server.database.sslCert}"
-                    "sslkey=${cfg.server.database.sslKey}"
-                    "sslrootcert=${cfg.server.database.sslRootCert}"
-                  ];
-                };
-              }
-            ];
-            # No long-term signing key on disk: the CA is issued upstream.
-            KeyManager = [ { memory.plugin_data = { }; } ];
-            UpstreamAuthority = [
-              {
-                vault.plugin_data = {
-                  vault_addr = cfg.server.upstream.address;
-                  ca_cert_path = cfg.server.upstream.caCertPath;
-                  pki_mount_point = cfg.server.upstream.pkiMount;
-                  cert_auth = {
-                    cert_auth_mount_point = "cert";
-                    cert_auth_role_name = cfg.server.upstream.certAuthRole;
-                    client_cert_path = cfg.server.upstream.clientCertPath;
-                    client_key_path = cfg.server.upstream.clientKeyPath;
-                  };
-                };
-              }
-            ];
+            DataStore.sql.plugin_data = {
+              database_type = "postgres";
+              connection_string = lib.concatStringsSep " " [
+                "host=${cfg.server.database.host}"
+                "dbname=spire"
+                # DB role; the client certificate CN `spire-server` is
+                # mapped to it by pg_ident (see spire-db.nix).
+                "user=spire"
+                "target_session_attrs=read-write"
+                "sslmode=verify-full"
+                "sslcert=${cred}/db.crt"
+                "sslkey=${cred}/db.key"
+                "sslrootcert=${cred}/db-ca.pem"
+              ];
+            };
+            # The CA is issued upstream and lives for `ca_ttl`; a restart must
+            # not depend on OpenBao to get another.
+            KeyManager.disk.plugin_data.keys_path = "$STATE_DIRECTORY/keys.json";
+            UpstreamAuthority.vault.plugin_data = {
+              vault_addr = cfg.server.upstream.address;
+              ca_cert_path = "${cred}/upstream-ca.pem";
+              pki_mount_point = cfg.server.upstream.pkiMount;
+              cert_auth = {
+                cert_auth_mount_point = "cert";
+                cert_auth_role_name = cfg.server.upstream.certAuthRole;
+                client_cert_path = "${cred}/upstream.crt";
+                client_key_path = "${cred}/upstream.key";
+              };
+            };
           };
         };
+      };
+
+      systemd.services.spire-server = {
+        serviceConfig = {
+          LoadCredential = [
+            "db.crt:${cfg.server.database.sslCert}"
+            "db.key:${cfg.server.database.sslKey}"
+            "db-ca.pem:${cfg.server.database.sslRootCert}"
+            "upstream-ca.pem:${cfg.server.upstream.caCertPath}"
+            "upstream.crt:${cfg.server.upstream.clientCertPath}"
+            "upstream.key:${cfg.server.upstream.clientKeyPath}"
+          ];
+          # OpenBao may still be sealed: keep trying.
+          RestartSec = 10;
+        };
+        unitConfig.StartLimitIntervalSec = 0;
       };
     })
 
@@ -127,7 +146,11 @@ in
             server_port = 8081;
             trust_domain = config.trust.domain;
             trust_bundle_path = cfg.agent.trustBundlePath;
-            data_dir = "/var/lib/spire-agent";
+          };
+          plugins = {
+            KeyManager.memory.plugin_data = { };
+            WorkloadAttestor.systemd.plugin_data = { };
+            WorkloadAttestor.unix.plugin_data = { };
           };
         };
       };

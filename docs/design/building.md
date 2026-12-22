@@ -213,11 +213,19 @@ PCR 0 and 2 are not used (firmware and option-ROM updates would brick unattended
 recovery). If firmware integrity is required, add PCR 0 and re-run the per-node
 delivery (4.5, steps 4-5) after each firmware update.
 
-**LUKS.** Data volumes (OpenBao Raft, etcd, PostgreSQL) are LUKS2 volumes
-unlocked by `systemd-cryptenroll --tpm2-device` with the same
-`PCR 7 + signed PCR 11` policy (`--tpm2-public-key`), **without** the PCR 14
-lock, and unlocked in initrd before the OpenBao unseal step. They protect
-against offline disk theft only; once unlocked, the volume key is in kernel
+**LUKS.** The whole root filesystem is one LUKS2 volume, unlocked in the initrd
+(`trust.diskEncryption`). Secure Boot verifies the boot image, not the
+filesystem it mounts, so an unencrypted root would let anyone holding the disk
+change what a signed image starts, or copy the Secure Boot signing key.
+
+The TPM slot is bound to `PCR 7` **and** `PCR 15 = zeros`, and the initrd
+measures the volume key into PCR 15 (`tpm2-measure-pcr`, with
+`systemd.tpm2_measured_os=1` on the signed command line). A running system
+therefore cannot unseal the key again, and a substituted root volume leaves a
+value in PCR 15 that the real disk's slot does not accept. The signed PCR 11
+policy is added to the same slot once implemented.
+
+Encryption protects a disk at rest; once unlocked, the volume key is in kernel
 memory. Each volume also has a recovery passphrase held in the escrow set (4.1).
 
 **Boot flow:** OpenBao starts sealed; `openbao-unseal.service` runs before every
@@ -243,14 +251,21 @@ lock).
 | Consumer                                     | Source                                                                                  | TTL                     | Renewal                                |
 | -------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------- | -------------------------------------- |
 | OpenBao listener, node client                | offline transport CA                                                                    | 1 year                  | annual ceremony, reload                |
-| PostgreSQL, etcd, SPIRE-to-DB clients        | `pki-infra`                                                                             | 7 days                  | OpenBao Agent at 1/3 remaining, reload |
+| PostgreSQL, etcd, SPIRE-to-DB clients        | `pki-infra`                                                                             | 7 days                  | timer at 1/3 remaining, reload         |
 | Human operator certs                         | `pki-operators`                                                                         | <= 8 hours              | re-issued by the person after login    |
 | SPIRE server signing CA                      | `pki-spire` via UpstreamAuthority (Vault-compatible plugin, [item A9](../assumptions/)) | 7-14 days               | SPIRE at half-life                     |
 | X.509 SVIDs (Raft mTLS, SQL mTLS, workloads) | SPIRE                                                                                   | 1 hour default          | SPIRE agent                            |
 | JWT-SVIDs to OpenBao                         | SPIRE                                                                                   | minutes, audience `bao` | per request                            |
 
-Keys and certificates live in tmpfs (`0600`) except TPM-resident keys; renewal
-uses OpenBao Agent templating and alerts at 50% TTL consumed without renewal.
+Keys and certificates live in tmpfs (`0600`) except TPM-resident keys; OpenBao
+Agent templating renews them and alerts at 50% TTL consumed without renewal.
+
+The PostgreSQL, etcd and SPIRE-to-DB certificates are the exception, because the
+cluster must come back while OpenBao is down. Each node generates the key, has
+`pki-infra` sign the request, and stores the key sealed to its TPM (PCR 7). It
+is unsealed to tmpfs at boot without calling OpenBao, and a timer renews it, so
+an outage of up to a third of the TTL (about two days) is survived, reboots
+included. The keys cannot stay inside the TPM: etcd reads them as files.
 
 ### 4.5 Day-0 provisioning ceremony
 
