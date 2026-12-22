@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dev lab: three libvirt VMs installed like production nodes.
 
-See docs/development/lab.md. Only domains and volumes named trust-lab-* are
+See docs/development/lab/. Only domains and volumes named trust-lab-* are
 touched; `create` adds, and `destroy` removes, three DHCP reservations in the
 libvirt `default` network.
 """
@@ -55,6 +55,13 @@ def die(message):
 
 def log(message):
     print(f"trust-lab: {message}", file=sys.stderr, flush=True)
+
+
+def echo(where, command):
+    """Show a command that changes something, and the host it runs on. Secrets
+    reach commands on stdin only, so none is part of the text."""
+    for line in command.strip().splitlines():
+        log(f"[{where}] $ {line}")
 
 
 def run(argv, **kwargs):
@@ -110,11 +117,14 @@ def ssh_argv(node, user, installer=False, key=None):
 
 
 def on_installer(node, script, **kwargs):
+    echo(f"installer {node}", script)
     return run([*ssh_argv(node, "root", installer=True), "bash -euo pipefail -s"], input=script, **kwargs)
 
 
-def on_node(node, command, **kwargs):
+def on_node(node, command, show=False, **kwargs):
     """Run a command on an installed node as the deploy account."""
+    if show:
+        echo(f"node {node}", command)
     return run([*ssh_argv(node, "deploy"), command], **kwargs)
 
 
@@ -148,6 +158,7 @@ def reboot_with_passphrase(node, reboot):
             if select.select([fd], [], [], 5)[0]:
                 seen = (seen + os.read(fd, 4096))[-4096:]
         time.sleep(1)
+        echo(f"console {node}", "# typing the recovery passphrase at the LUKS prompt")
         os.write(fd, recovery(node).encode() + b"\r")
         # Keep draining, or the guest blocks on a full console.
         deadline = time.time() + 600
@@ -352,6 +363,7 @@ mountpoint -q /var/lib/sbctl || mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
 
 
 def send_recovery(node):
+    echo(f"installer {node}", "cat > /run/recovery   # the recovery passphrase, on stdin")
     run(
         [*ssh_argv(node, "root", installer=True), "umask 077; cat > /run/recovery"],
         input=recovery(node),
@@ -384,6 +396,7 @@ mkfs.ext4 -q -L nixos /dev/mapper/cryptroot
             + "sbctl create-keys\n",
         )
         log(f"{node}: copying the system and installing")
+        echo("lab host", f"nix copy --to ssh://root@{NODES[node]['address']}?remote-store=local%3Froot%3D%2Fmnt {system}")
         env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "root", installer=True)[1:-1]))
         run(
             ["nix", "copy", "--no-check-sigs", "--to",
@@ -424,7 +437,7 @@ def check_secure_boot(node):
 def restart_machine(node):
     """Reboot, and wait for the node to come back with nobody at its console."""
     boot_id = on_node(node, "cat /proc/sys/kernel/random/boot_id", capture_output=True).stdout
-    on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", capture_output=True)
+    on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", show=True, capture_output=True)
     deadline = time.time() + 600
     while True:
         time.sleep(3)
@@ -438,7 +451,7 @@ def restart_machine(node):
 def enroll(args):
     for node in args.nodes:
         check_secure_boot(node)
-        on_node(node, "sudo trust-disk enroll", input=recovery(node) + "\n")
+        on_node(node, "sudo trust-disk enroll", show=True, input=recovery(node) + "\n")
         restart_machine(node)
         on_node(node, "test $(findmnt -no SOURCE /) = /dev/mapper/cryptroot")
         check_secure_boot(node)
@@ -460,8 +473,8 @@ def deploy(args):
         system = nix_build(f"nixosConfigurations.{node}.config.system.build.toplevel")
         env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "deploy")[1:-1]))
         run(["nix", "copy", "--no-check-sigs", "--to", f"ssh://deploy@{NODES[node]['address']}", system], env=env)
-        on_node(node, f"sudo nix-env -p /nix/var/nix/profiles/system --set {system}")
-        switch = on_node(node, f"sudo {system}/bin/switch-to-configuration switch", check=False)
+        on_node(node, f"sudo nix-env -p /nix/var/nix/profiles/system --set {system}", show=True)
+        switch = on_node(node, f"sudo {system}/bin/switch-to-configuration switch", show=True, check=False)
         # 4: switched, but some units failed, as they do until the later phases.
         if switch.returncode not in (0, 4):
             switch.check_returncode()
@@ -523,7 +536,7 @@ def make_operators(use_yubikey):
     path = STATE / "operators.json"
     if path.exists():
         if use_yubikey and load(path)["alice"]["cardSerial"].startswith("LAB-"):
-            die("the roster already exists with software keys; `--yubikey` needs a new ceremony")
+            die("the roster already exists with software keys; `--yubikey` needs a new lab")
         return
     (SITE / "operators").mkdir(parents=True, exist_ok=True)
     people = {}
@@ -554,6 +567,7 @@ def sha256(path):
 def tier0(*args):
     """The offline tool, in its dev build, on the ceremony directory."""
     package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
+    echo("ceremony host", shlex.join(["trust-ops-tier0", *args]))
     run(
         [f"{package}/bin/trust-ops-tier0", *args, "--ceremony-dir", str(CEREMONY),
          "--manifest-sha256", sha256(CEREMONY / "tier0.json"), "--actor", "officer"],
@@ -562,7 +576,9 @@ def tier0(*args):
     )  # fmt: skip
 
 
-def trust_ops(*args, **kwargs):
+def trust_ops(*args, show=False, **kwargs):
+    if show:
+        echo("operator", shlex.join(["trust-ops", *map(str, args)]))
     package = nix_build("packages.x86_64-linux.trust-ops")
     pinned = ["--roster-sha256", sha256(ROSTER / "roster.json")] if "--node" in args else []
     return run([f"{package}/bin/trust-ops", *args, "--site-dir", str(ROSTER), *pinned], **kwargs)
@@ -633,37 +649,53 @@ def sign(ca, ticket_id, csr, profile, subject, san, days, **extra):
     return issued
 
 
-def ceremony(args):
-    for path in (PEOPLE, CARDS, CEREMONY / "tier1", CEREMONY / "audit"):
+def roster(args):
+    """Tier 1: who operates the cluster. Before Tier 0, whose tool refuses a
+    custodian who is also an operator (design 12.5)."""
+    for path in (PEOPLE, CEREMONY / "tier1"):
         path.mkdir(parents=True, exist_ok=True)
-
-    log("Tier 1: operator keys and roster")
     make_operators(args.yubikey)
     write_roster()
     export = CEREMONY / "tier1" / "lab.json"
     if not export.exists():
-        trust_ops("roster", "export-operators", "--out", str(export))
+        trust_ops("roster", "export-operators", "--out", str(export), show=True)
 
-    log("Tier 0: custodians, cards and manifest")
+
+def tier0_init(args):
+    """Tier 0: custodians, the offline root and the transport CA (design 4.5)."""
+    if not (CEREMONY / "tier1" / "lab.json").exists():
+        die("no operator export: run `roster` first")
+    for path in (CARDS, CEREMONY / "audit"):
+        path.mkdir(parents=True, exist_ok=True)
+
+    log("Tier 0: custodians, their cards and the manifest")
     write_tier0_manifest()
+    tier0("roster", "validate", "--env", "dev", "--degraded")
+
     cards = ["--degraded", "--cards", str(CARDS)]
     if not (CEREMONY / "ca" / "root" / "ca.crt.pem").exists():
+        log("Tier 0: the root CA, split 3 of 5 onto the cards")
         tier0("ca", "init", "--ca", "root", *cards)
     if not (CEREMONY / "ca" / "dev-transport" / "ca.csr.pem").exists():
+        log("Tier 0: the transport CA, split the same way")
         tier0("ca", "init", "--ca", "transport", "--env", "dev", *cards)
+    log("Tier 0: the root signs the transport CA")
     sign(
         "root", "transport-ca", CEREMONY / "ca" / "dev-transport" / "ca.csr.pem",
         "sub-ca", "trust-lab dev-transport CA", [], 365, for_ca="dev-transport",
     )  # fmt: skip
 
+    log("Tier 0: anyone can check the ceremony directory, with no card")
+    package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
+    check = ["verify", "--ceremony-dir", str(CEREMONY), "--manifest-sha256", sha256(CEREMONY / "tier0.json")]
+    echo("anyone", shlex.join(["trust-ops-tier0", *check]))
+    run([f"{package}/bin/trust-ops-tier0", *check])
+
     log("Tier 1: pinning the root in the roster")
     (SITE / "pki").mkdir(exist_ok=True)
     shutil.copy(CEREMONY / "ca" / "root" / "ca.crt.pem", SITE / "pki" / "root.pem")
     write_roster()
-    trust_ops("roster", "validate")
-    package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
-    run([f"{package}/bin/trust-ops-tier0", "verify", "--ceremony-dir", str(CEREMONY),
-         "--manifest-sha256", sha256(CEREMONY / "tier0.json")])  # fmt: skip
+    trust_ops("roster", "validate", show=True)
 
 
 # --- transport certificates --------------------------------------------------
@@ -672,7 +704,7 @@ def ceremony(args):
 def node_tls(node):
     """Keys stay on the node; the request comes out, the certificates go in."""
     root = (CEREMONY / "ca" / "root" / "ca.crt.pem").read_text()
-    on_node(node, "sudo trust-tls install root", input=root)
+    on_node(node, "sudo trust-tls install root", show=True, input=root)
     # A certificate is valid from the second it is signed, and a node that has
     # just booted may still be behind that.
     wait_until(
@@ -681,20 +713,20 @@ def node_tls(node):
     )
     for kind, san in (("server", [node, NODES[node]["address"]]), ("client", [node])):
         csr = STATE / f"{node}.{kind}.csr"
-        csr.write_text(on_node(node, f"sudo trust-tls csr {kind}", stdout=subprocess.PIPE).stdout)
+        csr.write_text(on_node(node, f"sudo trust-tls csr {kind}", show=True, stdout=subprocess.PIPE).stdout)
         issued = sign("transport", f"{node}-{kind}-{int(time.time())}", csr, "node", node, san, 360)
-        on_node(node, f"sudo trust-tls install {kind}", input=(issued / "chain.pem").read_text())
+        on_node(node, f"sudo trust-tls install {kind}", show=True, input=(issued / "chain.pem").read_text())
 
 
 def tls(args):
     if not (CEREMONY / "issued" / "transport-ca").exists():
-        die("no transport CA: run `ceremony` first")
+        die("no transport CA: run `tier0` first")
     for node in args.nodes:
         if on_node(node, "sudo trust-tls status", check=False, capture_output=True).returncode != 0:
             log(f"{node}: signing the transport certificates")
             node_tls(node)
         # Without certificates it restart-looped into systemd's start limit.
-        on_node(node, "sudo systemctl reset-failed openbao && sudo systemctl start openbao")
+        on_node(node, "sudo systemctl reset-failed openbao && sudo systemctl start openbao", show=True)
     for node in args.nodes:
         deadline = time.time() + 120
         while True:
@@ -743,6 +775,7 @@ def init(args):
     trust_ops(
         "ceremony", "init", "--node", first, "--actor", "alice",
         "--out-dir", str(ARTIFACTS), "--root-token-recipient", "bob",
+        show=True,
     )  # fmt: skip
 
 
@@ -760,7 +793,7 @@ def unseal_node(node, operators):
             break
         # The share stays in this process's pipes: never a file or an argument.
         share = operator_gpg(name, "--decrypt", str(ARTIFACTS / f"{name}.pgp"), capture_output=True).stdout
-        trust_ops("unseal", "submit", "--node", node, "--actor", name, input=share)
+        trust_ops("unseal", "submit", "--node", node, "--actor", name, show=True, input=share)
         status = seal_status(node)
     # A follower unseals only after it has joined, some seconds later.
     deadline = time.time() + 120
@@ -969,9 +1002,9 @@ def patroni_leader():
     return None
 
 
-def sql(node, query):
+def sql(node, query, show=False):
     psql = "sudo runuser -u patroni -- psql -h /run/patroni-pg -U postgres -Atc"
-    return on_node(node, f"{psql} {shlex.quote(query)}", stdout=subprocess.PIPE).stdout.strip()
+    return on_node(node, f"{psql} {shlex.quote(query)}", show=show, stdout=subprocess.PIPE).stdout.strip()
 
 
 def spire_healthy(node):
@@ -985,19 +1018,19 @@ def configure(args):
     configure_openbao()
     for node in NODES:
         log(f"{node}: node certificates from pki-infra")
-        on_node(node, "sudo systemctl reset-failed trust-certs-renew; sudo systemctl start trust-certs-renew")
+        on_node(node, "sudo systemctl reset-failed trust-certs-renew; sudo systemctl start trust-certs-renew", show=True)
         on_node(node, "sudo test -s /run/certs/db.key -a -s /run/certs/spire-db-client.key")
     # All three first: etcd has no quorum, and does not report ready, alone.
     for node in NODES:
-        on_node(node, "sudo systemctl reset-failed etcd patroni; sudo systemctl start --no-block etcd patroni")
+        on_node(node, "sudo systemctl reset-failed etcd patroni; sudo systemctl start --no-block etcd patroni", show=True)
     leader = wait_until("a Patroni leader with two streaming replicas", patroni_leader)
     log(f"Patroni leader: {leader}")
     if sql(leader, "select 1 from pg_roles where rolname = 'spire'") != "1":
-        sql(leader, "CREATE ROLE spire LOGIN")
+        sql(leader, "CREATE ROLE spire LOGIN", show=True)
     if sql(leader, "select 1 from pg_database where datname = 'spire'") != "1":
-        sql(leader, "CREATE DATABASE spire OWNER spire")
+        sql(leader, "CREATE DATABASE spire OWNER spire", show=True)
     for node in NODES:
-        on_node(node, "sudo systemctl reset-failed spire-server; sudo systemctl restart --no-block spire-server")
+        on_node(node, "sudo systemctl reset-failed spire-server; sudo systemctl restart --no-block spire-server", show=True)
     for node in NODES:
         wait_until(f"the SPIRE server on {node}", spire_healthy(node), timeout=300)
         log(f"{node}: SPIRE server healthy")
@@ -1075,7 +1108,7 @@ def renew(args):
     for node in args.nodes:
         wait_healthy(node)
         before, pids = certificate(node, "/run/certs/db.pem"), main_pids(node)
-        on_node(node, "sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew")
+        on_node(node, "sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew", show=True)
         if certificate(node, "/run/certs/db.pem") == before:
             die(f"{node}: the node certificate did not change")
         if main_pids(node) != pids:
@@ -1089,9 +1122,9 @@ def renew(args):
         if certificate(node, "/var/lib/trust/tls/node-client.pem") == before:
             die(f"{node}: the transport certificate did not change")
         # OpenBao reads its listener certificate only when it starts.
-        on_node(node, "sudo systemctl restart openbao")
+        on_node(node, "sudo systemctl restart openbao", show=True)
         unseal_node(node, args.operators)
-        on_node(node, "sudo systemctl restart --no-block spire-server")
+        on_node(node, "sudo systemctl restart --no-block spire-server", show=True)
         wait_healthy(node)
         log(f"{node}: OpenBao and SPIRE serve with them")
 
@@ -1114,20 +1147,22 @@ def etcdctl(node, arguments, **kwargs):
 def forget_member(node, survivor):
     """Remove a lost node from the Raft and etcd clusters."""
     if any(p["node_id"] == node for p in raft_peers()):
+        echo("operator", f"bao operator raft remove-peer {node}")
         bao_call("POST", "sys/storage/raft/remove-peer", {"server_id": node})
     for member in json.loads(etcdctl(survivor, "member list -w json"))["members"]:
         if f"https://{node}:2380" in member["peerURLs"]:
-            etcdctl(survivor, f"member remove {member['ID']:x}")
+            etcdctl(survivor, f"member remove {member['ID']:x}", show=True)
 
 
 def join_etcd(node, survivor):
     """Add an empty node to the running etcd cluster, which it must not bootstrap."""
-    etcdctl(survivor, f"member add {node} --peer-urls=https://{node}:2380")
+    etcdctl(survivor, f"member add {node} --peer-urls=https://{node}:2380", show=True)
     dropin = "/run/systemd/system/etcd.service.d"
     on_node(
         node,
         f"sudo mkdir -p {dropin} && printf '[Service]\\nEnvironment=ETCD_INITIAL_CLUSTER_STATE=existing\\n'"
         f" | sudo tee {dropin}/join.conf >/dev/null && sudo systemctl daemon-reload",
+        show=True,
     )
 
 
@@ -1173,16 +1208,16 @@ def rotate_sb(args):
     for node in args.nodes:
         wait_healthy(node)
         log(f"{node}: new Secure Boot keys, boot files signed with them")
-        on_node(node, "sudo sbctl rotate-keys")
+        on_node(node, "sudo sbctl rotate-keys", show=True)
         # sbctl re-signs only what is in its own database, not lanzaboote's files.
-        on_node(node, f"for f in $(sudo sh -c 'ls {SIGNED_FILES}'); do sudo sbctl sign $f || exit 1; done")
+        on_node(node, f"for f in $(sudo sh -c 'ls {SIGNED_FILES}'); do sudo sbctl sign $f || exit 1; done", show=True)
         report = on_node(node, f"sudo sh -c 'sbctl verify {SIGNED_FILES}'", stdout=subprocess.PIPE).stdout
         if "not signed" in report:
             die(f"{node}: unsigned boot files, do not reboot it:\n{report}")
 
         log(f"{node}: rebooting; the console asks for the recovery passphrase")
         reboot_with_passphrase(
-            node, lambda: on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", capture_output=True)
+            node, lambda: on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", show=True, capture_output=True)
         )
         after_rotation(node, args.operators)
 
@@ -1190,19 +1225,19 @@ def rotate_sb(args):
 def after_rotation(node, operators):
     """Bind the disk and the certificate keys to the new boot state."""
     check_secure_boot(node)
-    on_node(node, "sudo trust-disk enroll", input=recovery(node) + "\n")
+    on_node(node, "sudo trust-disk enroll", show=True, input=recovery(node) + "\n")
     restart_machine(node)
     log(f"{node}: unlocks with the TPM again")
-    on_node(node, "sudo rm -rf /var/tmp/sbctl")
+    on_node(node, "sudo rm -rf /var/tmp/sbctl", show=True)
 
     # The certificate keys were sealed to the old boot state too. New ones
     # come from the node's own OpenBao, so unseal first.
     unseal_node(node, operators)
-    on_node(node, "sudo systemctl reset-failed trust-certs-restore trust-certs-renew")
-    on_node(node, "sudo systemctl start trust-certs-renew")
-    on_node(node, "sudo systemctl restart trust-certs-restore")
-    on_node(node, "sudo systemctl reset-failed etcd patroni spire-server")
-    on_node(node, "sudo systemctl restart --no-block etcd patroni spire-server")
+    on_node(node, "sudo systemctl reset-failed trust-certs-restore trust-certs-renew", show=True)
+    on_node(node, "sudo systemctl start trust-certs-renew", show=True)
+    on_node(node, "sudo systemctl restart trust-certs-restore", show=True)
+    on_node(node, "sudo systemctl reset-failed etcd patroni spire-server", show=True)
+    on_node(node, "sudo systemctl restart --no-block etcd patroni spire-server", show=True)
     wait_healthy(node)
     log(f"{node}: back in all three clusters")
 
@@ -1254,9 +1289,10 @@ def main():
         p = phases.add_parser(name, help=text)
         p.add_argument("nodes", nargs="*", metavar="NODE")
         p.set_defaults(run=func)
-    p = phases.add_parser("ceremony", help="Tier 1 roster, Tier 0 root and transport CA")
+    p = phases.add_parser("roster", help="Tier 1 operators and the roster")
     p.add_argument("--yubikey", action="store_true", help="operator alice is the plugged-in card (read only)")
-    p.set_defaults(run=ceremony)
+    p.set_defaults(run=roster)
+    phases.add_parser("tier0", help="initialise Tier 0: root and transport CA").set_defaults(run=tier0_init)
     phases.add_parser("init", help="initialise OpenBao with PGP-wrapped shares").set_defaults(run=init)
     p = phases.add_parser("unseal", help="unseal with two operators' shares; check the cluster")
     p.add_argument("nodes", nargs="*", metavar="NODE")

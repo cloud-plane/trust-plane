@@ -23,7 +23,7 @@
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
 
       # The Tier 1 roster (design 12.5), from the fleet and the operators that
-      # `trust-lab ceremony` made. The CA is pinned once the root has signed.
+      # `trust-lab roster` and `tier0` made. The CA is pinned once the root has signed.
       inventory = trust-plane.lib.mkInventory {
         inherit pkgs fleet;
         rootOfTrust = "trust-lab";
