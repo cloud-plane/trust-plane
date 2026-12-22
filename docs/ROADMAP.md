@@ -101,6 +101,11 @@
 ## Test status (TCG, no KVM)
 
 - `tpm-seal`: passes (9 subtests).
+- `openpgp-vpcd`: passes (8 subtests; a spike over Nitrokey's OpenPGP applet as
+  a virtual card: on-card key, policy objects, share storage in data object
+  `0102`, decryption on the card). Not in CI. Open from it: `decrypt_on_card`
+  stops only `gpg-agent`, so a following call can find the reader still held by
+  the exiting `scdaemon`.
 - `admin-access`: passes (10 subtests).
 - `bao-cluster`: passes (12 subtests: init, EK-bound key delivery, TPM unseal
   without a human, three-voter Raft ring, lock PCR, two audit devices with a

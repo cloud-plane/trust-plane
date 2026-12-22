@@ -163,6 +163,18 @@ that needs `--replace` or `--replace-foreign` and audits what it removed.
 request and certificate and its node certificates' issuer, and that a CA made
 before the section existed is refused.
 
+`openpgp-vpcd` is a spike, not a test of shipped behaviour: whether the Tier 0
+share cards could use the OpenPGP card applet alone, so that another vendor's
+card works. A VM runs Nitrokey's applet (`opcard`, built by
+`pkgs/virtual-openpgp-card`) as a virtual card behind `vpcd`, driven by the real
+`pcscd`, `gpg` and `scdaemon`. It passes these: a holder key generated on the
+card with touch on for decryption; `trust-ops-card` reading the touch mode and
+PIN tries; seven CAs' share objects (Curve25519 holder) in 2116 of the 4096
+bytes of private use data object `0102`, read without a PIN and written only with
+the admin PIN; each share decrypting on the card. With RSA-4096 holders the same
+seven would take 5224 bytes and not fit. The virtual card answers the touch
+itself, and nothing here says how a YubiKey behaves. CI does not run it.
+
 The card layer (`crates/card`) is tested against an in-memory PIV card that
 checks the framing a real card checks (chaining, TLV, the mutual management-key
 handshake, write authentication), and the AES step against the FIPS 197 vector.
