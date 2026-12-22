@@ -471,7 +471,7 @@ fn a_ticket_that_does_not_match_the_request_or_the_signer_is_refused() {
                 t["profile"] = "node".into();
                 t["for_ca"] = "dev-transport".into();
             }),
-            "signs sub-ca certificates",
+            "signs sub-ca and bao-intermediate certificates",
         ),
         (
             "wrong profile for the root",

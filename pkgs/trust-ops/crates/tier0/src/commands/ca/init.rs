@@ -340,7 +340,9 @@ impl<'a> Init<'a> {
                     serial,
                     not_before: now_secs,
                     days: 3650,
-                    path_len: 1,
+                    // two CAs may follow: `pki-spire`, then the CA SPIRE
+                    // makes below it (design 4.1, 4.4)
+                    path_len: 2,
                 },
             )
             .map_err(|e| e.to_string())?;

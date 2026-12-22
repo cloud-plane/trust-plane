@@ -89,7 +89,7 @@ pub(crate) struct Ticket {
     pub(crate) env: String,
     /// sha256 of the request file as given to `--csr`.
     pub(crate) csr_sha256: String,
-    /// `sub-ca`, `node` or `operator`.
+    /// `sub-ca`, `node`, `operator` or `bao-intermediate`.
     pub(crate) profile: String,
     /// Subject common name; the request must carry exactly this.
     pub(crate) subject_cn: String,
@@ -103,6 +103,10 @@ pub(crate) struct Ticket {
     /// and the certificate is installed there. Not allowed otherwise.
     #[serde(default)]
     pub(crate) for_ca: Option<String>,
+    /// For a `bao-intermediate` ticket: `pki-infra` or `pki-spire`. What the
+    /// certificate may certify comes from the manifest. Not allowed otherwise.
+    #[serde(default)]
+    pub(crate) mount: Option<String>,
 }
 
 /// Run the command.
@@ -123,13 +127,41 @@ pub fn run(args: &Args) -> ExitCode {
     }
 }
 
-/// The profile a CA signs, and no other.
-fn profile_of(which: Which) -> Profile {
+/// The profiles a CA signs, and no other.
+pub(crate) fn profiles_of(which: Which) -> &'static [Profile] {
     match which {
-        Which::Root => Profile::SubCa,
-        Which::Transport => Profile::Node,
-        Which::Admin => Profile::Operator,
+        Which::Root => &[Profile::SubCa, Profile::BaoIntermediate],
+        Which::Transport => &[Profile::Node],
+        Which::Admin => &[Profile::Operator],
     }
+}
+
+/// What the manifest lets the intermediate of `mount` in `env` certify.
+pub(crate) fn constraints_of(
+    t0: &Tier0Manifest,
+    env: &str,
+    mount: Option<&str>,
+) -> Result<x509::Constraints, String> {
+    let mount = mount.ok_or("a bao-intermediate ticket names the mount it is for")?;
+    let limits = env
+        .parse::<Env>()
+        .ok()
+        .and_then(|e| t0.env(e))
+        .and_then(|cas| cas.intermediates.as_ref());
+    let found = match mount {
+        "pki-infra" => limits
+            .and_then(|i| i.pki_infra.as_ref())
+            .map(|i| x509::Constraints::Infra(i.dns_names.clone())),
+        "pki-spire" => limits
+            .and_then(|i| i.pki_spire.as_ref())
+            .map(|i| x509::Constraints::Spire(i.trust_domain.clone())),
+        _ => {
+            return Err(format!(
+                "{mount:?} is not an intermediate: pki-infra or pki-spire"
+            ));
+        }
+    };
+    found.ok_or_else(|| format!("the manifest has no envs.{env}.intermediates.{mount}"))
 }
 
 /// Run `ca sign` against `cards`; the real entry point wraps it with the host probe and the clock.
@@ -322,7 +354,7 @@ fn check_ticket(
     csr: &Input,
     label: &str,
     env: &str,
-    signer: Profile,
+    signs: &[Profile],
 ) -> Result<Profile, String> {
     if t.ca != label || t.env != env {
         return Err(format!(
@@ -338,10 +370,14 @@ fn check_ticket(
     }
     let profile =
         Profile::parse(&t.profile).ok_or_else(|| format!("unknown profile {:?}", t.profile))?;
-    if profile != signer {
+    if !signs.contains(&profile) {
         return Err(format!(
             "{label} signs {} certificates, the ticket asks for {}",
-            signer.name(),
+            signs
+                .iter()
+                .map(|p| p.name())
+                .collect::<Vec<_>>()
+                .join(" and "),
             profile.name()
         ));
     }
@@ -356,14 +392,17 @@ fn check_ticket(
     }
     x509::common_name(&t.subject_cn).map_err(|e| e.to_string())?;
     check_for_ca(t0, t, profile, env)?;
+    check_mount(t0, t, profile, env)?;
     match profile {
         Profile::Node if t.san.is_empty() || t.san.len() > MAX_SANS => Err(format!(
             "a node ticket needs 1..={MAX_SANS} subject alternative names"
         )),
-        Profile::SubCa | Profile::Operator if !t.san.is_empty() => Err(format!(
-            "a {} ticket carries no subject alternative names",
-            profile.name()
-        )),
+        Profile::SubCa | Profile::Operator | Profile::BaoIntermediate if !t.san.is_empty() => {
+            Err(format!(
+                "a {} ticket carries no subject alternative names",
+                profile.name()
+            ))
+        }
         _ => Ok(profile),
     }?;
     for s in &t.san {
@@ -401,6 +440,31 @@ fn check_for_ca(t0: &Tier0Manifest, t: &Ticket, profile: Profile, env: &str) -> 
     if t.subject_cn != cn {
         return Err(format!(
             "the subject of a CA for {for_ca} is {cn:?}, the ticket says {:?}",
+            t.subject_cn
+        ));
+    }
+    Ok(())
+}
+
+/// An intermediate ticket names a mount the manifest has limits for, and the
+/// subject follows from it; any other ticket names none.
+fn check_mount(t0: &Tier0Manifest, t: &Ticket, profile: Profile, env: &str) -> Result<(), String> {
+    if profile != Profile::BaoIntermediate {
+        return match t.mount {
+            Some(_) => Err(format!("a {} ticket does not take mount", profile.name())),
+            None => Ok(()),
+        };
+    }
+    let mount = t.mount.as_deref();
+    constraints_of(t0, env, mount)?;
+    let cn = format!(
+        "{} {env}-{} CA",
+        t0.root_of_trust,
+        mount.unwrap_or_default()
+    );
+    if t.subject_cn != cn {
+        return Err(format!(
+            "the subject of this intermediate is {cn:?}, the ticket says {:?}",
             t.subject_cn
         ));
     }
@@ -518,6 +582,8 @@ impl Generation<'_> {
 struct Vetted {
     /// What the ticket has the CA sign.
     profile: Profile,
+    /// An intermediate's name constraints, from the manifest.
+    constraints: Option<x509::Constraints>,
     /// The request: subject and key, its signature already verified.
     csr: x509::CsrInfo,
     /// The CA certificate, as far as issuing needs it.
@@ -559,10 +625,14 @@ fn vet(
     } else {
         env_name(args.session.env())
     };
-    let signer = profile_of(args.ca);
+    let signs = profiles_of(args.ca);
     let kind = kind_of(args.session.env(), args.ca);
     check_record(&loaded.record, t0, rec, label, &env, kind)?;
-    let profile = check_ticket(t0, &loaded.ticket, &loaded.csr, label, &env, signer)?;
+    let profile = check_ticket(t0, &loaded.ticket, &loaded.csr, label, &env, signs)?;
+    let constraints = match profile {
+        Profile::BaoIntermediate => Some(constraints_of(t0, &env, loaded.ticket.mount.as_deref())?),
+        _ => None,
+    };
     let csr_der = x509::pem_decode("CERTIFICATE REQUEST", &loaded.csr.text)
         .map_err(|e| format!("{}: {e}", args.csr.display()))?;
     let csr = x509::parse_csr(&csr_der).map_err(|e| format!("{}: {e}", args.csr.display()))?;
@@ -572,7 +642,7 @@ fn vet(
         return Err(format!(
             "the request's subject {} is not the ticket's {wanted}{}",
             csr.subject,
-            if profile == Profile::SubCa {
+            if matches!(profile, Profile::SubCa | Profile::BaoIntermediate) {
                 " (a CA's subject carries the manifest's ca_names)"
             } else {
                 ""
@@ -620,6 +690,7 @@ fn vet(
         .map_err(|_| "the record's set_id is not hex".to_owned())?;
     Ok(Vetted {
         profile,
+        constraints,
         csr,
         issuer,
         set_id,
@@ -718,6 +789,7 @@ fn issue_certificate(
             names,
             subject_point: &vetted.csr.point,
             sans: &ticket.san,
+            constraints: vetted.constraints.as_ref(),
             serial,
             not_before: now_secs,
             days: ticket.ttl_days,
@@ -1188,6 +1260,7 @@ mod tests {
                 subject_cn: &crate::commands::ca::common::root_cn("example"),
                 subject_point: key.public_point(),
                 sans: &[],
+                constraints: None,
                 serial: [2; 20],
                 not_before: 1_800_000_000,
                 days: 30,
@@ -1219,6 +1292,7 @@ mod tests {
                     subject_cn: cn,
                     subject_point: sub.public_point(),
                     sans: &[],
+                    constraints: None,
                     serial: [3; 20],
                     not_before: 1_800_000_000,
                     days: 30,

@@ -30,6 +30,7 @@ use trust_ops_core::roster::{self, Env};
 
 use super::ca::{Ticket, env_name, file_safe};
 use super::ca::{Which, check_ca_cert, check_record, kind_of, select};
+use super::ca::{constraints_of, profiles_of};
 use super::session::{AUDIT_DIR, MANIFEST_FILE, TIER1_DIR};
 use crate::ca::record::{BUILD, CaRecordFile};
 use crate::ca::x509::{self, Profile};
@@ -386,9 +387,9 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
     // what the ticket authorised is what the certificate is: the signer's own
     // profile, the ticket's names and lifetime, the profile's extensions
     let allowed = match ticket.ca.as_str() {
-        "root" => Profile::SubCa,
-        l if l.ends_with("-transport") => Profile::Node,
-        l if l.ends_with("-admin") => Profile::Operator,
+        "root" => Which::Root,
+        l if l.ends_with("-transport") => Which::Transport,
+        l if l.ends_with("-admin") => Which::Admin,
         _ => {
             return Err(format!(
                 "{}: {:?} is not a CA",
@@ -397,17 +398,35 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
             ));
         }
     };
-    if profile != allowed {
+    let allowed = profiles_of(allowed);
+    if !allowed.contains(&profile) {
         return Err(format!(
             "{}: a {} ticket, but {} signs {} certificates only",
             rel("ticket.json"),
             profile.name(),
             ticket.ca,
-            allowed.name()
+            allowed
+                .iter()
+                .map(|p| p.name())
+                .collect::<Vec<_>>()
+                .join(" and ")
         ));
     }
-    x509::check_issued(&cert, profile, &ticket.san, ticket.ttl_days)
-        .map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
+    let constraints = match profile {
+        Profile::BaoIntermediate => Some(
+            constraints_of(t0, &ticket.env, ticket.mount.as_deref())
+                .map_err(|e| format!("{}: {e}", rel("ticket.json")))?,
+        ),
+        _ => None,
+    };
+    x509::check_issued(
+        &cert,
+        profile,
+        &ticket.san,
+        constraints.as_ref(),
+        ticket.ttl_days,
+    )
+    .map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
 
     // the chain file: the certificate, then the signer, then the root
     let chain = std::fs::read_to_string(dir.join(rel("chain.pem")))

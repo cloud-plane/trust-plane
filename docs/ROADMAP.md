@@ -62,6 +62,9 @@
   policies have no ceremony tooling yet (the VM test sets them up). A failed
   renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
+- Name constraints: the root sets them on the OpenBao intermediates, not yet on
+  the transport and admin CAs (design 4.1). The `pki-operators` intermediate has
+  no signing profile.
 - Transport certificates (`trust.nodeTls`): the keys are plain files (open item
   11 in design 10), nothing warns before the yearly expiry, a key cannot be
   rotated without removing it by hand, and a renewal needs an OpenBao restart.
@@ -139,7 +142,9 @@
   cards, a forged record, ticket and request mismatches, an overlap and a card
   weaker than the manifest's card policy (touch, PIN tries) each refused with
   nothing written, the audit log carrying no share) run in this check's dev
-  build.
+  build. So do those of the OpenBao intermediates (`tests/intermediates.rs`:
+  the root signs `pki-infra` and `pki-spire` with name constraints from the
+  manifest, and `openssl verify` rejects leaves outside them).
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init
