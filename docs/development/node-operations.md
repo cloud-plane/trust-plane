@@ -7,7 +7,7 @@ weight: 12
 Rebooting, renewing certificates, rotating Secure Boot keys and replacing a node
 of a running cluster,
 for a site on the manual unseal model (`trust.tpmUnseal.enable = false`). The
-[lab](../lab/) rehearses each with one command.
+[lab](lab/index.md) rehearses each with one command.
 
 ## One node at a time
 
