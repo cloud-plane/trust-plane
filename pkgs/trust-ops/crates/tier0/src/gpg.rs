@@ -237,7 +237,7 @@ pub struct CardTarget<'a> {
     /// The reader holding the card (the name PC/SC reports), so `scdaemon`
     /// does not pick another card when several are inserted.
     pub reader: &'a str,
-    /// The card's YubiKey serial, in decimal.
+    /// The card's serial, in decimal, as PIV reports it.
     pub serial: &'a str,
 }
 
@@ -291,7 +291,7 @@ impl Gpg {
             }
             let status = self.run(home.path(), &["--card-status", "--with-colons"], b"")?;
             let on_card = card_facts(&String::from_utf8_lossy(&status))?;
-            if !serial_matches(&on_card.serial, card.serial) {
+            if !serial_matches(&on_card.vendor, &on_card.serial, card.serial) {
                 return Err(GpgError::Key(format!(
                     "the OpenPGP applet reports serial {}, not {}",
                     on_card.serial, card.serial
@@ -343,7 +343,9 @@ fn scdaemon_conf(reader: &str) -> Result<String, GpgError> {
 /// What `gpg --card-status --with-colons` says about the card's OpenPGP applet.
 #[derive(Debug, PartialEq, Eq)]
 struct CardFacts {
-    /// The applet's serial number (eight digits, BCD).
+    /// The applet's manufacturer id, four hex digits.
+    vendor: String,
+    /// The applet's serial number, the four bytes in hex.
     serial: String,
     /// The fingerprint of the key in the decryption slot.
     decryption_fpr: String,
@@ -351,11 +353,13 @@ struct CardFacts {
 
 /// Parse the card's serial and decryption-key fingerprint from `--card-status --with-colons`.
 fn card_facts(status: &str) -> Result<CardFacts, GpgError> {
+    let mut vendor = String::new();
     let mut serial = None;
     let mut decryption = None;
     for line in status.lines() {
         let f: Vec<&str> = line.split(':').collect();
         match f.first().copied() {
+            Some("vendor") => vendor = f.get(1).map_or_else(String::new, |s| (*s).to_owned()),
             Some("serial") => serial = f.get(1).map(|s| (*s).to_owned()),
             // fpr:<signature>:<decryption>:<authentication>:
             Some("fpr") => decryption = f.get(2).map(|s| (*s).to_owned()),
@@ -370,6 +374,7 @@ fn card_facts(status: &str) -> Result<CardFacts, GpgError> {
                 ));
             }
             Ok(CardFacts {
+                vendor,
                 serial,
                 decryption_fpr,
             })
@@ -378,11 +383,24 @@ fn card_facts(status: &str) -> Result<CardFacts, GpgError> {
     }
 }
 
-/// The applet serial is the YubiKey serial, zero-padded; compare as numbers.
-fn serial_matches(applet: &str, yubikey: &str) -> bool {
-    let a = applet.trim_start_matches('0');
-    let y = yubikey.trim_start_matches('0');
-    !y.is_empty() && a == y
+/// Yubico's OpenPGP manufacturer id.
+const YUBICO: &str = "0006";
+
+/// Whether the OpenPGP applet's serial is the card `piv` names (decimal).
+///
+/// A YubiKey puts the decimal digits into the applet's serial (BCD), so the two
+/// read alike. Other makers put the same number there in binary, which `gpg`
+/// prints in hex.
+fn serial_matches(vendor: &str, applet: &str, piv: &str) -> bool {
+    if vendor == YUBICO {
+        let a = applet.trim_start_matches('0');
+        let p = piv.trim_start_matches('0');
+        return !p.is_empty() && a == p;
+    }
+    match (u32::from_str_radix(applet, 16), piv.parse::<u32>()) {
+        (Ok(a), Ok(p)) => a != 0 && a == p,
+        _ => false,
+    }
 }
 
 /// Write `bytes` to a new file readable by the owner only.
@@ -627,6 +645,7 @@ mod tests {
         assert_eq!(
             card_facts(status).unwrap(),
             CardFacts {
+                vendor: "0006".into(),
                 serial: "40121570".into(),
                 decryption_fpr: "BBBB".into()
             }
@@ -639,12 +658,26 @@ mod tests {
     }
 
     #[test]
-    fn the_applet_serial_is_compared_as_a_number() {
-        assert!(serial_matches("00123456", "123456"));
-        assert!(serial_matches("40121570", "40121570"));
-        assert!(!serial_matches("40121570", "40121571"));
-        assert!(!serial_matches("00000000", "0"));
-        assert!(!serial_matches("", ""));
+    fn a_yubikey_applet_serial_is_the_decimal_serial() {
+        assert!(serial_matches(YUBICO, "00123456", "123456"));
+        assert!(serial_matches(YUBICO, "40121570", "40121570"));
+        assert!(!serial_matches(YUBICO, "40121570", "40121571"));
+        assert!(!serial_matches(YUBICO, "00000000", "0"));
+        assert!(!serial_matches(YUBICO, "00000000", ""));
+    }
+
+    #[test]
+    fn another_makers_applet_serial_is_the_same_number_in_hex() {
+        // PIV gives 0xC0FFEE01 in decimal, gpg prints the four bytes in hex
+        assert!(serial_matches("000f", "C0FFEE01", "3237998081"));
+        assert!(serial_matches("000F", "0000002a", "42"));
+        assert!(!serial_matches("000f", "C0FFEE01", "3237998082"));
+        assert!(
+            !serial_matches("000f", "00000042", "42"),
+            "hex, not decimal"
+        );
+        assert!(!serial_matches("000f", "00000000", "0"));
+        assert!(!serial_matches("000f", "nonsense", "42"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! The PC/SC transport and finding a card by its serial number.
 
 use std::ffi::CString;
+use std::time::{Duration, Instant};
 
 use crate::{Error, Piv, Transport};
 
@@ -68,12 +69,46 @@ pub fn list_readers() -> Result<Vec<Reader>, Error> {
     Ok(names.into_iter().map(|name| Reader { name }).collect())
 }
 
-/// The inserted card whose YubiKey serial is `serial`, with its PIV applet
-/// selected. A reader with no card, or a card without PIV, is skipped.
+/// How long to wait for another program to let a card go: `scdaemon` is still
+/// exiting for a moment after the `gpg` run that started it.
+const BUSY_WAIT: Duration = Duration::from_secs(5);
+
+/// Run `look` again for as long as it says `Busy`, up to `wait`.
+fn while_busy<T>(
+    wait: Duration,
+    mut look: impl FnMut() -> Result<T, Error>,
+    busy: impl Fn(&Error) -> bool,
+) -> Result<T, Error> {
+    let start = Instant::now();
+    loop {
+        match look() {
+            Err(e) if busy(&e) && start.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The inserted card whose serial is `serial`, with its PIV applet selected. A
+/// reader with no card, or a card without PIV, is skipped; a card another
+/// program holds is waited for briefly.
 ///
 /// # Errors
 /// [`Error::NoSuchCard`] when no inserted card has that serial.
 pub fn find_by_serial(serial: &str) -> Result<(Reader, Piv<Box<dyn Transport>>), Error> {
+    // `look` reports a held reader as `Pcsc`, naming it
+    while_busy(
+        BUSY_WAIT,
+        || look_for(serial),
+        |e| matches!(e, Error::Pcsc(m) if m.contains(HELD)),
+    )
+}
+
+/// Part of the message for a reader another program holds.
+const HELD: &str = "another program holds";
+
+fn look_for(serial: &str) -> Result<(Reader, Piv<Box<dyn Transport>>), Error> {
     let mut busy = Vec::new();
     for reader in list_readers()? {
         let transport = match reader.connect() {
@@ -95,7 +130,7 @@ pub fn find_by_serial(serial: &str) -> Result<(Reader, Piv<Box<dyn Transport>>),
         Err(Error::NoSuchCard(serial.to_owned()))
     } else {
         Err(Error::Pcsc(format!(
-            "card {serial} not found, and another program holds {} (stop gpg-agent/scdaemon \
+            "card {serial} not found, and {HELD} {} (stop gpg-agent/scdaemon \
              or any other card user, then retry)",
             busy.join(", ")
         )))
@@ -105,6 +140,39 @@ pub fn find_by_serial(serial: &str) -> Result<(Reader, Piv<Box<dyn Transport>>),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_card_is_waited_for_and_an_absent_one_is_not() {
+        let mut left = 2;
+        let found = while_busy(
+            Duration::from_secs(5),
+            || match left {
+                0 => Ok(7),
+                _ => {
+                    left -= 1;
+                    Err(Error::Busy)
+                }
+            },
+            |e| *e == Error::Busy,
+        );
+        assert_eq!(found, Ok(7));
+
+        let mut looks = 0;
+        let absent: Result<(), _> = while_busy(
+            Duration::from_secs(5),
+            || {
+                looks += 1;
+                Err(Error::NoSuchCard("1".into()))
+            },
+            |e| *e == Error::Busy,
+        );
+        assert!(absent.is_err());
+        assert_eq!(looks, 1);
+
+        let held: Result<(), _> =
+            while_busy(Duration::ZERO, || Err(Error::Busy), |e| *e == Error::Busy);
+        assert_eq!(held, Err(Error::Busy), "not for ever");
+    }
 
     #[test]
     fn a_card_held_by_another_program_is_busy_not_absent() {

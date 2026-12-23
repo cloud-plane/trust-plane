@@ -22,7 +22,12 @@ parts of this design.
   **only** as a PIV data object in the Yubico-writable range
   (`5f0000`–`5fffff`, `ykman piv objects import`, management key + PIN
   where the firmware enforces them, A17), one share per custodian YubiKey;
-  the same dual-applet card holds the OpenPGP decryption key. Objects are
+  the same dual-applet card holds the OpenPGP decryption key. A card other
+  than a YubiKey does not take that range; its shares go to the retired PIV
+  certificate objects (`5fc10d`–`5fc120`), named per holder in the roster, and
+  its management key must be AES. The OpenPGP applet's private use object
+  `0102` was not selected as storage: seven Curve25519 shares take 2116 of its
+  4096 bytes, seven RSA-4096 ones would take 5224. Objects are
   hash-attested at write and re-attested at every read, the plaintext
   share after decryption (`card write`, `card attest`, `card read` —
   design 12.2). Nothing is ever written down: no paper, no files, no disk

@@ -57,6 +57,13 @@ relative to the directory, so a log carries no host path.
 | `envs.<env>.intermediates` | Optional: what the root OpenBao intermediates may certify. `pki-infra` takes `dns_names` (every name, each with its subdomains), `pki-spire` takes `trust_domain`. Absent, the root signs no intermediate. |
 | `card_policy`                     | `touch` (`off`, `on`, `fixed`) and `min_pin_retries`. A card weaker than the policy is refused before any PIN is spent.                                                                                                                                                                                               |
 
+A holder without a `piv_object` gets the one derived from the CA (`5f0100` for
+the root), which is a YubiKey's range. A card other than a YubiKey does not
+store those: name a retired PIV certificate object (`5fc10d`–`5fc120`), a
+different one per CA on the same card, and give the card an AES management key
+before the first ceremony. Only virtual cards have been tried
+([Testing](testing.md)).
+
 Validate it with `roster validate` before anything else. The manifest is
 **pinned**: every command takes `--manifest-sha256`, the sha256 the operators
 recorded from the signed commit, and refuses a file that differs.

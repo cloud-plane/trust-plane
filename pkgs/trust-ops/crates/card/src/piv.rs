@@ -15,8 +15,9 @@ use crate::{Error, Transport};
 /// A YubiKey data object holds at most this much (3052 bytes of content).
 pub const MAX_OBJECT_LEN: usize = 3052;
 
-/// The PIV application identifier prefix (RID and PIX).
-const AID: [u8; 5] = [0xA0, 0x00, 0x00, 0x03, 0x08];
+/// The PIV application identifier without its version (SP 800-73-4). A YubiKey
+/// also takes the five byte registered id alone; other applets do not.
+const AID: [u8; 9] = [0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00];
 /// AES block length: the management-key challenge is one block.
 const BLOCK: usize = 16;
 /// The management key's key reference.
@@ -57,20 +58,27 @@ pub struct ObjectId([u8; 3]);
 impl ObjectId {
     /// Parse `5fxxxx` (any case), refusing the ids the card itself uses.
     ///
+    /// The retired certificate objects `5fc10d`..`5fc120` are accepted: some
+    /// applets store no other free object (design 12.1). A YubiKey uses them
+    /// only for retired key management certificates, so name one there only if
+    /// the card has none.
+    ///
     /// # Errors
     /// [`Error::Invalid`] unless it is six hex digits starting `5f`, outside
-    /// `5fc1xx` (the NIST PIV objects: CHUID, the certificates, keys history)
-    /// and `5fffxx` (Yubico's: attestation, admin data, printed info).
+    /// `5fc1xx` (the NIST PIV objects: CHUID, the certificates, keys history),
+    /// the retired certificates excepted, and `5fffxx` (Yubico's: attestation,
+    /// admin data, printed info).
     pub fn parse(text: &str) -> Result<Self, Error> {
         let bad = || {
             Error::Invalid(format!(
-                "PIV object {text:?} is not 5fxxxx (six hex digits) outside 5fc1xx and 5fffxx, \
-                 which the card uses itself"
+                "PIV object {text:?} is not 5fxxxx (six hex digits) outside 5fffxx and 5fc1xx \
+                 (5fc10d..5fc120 excepted), which the card uses itself"
             ))
         };
         let bytes = hex::decode(text).map_err(|_| bad())?;
         match <[u8; 3]>::try_from(bytes.as_slice()) {
             Ok(id) if id[0] == 0x5F && !matches!(id[1], 0xC1 | 0xFF) => Ok(Self(id)),
+            Ok(id @ [0x5F, 0xC1, 0x0D..=0x20]) => Ok(Self(id)),
             _ => Err(bad()),
         }
     }
@@ -156,11 +164,11 @@ impl<T: Transport> Piv<T> {
         self.t
     }
 
-    /// The YubiKey serial number (Yubico's PIV extension), in decimal as
-    /// printed on the key and used in the roster.
+    /// The card's serial number (Yubico's PIV extension, which other makers
+    /// implement too), in decimal as the roster gives it.
     ///
     /// # Errors
-    /// The card is not a YubiKey or the pipe fails.
+    /// The card has no serial or the pipe fails.
     pub fn serial(&mut self) -> Result<String, Error> {
         let reply = send(&mut self.t, 0xF8, 0x00, 0x00, &[])?;
         let bytes = <[u8; 4]>::try_from(reply.as_slice())
@@ -344,6 +352,13 @@ mod tests {
     }
 
     #[test]
+    fn the_retired_certificate_objects_hold_data() {
+        for retired in ["5fc10d", "5FC10D", "5fc120"] {
+            assert!(ObjectId::parse(retired).is_ok(), "{retired}");
+        }
+    }
+
+    #[test]
     fn object_ids() {
         assert_eq!(ObjectId::parse("5F0001").unwrap().bytes(), [0x5F, 0, 1]);
         assert!(ObjectId::parse("5f00").is_err());
@@ -351,7 +366,7 @@ mod tests {
         assert!(ObjectId::parse("7e0001").is_err());
         assert!(ObjectId::parse("zz0001").is_err());
         // the card's own objects: certificates, CHUID, attestation, admin data
-        for reserved in ["5fc101", "5fc105", "5FC10D", "5fff01", "5fffff"] {
+        for reserved in ["5fc101", "5fc105", "5FC10C", "5fc121", "5fff01", "5fffff"] {
             assert!(ObjectId::parse(reserved).is_err(), "{reserved}");
         }
     }

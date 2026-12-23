@@ -653,7 +653,7 @@ fn validate_records(m: &Tier0Manifest, r: &mut Report) {
                 r.err(
                     "E_PIV_OBJECT",
                     format!(
-                        "{label} {}: `{object}` is not an id in 5f0000..5fffff outside 5fc1xx and 5fffxx",
+                        "{label} {}: `{object}` is not an id in 5f0000..5fffff outside 5fffxx and 5fc1xx (5fc10d..5fc120 excepted)",
                         h.name
                     ),
                 );
@@ -864,7 +864,9 @@ mod tests {
 
     #[test]
     fn an_override_must_be_in_range_and_not_meet_another_ca() {
-        for reserved in ["5fc105", "5FC102", "5fff01", "5fffff", "5e0001"] {
+        for reserved in [
+            "5fc105", "5FC102", "5fc10c", "5fc121", "5fff01", "5fffff", "5e0001",
+        ] {
             let mut r = good();
             r["root"]["holders"][0]["piv_object"] = reserved.into();
             assert!(check(&r).has_error("E_PIV_OBJECT"), "{reserved}");
@@ -874,6 +876,12 @@ mod tests {
         let mut v = good();
         v["root"]["holders"][0]["piv_object"] = CaKind::Transport(Env::Prod).piv_object().into();
         assert!(check(&v).has_error("E_PIV_OBJECT"));
+        // the retired certificate objects, the only free ones on some cards
+        for retired in ["5fc10d", "5FC120"] {
+            let mut v = good();
+            v["root"]["holders"][0]["piv_object"] = retired.into();
+            assert!(check(&v).ok(), "{retired}");
+        }
         // an override elsewhere is allowed
         let mut v = good();
         v["root"]["holders"][0]["piv_object"] = "5f0001".into();
