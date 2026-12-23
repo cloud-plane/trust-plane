@@ -104,8 +104,8 @@
 - `virtual-card`: passes (4 `cargo test` tests, no VM; `crates/card` against
   Nitrokey's applets in process).
 - `piv-vpcd`: passes (7 subtests: `ca init` and `ca sign` on a virtual card that
-  is not a YubiKey, share objects in PIV certificate objects). Not in CI's
-  VM test list. No real Nitrokey has been tried.
+  is not a YubiKey, share objects in PIV certificate objects). No real
+  Nitrokey has been tried.
 - `admin-access`: passes (10 subtests).
 - `bao-cluster`: passes (12 subtests: init, EK-bound key delivery, TPM unseal
   without a human, three-voter Raft ring, lock PCR, two audit devices with a

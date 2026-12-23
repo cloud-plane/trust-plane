@@ -78,6 +78,12 @@ jobs:
       - name: Build virtual-card (card layer against virtual applets)
         # cargo test in the check phase (design 4.1) -- no VM.
         run: nix build .#checks.x86_64-linux.virtual-card
+      - name: Build the Tier 0 checks (cargo test of the offline tool)
+        # Both builds of trust-ops-tier0 and the card crate (design 12.7):
+        # .#trust-ops excludes them -- no VM.
+        run: |
+          nix build .#checks.x86_64-linux.trust-ops-tier0-offline
+          nix build .#checks.x86_64-linux.trust-ops-tier0-ca
       - name: shellcheck the TPM tools
         # The tools are writeShellApplication scripts (only common.sh is a
         # source file), so check the built package with the devShell's pinned
@@ -125,7 +131,7 @@ jobs:
             exit 1
           fi
       # The tests run one at a time: the hosted runner is 4 vCPU / 16 GiB,
-      # and these tests together start sixteen QEMU VMs (~23 GiB of guest
+      # and these tests together start seventeen QEMU VMs (~23 GiB of guest
       # RAM), which thrashes the runner into the 3600 s driver timeout.
       # Building a check runs its test driver; a failing test fails the build.
       #
@@ -138,7 +144,7 @@ jobs:
       # test driver from a clean slate.
       - name: Build and run the VM tests (retry once on transient stall)
         run: |
-          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db disk-encryption node-tls; do
+          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db disk-encryption node-tls piv-vpcd; do
             drv=".#checks.x86_64-linux.${check}"
             ok=0
             for attempt in 1 2; do
