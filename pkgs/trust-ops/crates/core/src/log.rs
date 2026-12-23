@@ -7,7 +7,7 @@
 //! [ERROR] ca sign refused: the quorum is 3
 //! [WARN ] host usb-storage: loaded
 //! [INFO ] phase: reading the cards
-//! [INFO ] ykman -d 1 piv objects export 5f0100 -
+//! [INFO ] ykman -d 1 piv objects export 5fc10d -
 //! ```
 //!
 //! `error` and `warn` say something is wrong, `info` tells the operator what

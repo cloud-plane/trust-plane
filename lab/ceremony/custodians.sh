@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck shell=bash
 #
-# What the five custodians do before a ceremony, on their virtual cards: a key
+# What the four custodians do before a ceremony, on their virtual cards: a key
 # generated on the card with touch on for decryption, the factory management
 # key replaced, the public key handed over. Writes t0-N.json into DIR.
 #
@@ -18,7 +18,7 @@ release() {
   while pgrep -u "$(id -u)" -x scdaemon >/dev/null; do sleep 0.2; done
 }
 
-for n in 1 2 3 4 5; do
+for n in 1 2 3 4; do
   card insert "$n"
   for _ in $(seq 60); do gpg --card-status >/dev/null 2>&1 && break; sleep 1; done
   python3 -I "$PROVISION" "t0-$n" "t0-$n@trust-lab.invalid"

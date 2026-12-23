@@ -147,7 +147,7 @@ fn describe(
 
 /// Run the command.
 pub fn run(args: &Args) -> ExitCode {
-    let mut cards = card_set(&args.card);
+    let mut cards = card_set();
     match execute(args, &LinuxProbe::host(), cards.as_mut()) {
         Ok(lines) => {
             for l in lines {

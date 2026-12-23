@@ -68,9 +68,8 @@ in
   # (crates/tier0/tests). Host-side, no VM.
   trust-ops-tier0-offline = import ./trust-ops-tier0.nix { inherit pkgs; };
 
-  # `trust-ops-tier0 ca init` over the software card simulator, read by
-  # independent tools: openssl on the certificate and the CSR, gpg on the
-  # wrapped shares. Host-side, no VM.
+  # The dev build of `trust-ops-tier0` and the tests that need it. Host-side,
+  # no VM.
   trust-ops-tier0-ca = import ./trust-ops-tier0-ca.nix { inherit pkgs; };
 
   # `trust-ops-card` against Nitrokey's PIV and OpenPGP applets, in process
@@ -81,7 +80,10 @@ in
   # the same applets as a virtual card in a VM (design 4.1, 12.7).
   piv-vpcd = import ./piv-vpcd args;
 
-  # The lab's ceremony machine: the shipped tool, 3 of 5, five virtual cards
+  # The lab's ceremony machine: the shipped tool, 3 of 4, four virtual cards
   # in one reader (design 12.1, 12.7).
   lab-ceremony = import ./lab-ceremony.nix args;
+
+  # The dev lab's one-file virtual cards (lab/card) on the hardware path.
+  lab-card = import ./lab-card.nix args;
 }

@@ -16,6 +16,9 @@ PATH=$PWD/pkgs/trust-ops/target/debug:$PATH
 pin=$(sha $C/tier0.json)
 ```
 
+`lab/card run` puts the custodians' [cards](tier0.md#cards) in the reader as the
+tool asks for them.
+
 ## Transport certificates
 
 Script: `lab/trust-lab tls`
@@ -40,7 +43,7 @@ for kind in server client; do
     id: $id, ca: "dev-transport", env: "dev", csr_sha256: $h, profile: "node",
     subject_cn: $n, san: $san, ttl_days: 360
   }' > $T/$id.json
-  trust-ops-tier0 ca sign --ca transport --env dev --degraded --cards $K \
+  lab/card run trust-ops-tier0 ca sign --ca transport --env dev --degraded \
     --csr $csr --ticket $T/$id.json \
     --ceremony-dir $C --manifest-sha256 $pin --actor officer
   on $n sudo trust-tls install $kind < $C/issued/$id/chain.pem
@@ -141,7 +144,7 @@ for m in pki-infra pki-spire; do
     id: $id, ca: "root", env: "dev", csr_sha256: $h, profile: "bao-intermediate",
     subject_cn: "trust-lab dev-\($m) CA", san: [], ttl_days: 365, mount: $m
   }' > $T/$id.json
-  trust-ops-tier0 ca sign --ca root --degraded --cards $K \
+  lab/card run trust-ops-tier0 ca sign --ca root --degraded \
     --csr $state/$m.csr --ticket $T/$id.json \
     --ceremony-dir $C --manifest-sha256 $pin --actor officer
   roottoken | trust_ops bao import-signed --mount $m --actor bob $C/issued/$id/chain.pem

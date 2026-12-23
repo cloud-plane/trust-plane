@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Tier 0 / Tier 1 disjointness check (design 12.5).
 //!
-//! The two documents are separate, so the offline tool cannot see the Tier 1
-//! operators. A per-site export carries just enough identity (name,
-//! fingerprint, card serial) to check disjointness, and no keys, certificates
-//! or URLs.
+//! The two documents are separate, so each tool checks against an export of the
+//! other: the operators of a site for the offline tool, the custodians for the
+//! online one. An export carries just enough identity (name, fingerprint, card
+//! serial) to check disjointness, and no keys, certificates or URLs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::tier0::Tier0Manifest;
+use super::tier0::{OverlapException, Tier0Manifest};
 use super::tier1::Manifest;
 use super::{Env, Report, normalise_fingerprint};
 
@@ -43,6 +43,58 @@ pub struct Tier1Export {
     pub operators: Vec<ExportedOperator>,
 }
 
+/// The export of the Tier 0 custodians, which the online tool checks a site's
+/// operators against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustodianExport {
+    /// Format version.
+    pub version: u8,
+    /// The custodians: the same identity as an operator's.
+    pub custodians: Vec<ExportedOperator>,
+    /// The people allowed in both tiers.
+    pub overlap_exceptions: Vec<OverlapException>,
+}
+
+/// Export the identities of the custodians.
+#[must_use]
+pub fn export_custodians(t0: &Tier0Manifest) -> CustodianExport {
+    CustodianExport {
+        version: EXPORT_VERSION,
+        custodians: t0
+            .custodians
+            .iter()
+            .map(|c| ExportedOperator {
+                name: c.name.clone(),
+                fingerprint: c.fingerprint.clone(),
+                card_serial: c.card_serial.clone(),
+            })
+            .collect(),
+        overlap_exceptions: t0.overlap_exceptions.clone(),
+    }
+}
+
+/// Parse a custodian export, refusing an unknown version.
+///
+/// # Errors
+/// On malformed JSON, unknown fields or a version other than
+/// [`EXPORT_VERSION`].
+pub fn parse_custodians(json: &str) -> Result<CustodianExport, String> {
+    let e: CustodianExport = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    supported(e.version)?;
+    Ok(e)
+}
+
+fn supported(version: u8) -> Result<(), String> {
+    if version == EXPORT_VERSION {
+        Ok(())
+    } else {
+        Err(format!(
+            "export version {version} is not supported (expected {EXPORT_VERSION})"
+        ))
+    }
+}
+
 /// Export the identities of a manifest's operators.
 #[must_use]
 pub fn export(m: &Manifest) -> Tier1Export {
@@ -69,14 +121,8 @@ pub fn export(m: &Manifest) -> Tier1Export {
 /// [`EXPORT_VERSION`].
 pub fn parse_export(json: &str) -> Result<Tier1Export, String> {
     let e: Tier1Export = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    if e.version == EXPORT_VERSION {
-        Ok(e)
-    } else {
-        Err(format!(
-            "export version {} is not supported (expected {EXPORT_VERSION})",
-            e.version
-        ))
-    }
+    supported(e.version)?;
+    Ok(e)
 }
 
 /// Check every export against the Tier 0 pool.
@@ -85,6 +131,25 @@ pub fn parse_export(json: &str) -> Result<Tier1Export, String> {
 /// warns); a shared key or card is never allowed, exception or not.
 #[must_use]
 pub fn check(t0: &Tier0Manifest, exports: &[Tier1Export]) -> Report {
+    let (mut r, unused) = compare(&export_custodians(t0), exports);
+    for name in unused {
+        r.warn(
+            "W_EXCEPTION_UNUSED",
+            format!("overlap exception for {name} matches nobody in both sets"),
+        );
+    }
+    r
+}
+
+/// Check one site's operators against the custodians. An exception that matches
+/// nobody here is not reported: it may be for another site.
+#[must_use]
+pub fn check_custodians(custodians: &CustodianExport, site: &Manifest) -> Report {
+    compare(custodians, &[export(site)]).0
+}
+
+/// The findings, and the exceptions no export used.
+fn compare(t0: &CustodianExport, exports: &[Tier1Export]) -> (Report, Vec<String>) {
     let mut r = Report::default();
     let mut names = BTreeSet::new();
     let mut fps = BTreeSet::new();
@@ -137,15 +202,12 @@ pub fn check(t0: &Tier0Manifest, exports: &[Tier1Export]) -> Report {
             }
         }
     }
-    for (name, used) in exceptions {
-        if !used {
-            r.warn(
-                "W_EXCEPTION_UNUSED",
-                format!("overlap exception for {name} matches nobody in both sets"),
-            );
-        }
-    }
-    r
+    let unused = exceptions
+        .into_iter()
+        .filter(|(_, used)| !used)
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    (r, unused)
 }
 
 #[cfg(test)]
@@ -266,5 +328,60 @@ mod tests {
         let mut e = serde_json::to_value(export_of(&[])).unwrap();
         e["extra"] = 1.into();
         assert!(parse_export(&e.to_string()).is_err());
+    }
+
+    fn site(name: &str, fingerprint: u32, serial: &str) -> Manifest {
+        let v = serde_json::json!({
+            "root_of_trust": "x", "site": "dus", "env": "prod", "threshold": 2,
+            "operators": [{"name": name, "role": "custodian",
+                           "fingerprint": format!("{fingerprint:040X}"),
+                           "public_key_armor": ARMOR, "card_serial": serial}]
+        });
+        tier1::parse(&v.to_string()).unwrap()
+    }
+
+    #[test]
+    fn the_custodian_export_round_trips_and_carries_no_keys() {
+        let e = export_custodians(&t0());
+        let text = serde_json::to_string(&e).unwrap();
+        assert!(!text.contains("PGP"), "{text}");
+        assert_eq!(e.custodians.len(), 8);
+        assert_eq!(parse_custodians(&text).unwrap(), e);
+
+        let mut v = serde_json::to_value(&e).unwrap();
+        v["version"] = 2.into();
+        assert!(parse_custodians(&v.to_string()).is_err());
+        let mut v = serde_json::to_value(&e).unwrap();
+        v["extra"] = 1.into();
+        assert!(parse_custodians(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn a_site_is_checked_against_the_custodians() {
+        let e = export_custodians(&t0());
+        assert!(check_custodians(&e, &site("op-1", 0x2001, "T1-1")).ok());
+        let by_name = check_custodians(&e, &site("t0-1", 0x2002, "T1-2"));
+        assert!(by_name.has_error("E_OVERLAP"));
+        let by_key = check_custodians(&e, &site("op-3", 0x1002, "T1-3"));
+        assert!(by_key.has_error("E_OVERLAP_KEY"));
+        let by_card = check_custodians(&e, &site("op-4", 0x2004, "T0-3"));
+        assert!(by_card.has_error("E_OVERLAP_CARD"));
+    }
+
+    #[test]
+    fn a_site_honours_an_exception_and_ignores_one_for_another_site() {
+        let mut t = t0();
+        t.overlap_exceptions = vec![tier0::OverlapException {
+            name: "t0-1".into(),
+            reason: "team of nine".into(),
+        }];
+        let e = export_custodians(&t);
+        let r = check_custodians(&e, &site("t0-1", 0x2001, "T1-1"));
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.has_warning("W_OVERLAP_EXCEPTION"));
+
+        // the person may operate some other site: nothing to say about it here
+        let r = check_custodians(&e, &site("op-1", 0x2001, "T1-1"));
+        assert!(r.ok() && r.warnings.is_empty(), "{:?}", r.warnings);
     }
 }

@@ -10,7 +10,7 @@ set -euo pipefail
 
 mkdir -p "$3/ceremony/tier1"
 jq -n --arg fpr "$2" --rawfile pub "$1" '
-  def ca($object): {threshold: 1, holders: [{name: "h1", piv_object: $object}]};
+  def ca: {threshold: 1, holders: [{name: "h1"}]};
   def policy: {card_policy: {touch: "on", min_pin_retries: 3}};
   {
     root_of_trust: "example",
@@ -18,8 +18,8 @@ jq -n --arg fpr "$2" --rawfile pub "$1" '
     # the serial of the virtual card, c0ffee01, as PIV GET SERIAL gives it
     custodians: [{name: "h1", fingerprint: $fpr, public_key_armor: $pub,
                   card_serial: "3237998081"}],
-    root: (ca("5fc10d") + policy),
-    envs: {dev: ({transport: ca("5fc10e"),
+    root: (ca + policy),
+    envs: {dev: ({transport: ca,
                   transport_names: {dns_names: ["bao-1.example.test"],
                                     ip_ranges: ["10.0.0.0/24"]}} + policy)}
   }' > "$3/ceremony/tier0.json"

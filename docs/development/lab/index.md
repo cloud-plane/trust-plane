@@ -12,7 +12,7 @@ directory and builds against the working tree.
 ## Step by step
 
 Follow the pages in order. To practise the offline ceremony alone, go straight
-to [Tier 0](tier0.md#rehearse-on-its-own); it needs no machines. Each step says what it is for, what to type, what to
+to [Tier 0](tier0.md#set-up); it needs no machines. Each step says what it is for, what to type, what to
 see and what production does instead. To rehearse the ceremony as production
 runs it, with the shipped tool and cards in a reader, use the
 [ceremony machine](ceremony.md).
@@ -54,7 +54,7 @@ Read it once. Blocks are labelled **operator** (your machine), **ceremony host**
 ## The trust chain
 
 ```text
-Tier 0 root CA (offline; key split 3 of 5 on custodians' cards)
+Tier 0 root CA (offline; key split 2 of 3 on custodians' cards)
 ├── transport CA (offline; only the node names and addresses)
 │     └── each node's TLS certificates: how you know you talk to your OpenBao
 ├── pki-infra intermediate (in OpenBao) ── node certificates: etcd, Patroni, SPIRE's database
@@ -72,9 +72,9 @@ cluster.
 
 | Secret                              | In the lab (`~/trust-lab/state/`)    | In production                           | Who holds it          | If it is lost                                                              |
 | ----------------------------------- | ------------------------------------ | --------------------------------------- | --------------------- | -------------------------------------------------------------------------- |
-| Root and transport CA key shares    | `cards/`                             | Custodians' YubiKeys, separate sites    | 5 Tier 0 custodians   | Below 3: nothing new can be signed; a new root, pinned again everywhere.   |
+| Root and transport CA key shares    | `cards/t0-*.card`                    | Custodians' YubiKeys, separate sites    | 5 Tier 0 custodians   | Below 3: nothing new can be signed; a new root, pinned again everywhere.   |
 | Unseal shares (wrapped)             | `init/<name>.pgp`                    | Each operator's own file                | 3 Tier 1 operators    | Below 2: OpenBao stays sealed after a restart and its data is unreadable.  |
-| Operator OpenPGP keys               | `people/`                            | Operator's YubiKey                      | Each operator         | That operator's share.                                                     |
+| Operator OpenPGP keys               | `cards/<name>.card`                  | Operator's YubiKey                      | Each operator         | That operator's share.                                                     |
 | Root token                          | `init/root-token.pgp`, revoked       | Revoked after day 0                     | nobody                | Nothing: a quorum of shares makes a new one.                               |
 | `ci` identity (writes configuration) | `identities/ci.key`                 | Not decided; guard as the root token    | an operator, for now  | Declare a new certificate, apply it as `emergency`.                        |
 | `emergency` identity (break-glass)  | `identities/emergency.key`           | Sealed, offline                         | two-person custody    | Declare a new one, apply it as `ci`.                                       |
@@ -92,6 +92,7 @@ largest difference from production.
 - libvirt (`qemu:///system`) with a `default` network (`create` starts it if it
   is down), KVM, swtpm and
   the OVMF Secure Boot firmware (`/usr/share/OVMF`).
+- `vsmartcard-vpcd`, the virtual smartcard reader, with `pcscd` restarted.
 - Nix with flakes; about 12 GiB of free memory and 25 GiB of disk in `~`.
 - Your user in the `libvirt` group.
 
@@ -123,7 +124,7 @@ etcd, Patroni replicas), and fails if any check does.
 
 - The libvirt host is the bastion, the CI runner, the ceremony host and every
   operator's laptop.
-- The people are key pairs in `state/people`; Tier 0 cards are directories.
+- The people are [virtual cards](tier0.md#cards), one file each.
 - Manual unseal (`trust.tpmUnseal.enable = false`); the TPM path needs a
   single-share mode that `trust-ops` does not have yet.
 - Node names resolve through `/etc/hosts`.

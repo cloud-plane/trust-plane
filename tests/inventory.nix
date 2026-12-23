@@ -186,15 +186,15 @@ pkgs.runCommand "trust-inventory"
     [ "$(q .pool)" = true ]
 
     echo "== the shipped validator accepts the file =="
-    trust-ops roster validate "$onFile"
-    trust-ops roster validate "$offFile" | grep -q W_NO_API_CA
+    trust-ops roster validate "$onFile" --no-custodians
+    trust-ops roster validate "$offFile" --no-custodians | grep -q W_NO_API_CA
     jq -e '.operators | length == 2' "$onFile" >/dev/null
 
     echo "== write renders roster.json and prints the pin =="
     ${on.write}/bin/write-roster site | tee write.out
     cmp site/roster.json "$onFile"
     grep -q "$(sha256sum site/roster.json | cut -d' ' -f1)" write.out
-    trust-ops roster validate --site-dir site --roster-sha256 "$(sha256sum site/roster.json | cut -d' ' -f1)"
+    trust-ops roster validate --no-custodians --site-dir site --roster-sha256 "$(sha256sum site/roster.json | cut -d' ' -f1)"
 
     echo "== the drift check passes for the committed roster, fails for a stale one =="
     test -e "$checkFresh"

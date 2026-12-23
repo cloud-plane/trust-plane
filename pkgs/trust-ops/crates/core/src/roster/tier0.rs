@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     Env, MIN_CA_THRESHOLD, Report, check_fingerprint, looks_armored_public_key, valid_piv_object,
@@ -45,19 +45,20 @@ impl CaKind {
     /// card. It depends on the CA alone, so a card holds one object per CA the
     /// holder serves (a holder of few CAs leaves the rest empty), two CAs never
     /// meet in one object, and `ca sign` knows where to look without asking
-    /// the roster per holder. Root `5f0100`, transport `5f011x` and admin
-    /// `5f012x` with x = 1 dev, 2 stage, 3 prod; all outside the ids the card
-    /// itself uses.
+    /// the roster per holder. These are PIV's retired key management
+    /// certificate objects, which YubiKeys and other cards both store: root
+    /// `5fc10d`, transport `5fc10e`..`5fc110` and admin `5fc111`..`5fc113`,
+    /// each in the order dev, stage, prod.
     #[must_use]
     pub fn piv_object(self) -> &'static str {
         match self {
-            Self::Root => "5f0100",
-            Self::Transport(Env::Dev) => "5f0111",
-            Self::Transport(Env::Stage) => "5f0112",
-            Self::Transport(Env::Prod) => "5f0113",
-            Self::Admin(Env::Dev) => "5f0121",
-            Self::Admin(Env::Stage) => "5f0122",
-            Self::Admin(Env::Prod) => "5f0123",
+            Self::Root => "5fc10d",
+            Self::Transport(Env::Dev) => "5fc10e",
+            Self::Transport(Env::Stage) => "5fc10f",
+            Self::Transport(Env::Prod) => "5fc110",
+            Self::Admin(Env::Dev) => "5fc111",
+            Self::Admin(Env::Stage) => "5fc112",
+            Self::Admin(Env::Prod) => "5fc113",
         }
     }
 }
@@ -225,7 +226,7 @@ pub struct SpireIntermediate {
 }
 
 /// A person allowed in both tiers, with a reason.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverlapException {
     /// Person name.
@@ -860,6 +861,13 @@ mod tests {
         }
         // a holder of every CA never meets one object twice: the document is fine
         assert!(check(&good()).ok());
+        // PIV's retired certificate objects, which every supported card stores
+        assert_eq!(
+            kinds.map(CaKind::piv_object),
+            [
+                "5fc10d", "5fc10e", "5fc10f", "5fc110", "5fc111", "5fc112", "5fc113"
+            ]
+        );
     }
 
     #[test]

@@ -291,8 +291,8 @@ ceremony's artifacts.
   written.
 - **Where a share lives on the card.** A holder serves several CAs, so a card
   holds a varying number of share objects. The PIV object is derived from the
-  CA alone (`CaKind::piv_object`): root `5f0100`; transport `5f0111` dev,
-  `5f0112` stage, `5f0113` prod; admin `5f0121`, `5f0122`, `5f0123`. It is the
+  CA alone (`CaKind::piv_object`): root `5fc10d`; transport `5fc10e` dev,
+  `5fc10f` stage, `5fc110` prod; admin `5fc111`, `5fc112`, `5fc113`. It is the
   same on every holder's card, a holder with fewer CAs leaves objects empty, and
   two CAs cannot meet in one object. A holder entry may carry `piv_object` to
   override it (a card that already uses the derived id for something else); the
@@ -317,7 +317,7 @@ ceremony's artifacts.
   once. The card set hands out a card with `fetch` (any one of several wanted
   serials) and takes it back with `release`. The hardware backend, when it
   cannot find a card, tells the operator whose card to insert (any one of the
-  remaining holders', for `ca sign`) and polls until it appears, for
+  remaining holders', for `ca init` and `ca sign`) and polls until it appears, for
   15 minutes (then a timeout error; the wait is fixed, not an option; the
   simulator never waits). A card it asked for is asked to be removed again on
   `release`, so a one-reader machine never holds two. A card already in a
@@ -325,7 +325,8 @@ ceremony's artifacts.
   (policy, occupied object) in a first round and hands each back before a key
   exists, so a weak card or a holder who never comes stops the ceremony with
   nothing written; it fetches each card again in a second round to write it,
-  and refuses if the card changed in between. `ca sign` reads, checks and
+  and refuses if the card changed in between.
+  In both rounds the holders come in any order; the record keeps roster order. `ca sign` reads, checks and
   decrypts each card as it is fetched and stops at the threshold, in roster
   order among the cards present: a card it never asks for is never read, so
   the card policy binds the cards used, not every holder's. The simulator

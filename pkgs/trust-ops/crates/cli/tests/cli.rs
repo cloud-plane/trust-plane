@@ -58,7 +58,7 @@ fn a_verdict_is_a_result_on_stdout_not_a_log_line() {
         r#"{"root_of_trust":"x","site":"s","env":"dev","threshold":2,"operators":[]}"#,
     )
     .unwrap();
-    let o = run(&["roster", "validate", p.to_str().unwrap()]);
+    let o = run(&["roster", "validate", p.to_str().unwrap(), "--no-custodians"]);
     assert!(!o.status.success());
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("roster INVALID"), "{out}");
@@ -92,6 +92,7 @@ fn the_site_directory_supplies_the_roster() {
         d.path().to_str().unwrap(),
         "--roster-sha256",
         &pin,
+        "--no-custodians",
     ]);
     assert!(o.stdout.starts_with(b"warning"), "{}", stderr(&o));
     assert!(

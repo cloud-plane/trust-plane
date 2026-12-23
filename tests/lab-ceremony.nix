@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# The lab's ceremony machine (lab/ceremony): a 3-of-5 root and dev transport CA
+# The lab's ceremony machine (lab/ceremony): a 3-of-4 root and dev transport CA
 # with the **shipped** `trust-ops-tier0`, on a host that passes its check, the
-# five virtual cards inserted one at a time as the tool asks for them (design
+# four virtual cards inserted one at a time as the tool asks for them (design
 # 4.1, 12.1, 12.7). Cards keep their keys across a restart of the machine.
 { pkgs, ... }:
 pkgs.testers.runNixOSTest {
@@ -31,7 +31,7 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("pcscd.service")
 
-    with subtest("five custodians prepare their cards"):
+    with subtest("four custodians prepare their cards"):
         officer(f"lab-custodians {work}/custodians")
         officer(f"lab-manifest {work}/custodians {ceremony}")
 
@@ -54,10 +54,12 @@ pkgs.testers.runNixOSTest {
         out = officer("trust-ops-tier0 env check --env dev 2>&1")
         assert "no interface up" in out, out
 
-    with subtest("ca init: three of five, cards inserted as asked"):
+    with subtest("ca init: three of four, cards inserted as asked"):
         for ca in ["root", "transport --env dev"]:
             out = tier0(f"ca init --ca {ca} --actor officer")
-            assert "insert your YubiKey, card 3237998085" in out, out
+            assert "insert the YubiKey of any one of: t0-1" in out, out
+            assert "insert your YubiKey, card 3237998084" in out, out
+            assert "t0-4: remove card 3237998084" in out, out
 
     csr = f"{ceremony}/ca/dev-transport/ca.csr.pem"
     ticket = {
@@ -68,7 +70,7 @@ pkgs.testers.runNixOSTest {
     }
     officer(f"echo {shlex.quote(json.dumps(ticket))} > {work}/ticket.json")
 
-    with subtest("ca sign: any three of the five"):
+    with subtest("ca sign: any three of the four"):
         officer("card remove")
         out = tier0(f"ca sign --ca root --csr {csr} --ticket {work}/ticket.json --actor officer")
         assert out.count("OpenPGP PIN of card") == 3, out

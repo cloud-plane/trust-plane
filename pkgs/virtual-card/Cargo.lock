@@ -1874,9 +1874,13 @@ name = "virtual-card"
 version = "0.1.0"
 dependencies = [
  "des",
+ "generic-array",
  "heapless 0.9.4",
  "iso7816",
+ "littlefs2",
+ "littlefs2-core",
  "opcard",
+ "pcsc",
  "piv-authenticator",
  "rand_chacha",
  "trussed",

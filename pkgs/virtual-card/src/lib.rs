@@ -3,11 +3,12 @@
 //! picks the applet, as on the real key. The serial is wired as the firmware
 //! wires it: the first four bytes of the device id, for both applets.
 //!
-//! State lives in RAM, or in a directory so that a card keeps its keys. The user presence check of the virtual platform answers
+//! State lives in RAM, or in one file so that a card keeps its keys. The user presence check of the virtual platform answers
 //! itself, so a touch policy can be set and read but proves nothing about a
 //! person. Test only.
 
 mod dispatch;
+mod store;
 
 use std::io::Read;
 use std::path::Path;
@@ -17,7 +18,7 @@ use iso7816::{Command, Instruction, Status};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 use trussed::pipe::TrussedChannel;
-use trussed::virt::{Client, Runner, StorageConfig, Store, StoreConfig, UserInterface};
+use trussed::virt::{Client, Runner, Store, UserInterface};
 
 use crate::dispatch::{BACKENDS, Dispatch};
 
@@ -172,28 +173,11 @@ impl vpicc::VSmartCard for VirtualCard {
     }
 }
 
-/// Where the card keeps its keys and objects: files in `state`, or RAM.
-fn storage(state: Option<&Path>) -> Result<StoreConfig<'static>, String> {
-    let mut store = StoreConfig::ram();
-    if let Some(dir) = state {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
-        store.internal = StorageConfig::filesystem(dir.join("internal"));
-        store.external = StorageConfig::filesystem(dir.join("external"));
-    }
-    Ok(store)
-}
-
 /// Start both applets on a card with this serial and hand it to `use_card`.
-/// The card is the one kept in `state`, made there when it is new, or a fresh
-/// one in RAM.
+/// The card is the file `state`, made when it is new, or a fresh one in RAM.
 ///
 /// # Errors
-/// The state directory cannot be made, a channel to an applet cannot be set up,
+/// The card file cannot be opened or is not a card, a channel to an applet cannot be set up,
 /// or whatever `use_card` returns.
 pub fn with_card<R>(
     serial: u32,
@@ -204,7 +188,7 @@ pub fn with_card<R>(
     uuid[..4].copy_from_slice(&serial.to_be_bytes());
 
     let rng = rng()?;
-    storage(state)?.with_store(|store| {
+    store::config(state)?.with_store(|store| {
         let platform = Platform {
             rng,
             store,

@@ -43,7 +43,7 @@ pub enum Cleared {
 
 /// Run the command.
 pub fn run(args: &Args) -> ExitCode {
-    let mut cards = card_set(&args.target.card);
+    let mut cards = card_set();
     match execute(args, &LinuxProbe::host(), cards.as_mut()) {
         Ok(Cleared::AlreadyEmpty) => {
             println!("{} was already empty", args.target.object);

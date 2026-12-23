@@ -35,8 +35,6 @@ use crate::ca::record::CaRecordFile;
 use crate::ca::share;
 use crate::ca::x509::{self, IssueParams, Profile};
 use crate::card::{Card, CardError, CardSet, Wanted};
-#[cfg(feature = "dev")]
-use crate::gpg::Gpg;
 use crate::hostcheck::{HostProbe, LinuxProbe};
 
 /// Placeholder ceiling for every profile until the certificate TTL decision
@@ -72,11 +70,6 @@ pub struct Args {
     /// ceremony directory, which must not exist.
     #[arg(long)]
     ticket: PathBuf,
-    /// Directory of simulated cards (one subdirectory per serial). Without
-    /// it, the YubiKeys on this machine are used.
-    #[cfg(feature = "dev")]
-    #[arg(long)]
-    cards: Option<PathBuf>,
 }
 
 /// The ticket that authorises one certificate.
@@ -113,12 +106,6 @@ pub(crate) struct Ticket {
 
 /// Run the command.
 pub fn run(args: &Args) -> ExitCode {
-    #[cfg(feature = "dev")]
-    let mut cards: Box<dyn CardSet> = match &args.cards {
-        Some(dir) => Box::new(crate::card::SimCards::new(dir, Gpg::new("gpg"))),
-        None => Box::new(hardware()),
-    };
-    #[cfg(not(feature = "dev"))]
     let mut cards: Box<dyn CardSet> = Box::new(hardware());
     match execute(args, &LinuxProbe::host(), cards.as_mut(), now_ms() / 1000) {
         Ok(()) => ExitCode::SUCCESS,
@@ -905,6 +892,10 @@ fn publish(
         .and_then(|d| d.sha256("certificate_sha256", &certificate_sha256))
         .and_then(|d| d.number("ttl_days", u64::from(loaded.ticket.ttl_days)))
         .and_then(|d| d.flag("degraded", session.degraded))
+        .and_then(|d| match &loaded.ticket.for_ca {
+            Some(for_ca) => d.text("for_ca", for_ca),
+            None => Ok(d),
+        })
         .map_err(|e| e.to_string())?;
 
     let written = write_issued(loaded, vetted, der);
@@ -1042,7 +1033,9 @@ mod tests {
     use super::*;
     use crate::ca::record::RecordHolder;
     use crate::ca::share::{Header, SET_ID_LEN};
-    use crate::card::{CardInfo, CardState, ObjectStore, ShareDecryptor};
+    use crate::card::{CardInfo, CardState, CardTouch, ObjectStore, ShareDecryptor, Wanted};
+    use crate::commands::ca::init::tests::{keys, setup};
+    use crate::hostcheck::testing::Fake;
     use trust_ops_core::roster::tier0::NO_CA_NAMES;
     use trust_ops_core::secret::Secret;
 
@@ -1054,7 +1047,10 @@ mod tests {
             "STUB"
         }
         fn state(&self) -> Result<CardState, CardError> {
-            unreachable!()
+            Ok(CardState {
+                touch: CardTouch::On,
+                pin_retries: 3,
+            })
         }
     }
 
@@ -1063,7 +1059,7 @@ mod tests {
             unreachable!()
         }
         fn read_object(&self, _: &str) -> Result<Vec<u8>, CardError> {
-            unreachable!()
+            Ok(tag_line())
         }
     }
 
@@ -1074,6 +1070,11 @@ mod tests {
     }
 
     const SET: [u8; SET_ID_LEN] = [7; SET_ID_LEN];
+
+    /// What a `Stub`'s object holds: the tag of the root's generation `SET`.
+    fn tag_line() -> Vec<u8> {
+        format!("trust-ops share v1 ca=root set={}\n", hex::encode(SET)).into_bytes()
+    }
 
     /// A card of the quorum, as the tests hand it over.
     struct Present {
@@ -1206,6 +1207,66 @@ mod tests {
             err.contains("does not match the recorded public key"),
             "{err}"
         );
+    }
+
+    /// Hands over the cards it was given, one per request, then has no more.
+    struct Arriving(Vec<Box<dyn Card>>);
+
+    impl CardSet for Arriving {
+        fn open(&mut self, _: &str) -> Result<Box<dyn Card>, CardError> {
+            unreachable!()
+        }
+        fn fetch(&mut self, wanted: &[Wanted<'_>]) -> Result<(usize, Box<dyn Card>), CardError> {
+            match self.0.pop() {
+                Some(card) => Ok((0, card)),
+                None => Err(CardError::NotPresent(wanted[0].serial.to_owned())),
+            }
+        }
+        fn release(&mut self, _: Box<dyn Card>) -> Result<(), CardError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fewer_cards_than_the_quorum_is_refused_with_the_count() {
+        let (_, mut record, present) = quorum(|_, _| {});
+        for holder in &mut record.holders {
+            holder.artifact_sha256 = Sha256Hex::of(&tag_line()).as_str().to_owned();
+        }
+        let ceremony = setup(&keys());
+        let mut session = ceremony
+            .args
+            .session
+            .open_scoped(
+                "tier0-ca-sign",
+                &Fake::good(),
+                crate::commands::ca::common::scope_of(Which::Root),
+            )
+            .unwrap();
+        let t0 = session.t0.clone();
+        let policy = policy_for(&t0, ceremony.args.session.env(), Which::Root).unwrap();
+        let holders: Vec<Resolved<'_>> = record
+            .holders
+            .iter()
+            .map(|h| Resolved {
+                name: &h.name,
+                fingerprint: &h.fingerprint,
+                armor: "",
+                serial: &h.name,
+                piv_object: &h.piv_object,
+            })
+            .collect();
+        let generation = Generation {
+            record: &record,
+            label: "root",
+            set_id: &SET,
+        };
+        // two of the three the quorum needs
+        let mut cards = Arriving(present.into_iter().take(2).rev().map(|p| p.card).collect());
+        let err = gather_quorum(&mut cards, &mut session, &generation, &holders, &policy)
+            .err()
+            .unwrap();
+        assert_eq!(err, "2 of 4 cards present, the quorum is 3");
     }
 
     fn root_cert(key: &CaKey, cn: &str) -> Vec<u8> {

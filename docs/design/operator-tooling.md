@@ -269,7 +269,14 @@ manifests, so each site's `roster export-operators` writes a version-1 export
 of `{name, fingerprint, card_serial}` per operator, and `trust-ops-tier0
 roster validate` rejects a person, fingerprint or card serial present in both
 sets; the exports are the `*.json` files of the ceremony directory's `tier1/`
-(nothing else may be in it). An explicit `overlap_exceptions` entry with a
+(nothing else may be in it). A ceremony that precedes every operator passes
+`--no-tier1-exports`; it is audited and refused when exports exist. The other
+way, `trust-ops-tier0 roster export-custodians` writes the custodians'
+identities and the exceptions, committed as `custodians.json` beside the roster,
+and `roster validate`, `roster export-operators` and `ceremony init` apply the
+same rule to it (`--no-custodians` for a site with no Tier 0). That check catches
+a mistake early; operators can edit the file, so the offline one remains the
+control. An explicit `overlap_exceptions` entry with a
 reason (in the Tier 0 document; small teams, design 10 item 7) allows one
 person in both sets and raises an audit warning; a shared fingerprint or card
 is rejected even then, because that person holds **two physical cards, one per
@@ -324,15 +331,20 @@ so the files form one chain and a removed run shows. Records name the build
 that made them (`dev` or `prod`), and a dev tree is never accepted by the
 shipped binary.
 
-`trust-ops-tier0 verify --ceremony-dir DIR [--manifest-sha256 HEX]` checks such a
+`trust-ops-tier0 verify --ceremony-dir DIR [--manifest-sha256 HEX]
+[--audit-head HEX]` checks such a
 tree with no card, no PIN and no host gate, so any member can run it on a clone:
 the roster against its pin and its own validation, every record against the
 roster and against its certificate and request, every CA certificate against the
 name the roster gives it and the root's signature, every issuance (request
 against ticket hash, certificate against request key and subject, signature,
 the signer's profile, the ticket's names and lifetime, the profile's extensions,
-chain file to the root), and the audit files' chains and their linkage. It proves the tree
-is consistent and complete; that the ceremony happened as the log says is what
+chain file to the root), and the audit files' chains and their linkage. It holds
+the tree to the audit both ways: each CA, sub-CA certificate and issuance was
+made by a logged run, and nothing a run made is gone unless a later run replaced
+it. A chain cannot show that its end was cut off, so `verify` prints the head of
+the newest run for the witnesses to record, and checks it with `--audit-head`.
+It proves the tree agrees with itself and its log; that the ceremony happened as the log says is what
 the witnesses are for.
 
 **Provenance.** A ceremony reads its inputs from one `--ceremony-dir`:
@@ -392,7 +404,7 @@ yet: the audit header records `iso: unchecked`.
 testing only. It is refused when the inventory environment is prod, stamps
 `DEGRADED` in the audit header and in every artifact and certificate the run
 produces (an extension or OU, so verifiers can reject it), and is printed in
-the transcript. CI uses a build-time `dev` feature with a software card.
+the transcript. CI uses a build-time `dev` feature with virtual cards.
 
 The root belongs to no env, so `ca init --ca root` and `ca sign --ca root`
 take no `--env`; every other command requires it. `ca sign --ca root` then

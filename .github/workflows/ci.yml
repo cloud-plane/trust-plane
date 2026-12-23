@@ -144,7 +144,7 @@ jobs:
       # test driver from a clean slate.
       - name: Build and run the VM tests (retry once on transient stall)
         run: |
-          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db disk-encryption node-tls piv-vpcd lab-ceremony; do
+          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db disk-encryption node-tls piv-vpcd lab-ceremony lab-card; do
             drv=".#checks.x86_64-linux.${check}"
             ok=0
             for attempt in 1 2; do

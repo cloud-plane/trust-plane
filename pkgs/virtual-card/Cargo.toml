@@ -11,9 +11,13 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+generic-array = "0.14"
 heapless = "0.9"
 iso7816 = "0.2"
+littlefs2 = "0.8"
+littlefs2-core = "0.1"
 opcard = "1.11.0"
+pcsc = "2.9"
 piv-authenticator = { version = "0.7.1", features = ["rsa"] }
 # the version trussed's platform takes
 rand_chacha = "0.3"

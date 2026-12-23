@@ -10,12 +10,11 @@ flake="git+file://$state/site"
 export TRUST_OPS_SITE_DIR=$state/site/roster
 export TRUST_OPS_NODE=trust-node-01
 
-# Tier 0: the ceremony directory, the software cards, the people, the tickets.
-# Point all four elsewhere to rehearse without touching the lab's root.
+# Tier 0: the ceremony directory and the tickets.
 C=$state/ceremony
-K=$state/cards
-P=$state/people
 T=$state/tickets
+# the dev build's hook for a root ceremony off a ceremony host
+export TRUST_OPS_SIMULATED_ROOT_OK=1
 
 nix build .#trust-ops -o result-trust-ops
 
@@ -50,8 +49,6 @@ login() {
 }
 
 # What a person decrypts with their own key, to stdout only.
-unwrap() {
-  gpg --homedir "$state/people/$1" --batch --quiet --pinentry-mode loopback --passphrase '' --decrypt "$2"
-}
+unwrap() { lab/card decrypt "$1" "$2"; }
 share() { unwrap "$1" "$state/init/$1.pgp"; } # alice, bob or carol
 roottoken() { unwrap bob "$state/init/root-token.pgp"; }

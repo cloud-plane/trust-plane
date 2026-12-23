@@ -69,9 +69,8 @@ impl Gpg {
         }
     }
 
-    /// A fresh `GNUPGHOME`. Its agent has no `scdaemon`: wrapping and the
-    /// software simulator never use a card, so nothing in them should depend on
-    /// one being inserted. [`decrypt_on_card`](Self::decrypt_on_card) replaces
+    /// A fresh `GNUPGHOME`. Its agent has no `scdaemon`: wrapping never uses a
+    /// card, so it should not depend on one being inserted. [`decrypt_on_card`](Self::decrypt_on_card) replaces
     /// this file.
     fn home() -> Result<TempDir, GpgError> {
         let home = tempfile::Builder::new()
@@ -205,8 +204,8 @@ impl Gpg {
         )
     }
 
-    /// Decrypt with a software secret key (the simulated card).
-    #[cfg(any(test, feature = "dev"))]
+    /// Decrypt with a software secret key, to check what was wrapped.
+    #[cfg(test)]
     pub fn decrypt(
         &self,
         secret_key_armor: &str,

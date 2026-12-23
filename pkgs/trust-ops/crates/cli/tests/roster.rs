@@ -46,6 +46,7 @@ fn run(args: &[&std::ffi::OsStr]) -> Output {
 fn a_tier1_manifest_validates_and_a_leftover_tier0_section_is_refused() {
     let d = tempfile::tempdir().unwrap();
     let ok = write(&d, "site.json", &manifest());
+    custodians(&d, "t0-1", 0x1001);
     let o = run(&["roster".as_ref(), "validate".as_ref(), ok.as_os_str()]);
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
 
@@ -65,6 +66,7 @@ fn a_tier1_manifest_validates_and_a_leftover_tier0_section_is_refused() {
 fn export_operators_writes_identities_only_and_never_overwrites() {
     let d = tempfile::tempdir().unwrap();
     let site = write(&d, "site.json", &manifest());
+    custodians(&d, "t0-1", 0x1001);
     let out = d.path().join("export.json");
     let args = |site: &PathBuf, out: &PathBuf| {
         run(&[
@@ -112,6 +114,7 @@ fn an_invalid_roster_exports_nothing() {
     let mut m = manifest();
     m["operators"][0]["fingerprint"] = "PLACEHOLDER-1".into();
     let site = write(&d, "site.json", &m);
+    custodians(&d, "t0-1", 0x1001);
     let out = d.path().join("export.json");
     let o = run(&[
         "roster".as_ref(),
@@ -128,4 +131,112 @@ fn an_invalid_roster_exports_nothing() {
         text(&o.stderr)
     );
     assert!(!out.exists(), "an invalid roster must not yield an export");
+}
+
+/// `custodians.json` beside the rosters of `dir`, with one custodian.
+fn custodians(dir: &tempfile::TempDir, name: &str, fingerprint: u32) {
+    write(
+        dir,
+        "custodians.json",
+        &json!({"version": 1, "overlap_exceptions": [], "custodians": [{
+            "name": name, "fingerprint": format!("{fingerprint:040X}"), "card_serial": "T0-1"
+        }]}),
+    );
+}
+
+/// The three commands that compare the roster with the custodians.
+fn checking(dir: &tempfile::TempDir, extra: &[&str]) -> Vec<(&'static str, Output)> {
+    let site = write(dir, "roster.json", &manifest());
+    let out = dir.path().join("export.json");
+    let _ = fs::remove_file(&out);
+    let site_dir = dir.path().to_str().unwrap();
+    let with = |args: &[&str]| {
+        let mut c = bin();
+        c.args(args).args(["--site-dir", site_dir]).args(extra);
+        c.env_remove("TRUST_OPS_MANIFEST")
+            .env_remove("TRUST_OPS_ROSTER_SHA256");
+        c.output().unwrap()
+    };
+    assert!(site.exists());
+    vec![
+        ("validate", with(&["roster", "validate"])),
+        (
+            "export-operators",
+            with(&["roster", "export-operators", "--out", out.to_str().unwrap()]),
+        ),
+        (
+            "ceremony init",
+            with(&[
+                "ceremony",
+                "init",
+                "--node",
+                "nowhere",
+                "--actor",
+                "a",
+                "--out-dir",
+                dir.path().join("artifacts").to_str().unwrap(),
+            ]),
+        ),
+    ]
+}
+
+fn said(o: &Output) -> String {
+    text(&o.stdout) + &text(&o.stderr)
+}
+
+#[test]
+fn a_roster_is_refused_without_the_custodians_unless_told_there_are_none() {
+    let d = tempfile::tempdir().unwrap();
+    for (cmd, o) in checking(&d, &[]) {
+        assert!(!o.status.success(), "{cmd}");
+        assert!(said(&o).contains("--no-custodians"), "{cmd}: {}", said(&o));
+    }
+    assert!(!d.path().join("export.json").exists());
+    assert!(
+        !d.path().join("audit").exists(),
+        "a refused run writes nothing"
+    );
+
+    for (cmd, o) in checking(&d, &["--no-custodians"]) {
+        // init goes on to the unknown node
+        if cmd == "ceremony init" {
+            assert!(said(&o).contains("is not in the manifest"), "{}", said(&o));
+        } else {
+            assert!(o.status.success(), "{cmd}: {}", said(&o));
+        }
+        assert!(
+            said(&o).contains("disjointness was not checked"),
+            "{cmd}: {}",
+            said(&o)
+        );
+    }
+}
+
+#[test]
+fn a_custodian_in_the_roster_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    custodians(&d, "op2", 0x1001);
+    for (cmd, o) in checking(&d, &[]) {
+        assert!(!o.status.success(), "{cmd}");
+        assert!(said(&o).contains("E_OVERLAP"), "{cmd}: {}", said(&o));
+    }
+    assert!(!d.path().join("export.json").exists());
+
+    custodians(&d, "t0-1", 0x1001);
+    let ran = checking(&d, &[]);
+    assert!(
+        ran[0].1.status.success() && ran[1].1.status.success(),
+        "{}",
+        said(&ran[0].1)
+    );
+}
+
+#[test]
+fn skipping_custodians_that_are_there_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    custodians(&d, "t0-1", 0x1001);
+    for (cmd, o) in checking(&d, &["--no-custodians"]) {
+        assert!(!o.status.success(), "{cmd}");
+        assert!(said(&o).contains("is refused"), "{cmd}: {}", said(&o));
+    }
 }

@@ -39,14 +39,14 @@
   stays a manual check.
 - `trust-ops` Rust workspace (design 12), landed so far: core (roster
   validation of the split Tier 0 custody document and Tier 1 manifest, the
-  disjointness export, audit chain, Shamir, secrets, armor), the online CLI
+  disjointness exports and checks in both tools, audit chain, Shamir, secrets, armor), the online CLI
   (`roster validate|export-operators`, `audit verify`, `ceremony init`,
   `unseal submit`, `node seal-status`) over VPN-direct mTLS with a software
   identity, and the offline `trust-ops-tier0` skeleton (`roster validate` with
   the pinned manifest, Tier 1 exports and audit header; `env check`; degraded
-  mode, refused for prod; `ca init` and `ca sign` over a software card: AWS-LC
+  mode, refused for prod; `ca init` and `ca sign` over smartcards: AWS-LC
   key, shares wrapped by `gpg`, root self-signed, transport and admin CSRs,
-  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card), quorum reconstruction with generation and key checks,
+  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card, against its audit both ways and against a recorded audit head), quorum reconstruction with generation and key checks,
   certificates built from a ticket and a profile, audited), the PC/SC card crate
   (`trust-ops-card`: PIV objects and the management-key handshake, tested
   against an in-memory card and on a real YubiKey), decryption on the card
@@ -155,25 +155,20 @@
   validation with an audited header, refusals without the pin, exports or audit
   options, overlap and unknown-holder failures) and the Tier 1 export are
   covered by Rust functional tests. The shipped `trust-ops-tier0` build has no
-  `--degraded` and no `--cards` option, and its package build tests that; the
-  tests that need those options run in the dev build of `trust-ops-tier0-ca`.
-- `trust-ops-tier0-ca`: passes (host-side, no VM — `ca init` and `ca sign` over
-  software cards (the dev build), read by `openssl` (the chain root → transport CA
-  → node certificate verifies, the profiles' extensions are present, a SHA-256
-  request from `openssl req` is accepted, a ticket signs once; an occupied card
-  object, a wrongly named CA certificate and an unwritable output directory are
-  refused; holders can present their cards one at a time; a share's PIV object is derived
-  from its CA and carries a tag line, and foreign data is replaced only with its
-  own flag) and `gpg` (one
-  recipient per share, decrypts to the share header)). The functional tests
-  (`crates/tier0/tests/ca_init.rs`, `ca_sign.rs`: shares reconstruct the
-  certificate's key, a stale card, a tampered object, a wrong PIN, too few
-  cards, a forged record, ticket and request mismatches, an overlap and a card
-  weaker than the manifest's card policy (touch, PIN tries) each refused with
-  nothing written, the audit log carrying no share) run in this check's dev
-  build. So do those of the OpenBao intermediates (`tests/intermediates.rs`:
-  the root signs `pki-infra` and `pki-spire` with name constraints from the
-  manifest, and `openssl verify` rejects leaves outside them).
+  `--degraded` option, and its package build tests that; the tests that need it
+  run in the dev build of `trust-ops-tier0-ca`.
+- `trust-ops-tier0-ca`: passes (host-side, no VM — the dev build and its
+  tests: unit tests of `ca init` and `ca sign` (quorum, reconstruction, fewer
+  cards than the quorum) over in-memory cards, and `tests/refusals.rs`, the
+  refusals of the built tool that need no card).
+- `lab-card`: passes, with an intermittent failure (a VM with the applets behind
+  `vpcd` and the real `pcscd`, `gpg` and `scdaemon`: the dev build on its
+  hardware path, over one file per person, driven by `lab/card`. `ca init`,
+  `ca sign` of node certificates and OpenBao intermediates, `verify`, the card
+  commands and the refusals that need cards, the artifacts read by `openssl` and
+  `gpg`). Full runs have failed when `pcscd` did not notice a card leave, which
+  `lab/card` now retries, and once when `gpg` could not decrypt on a card; the
+  causes are not known.
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init

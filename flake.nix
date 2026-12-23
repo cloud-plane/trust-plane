@@ -97,7 +97,14 @@
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           # Interactive VM playground (not a check): see tests/playground.nix.
           playground = (import ./tests/playground.nix { inherit self lib pkgs; }).driverInteractive;
-          # The lab's offline ceremony machine: see docs/development/lab/tier0.md.
+          # Test and lab only: a file as a smartcard, behind vpcd.
+          virtual-card = pkgs.callPackage ./pkgs/virtual-card { };
+          # What `lab/card` provisions a virtual card with.
+          lab-card-python = pkgs.python3.withPackages (p: [
+            p.pyscard
+            p.cryptography
+          ]);
+          # The lab's offline ceremony machine: see docs/development/lab/ceremony.md.
           lab-ceremony =
             (nixpkgs.lib.nixosSystem {
               modules = [

@@ -70,7 +70,7 @@
       checks.x86_64-linux.bao-config = baoConfig.check;
       packages.x86_64-linux.write-bao-config = baoConfig.write;
       packages.x86_64-linux.trust-ops = trust-plane.packages.x86_64-linux.trust-ops;
-      # The dev build of the offline tool: software cards and `--degraded`, as
+      # The dev build of the offline tool, for `--degraded`, as
       # the lab host is no ceremony host. Never use it for real keys.
       packages.x86_64-linux.trust-ops-tier0-dev = pkgs.callPackage "${trust-plane}/pkgs/trust-ops" {
         crate = "trust-ops-tier0";

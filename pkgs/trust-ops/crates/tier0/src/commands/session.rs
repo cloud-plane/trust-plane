@@ -21,6 +21,9 @@ use crate::hostcheck::{self, HostProbe};
 pub const MANIFEST_FILE: &str = "tier0.json";
 /// The directory of Tier 1 operator exports inside the ceremony directory.
 pub const TIER1_DIR: &str = "tier1";
+/// Why `--no-tier1-exports` is refused beside exports: it must not skip a check.
+pub const SKIPPED_EXPORTS_THERE: &str =
+    "--no-tier1-exports is refused: tier1/ holds exports, and they are checked";
 /// The directory the per-ceremony audit files go to, inside the ceremony
 /// directory.
 pub const AUDIT_DIR: &str = "audit";
@@ -59,6 +62,10 @@ pub struct SessionArgs {
     /// required.
     #[arg(long)]
     pub actor: Option<String>,
+    /// Run without Tier 1 operator exports: for a ceremony before any operator
+    /// exists. Recorded in the audit log, and refused when `tier1/` holds some.
+    #[arg(long)]
+    pub no_tier1_exports: bool,
 }
 
 /// An input file as loaded.
@@ -130,8 +137,8 @@ impl Scope<'_> {
 }
 
 /// The dev build's own test hook: with this set, a run on the root is gated as
-/// its `--env` says, so the functional tests can run root ceremonies on
-/// software cards. It exists only in a dev build, which is never shipped; the
+/// its `--env` says, so the tests and the lab can run root ceremonies on
+/// virtual cards. It exists only in a dev build, which is never shipped; the
 /// shipped binary has no such path. The unit tests, which call the commands
 /// in-process with a stub host, run the root as their `--env` says; the
 /// refusal itself is tested through the binary.
@@ -222,7 +229,8 @@ impl SessionArgs {
             "no Tier 1 exports (needed for the disjointness check): put each site's \
              `roster export-operators` file in {}/\n\
              the ceremony directory holds {MANIFEST_FILE}, {TIER1_DIR}/*.json and \
-             {AUDIT_DIR}/ (written by the run)",
+             {AUDIT_DIR}/ (written by the run)\n\
+             for a ceremony before any operator exists, pass --no-tier1-exports",
             dir.join(TIER1_DIR).display()
         );
         let stray: Vec<String> = std::fs::read_dir(dir)
@@ -255,6 +263,9 @@ impl SessionArgs {
                 self.ceremony_dir.display()
             ));
         }
+        if self.no_tier1_exports && !self.tier1_paths()?.is_empty() {
+            return Err(SKIPPED_EXPORTS_THERE.into());
+        }
         if self.degraded() {
             return Ok(());
         }
@@ -263,7 +274,7 @@ impl SessionArgs {
                 "--manifest-sha256 is required (compare the hash with the signed commit)".into(),
             );
         }
-        if self.tier1_paths()?.is_empty() {
+        if !self.no_tier1_exports && self.tier1_paths()?.is_empty() {
             return Err(self.missing_exports());
         }
         if self.actor.is_none() {
@@ -355,7 +366,7 @@ impl SessionArgs {
     }
 
     /// Refuse prod in a dev build. A dev build has a lowered threshold floor,
-    /// software cards and the `--degraded` bypass, so it must not produce a
+    /// the `--degraded` bypass, so it must not produce a
     /// verdict, a share or a certificate for prod, on any command.
     fn refuse_unfit_build(&self) -> Result<(), String> {
         if cfg!(feature = "dev") && self.env == Some(Env::Prod) {
@@ -440,6 +451,7 @@ impl SessionArgs {
             .and_then(|d| d.text("iso", "unchecked"))
             .and_then(|d| d.sha256("tier0_sha256", &manifest.sha256))
             .and_then(|d| d.number("tier1_exports", exports.len() as u64))
+            .and_then(|d| d.flag("no_tier1_exports", self.no_tier1_exports))
             .map_err(|e| e.to_string())?;
         for (i, (input, _)) in exports.iter().enumerate() {
             header = header
@@ -569,6 +581,7 @@ mod dev_build_tests {
             manifest_sha256: None,
             degraded: true,
             actor: None,
+            no_tier1_exports: false,
         };
         let err = args.open("test", &Fake::good()).err().unwrap();
         assert!(err.contains("refuses prod"), "{err}");
@@ -608,13 +621,13 @@ mod scope_tests {
         assert_eq!(Scope::Env.effective_env(&t0, Env::Dev), Env::Dev);
         assert_eq!(Scope::Root.effective_env(&t0, Env::Dev), Env::Prod);
         let at = |serial, object| Scope::Object { serial, object }.effective_env(&t0, Env::Dev);
-        assert_eq!(at("T0-1", "5f0100"), Env::Prod, "the derived root object");
-        assert_eq!(at("T0-1", "5F0100"), Env::Prod, "case does not matter");
+        assert_eq!(at("T0-1", "5fc10d"), Env::Prod, "the derived root object");
+        assert_eq!(at("T0-1", "5FC10D"), Env::Prod, "case does not matter");
         assert_eq!(at("T0-2", "5f0042"), Env::Prod, "an override");
-        assert_eq!(at("T0-2", "5f0100"), Env::Dev, "the override moved it");
-        assert_eq!(at("T0-3", "5f0100"), Env::Dev, "not a root holder");
-        assert_eq!(at("T0-1", "5f0111"), Env::Dev, "another CA's object");
-        assert_eq!(at("OTHER", "5f0100"), Env::Dev, "another card");
+        assert_eq!(at("T0-2", "5fc10d"), Env::Dev, "the override moved it");
+        assert_eq!(at("T0-3", "5fc10d"), Env::Dev, "not a root holder");
+        assert_eq!(at("T0-1", "5fc10e"), Env::Dev, "another CA's object");
+        assert_eq!(at("OTHER", "5fc10d"), Env::Dev, "another card");
         assert_eq!(
             Scope::Inspect.effective_env(&t0, Env::Dev),
             Env::Dev,
@@ -634,6 +647,7 @@ mod layout_tests {
             manifest_sha256: Some("0".repeat(64)),
             degraded: false,
             actor: Some("tester".into()),
+            no_tier1_exports: false,
         }
     }
 

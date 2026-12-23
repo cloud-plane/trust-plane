@@ -14,16 +14,23 @@
 //!   certificate against the request, the ticket and its signer, and the chain
 //!   file against both;
 //! - the audit files: each hash chain intact, and the files forming one chain
-//!   through the runs' headers, so a removed run shows.
+//!   through the runs' headers, so a removed run shows;
+//! - the audit against the tree, both ways: every CA and certificate was made
+//!   by a logged run, and everything a run made is still there unless a later
+//!   one replaced it;
+//! - with `--audit-head`, the end of the newest run, which the chain alone
+//!   cannot show was not cut off.
 //!
-//! It proves the tree is consistent and complete. It does not prove the
-//! ceremony happened as the log says: that is what the witnesses are for.
+//! It proves the tree agrees with itself and with its log. It does not prove
+//! the ceremony happened as the log says: that is what the witnesses are for.
+
+mod ledger;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use trust_ops_core::audit::{self, Sha256Hex};
+use trust_ops_core::audit::Sha256Hex;
 use trust_ops_core::roster::cross;
 use trust_ops_core::roster::tier0::{self, Tier0Manifest};
 use trust_ops_core::roster::{self, Env};
@@ -31,7 +38,7 @@ use trust_ops_core::roster::{self, Env};
 use super::ca::{Ticket, env_name, file_safe};
 use super::ca::{Which, check_ca_cert, check_record, kind_of, select};
 use super::ca::{profiles_of, ticket_constraints};
-use super::session::{AUDIT_DIR, MANIFEST_FILE, TIER1_DIR};
+use super::session::{MANIFEST_FILE, SKIPPED_EXPORTS_THERE, TIER1_DIR};
 use crate::ca::record::{BUILD, CaRecordFile};
 use crate::ca::x509::{self, Profile};
 
@@ -46,6 +53,14 @@ pub struct Args {
     /// is checked against itself only, and the verdict says so.
     #[arg(long)]
     manifest_sha256: Option<String>,
+    /// Accept a tree with no Tier 1 exports, as a first ceremony leaves it.
+    /// Refused when `tier1/` holds some.
+    #[arg(long)]
+    no_tier1_exports: bool,
+    /// Head of the newest audit run, as the witnesses recorded it. Without it a
+    /// run cut short or removed at the end of `audit/` would not show.
+    #[arg(long)]
+    audit_head: Option<String>,
 }
 
 /// What was found: errors fail the verdict, notes do not.
@@ -54,7 +69,7 @@ pub(crate) struct Findings {
     /// Inconsistencies.
     pub(crate) errors: Vec<String>,
     /// Things worth knowing.
-    notes: Vec<String>,
+    pub(crate) notes: Vec<String>,
     /// How many of each thing were checked.
     records: usize,
     /// CA certificates checked.
@@ -63,6 +78,8 @@ pub(crate) struct Findings {
     issued: usize,
     /// Audit files checked.
     runs: usize,
+    /// Hash of the last entry of the newest run.
+    head: Option<String>,
 }
 
 impl Findings {
@@ -74,7 +91,12 @@ impl Findings {
 
 /// Run the command.
 pub fn run(args: &Args) -> ExitCode {
-    let found = verify(&args.ceremony_dir, args.manifest_sha256.as_deref());
+    let found = verify(
+        &args.ceremony_dir,
+        args.manifest_sha256.as_deref(),
+        args.no_tier1_exports,
+        args.audit_head.as_deref(),
+    );
     for n in &found.notes {
         info!("{n}");
     }
@@ -86,6 +108,9 @@ pub fn run(args: &Args) -> ExitCode {
             "verify ok: {} CA records, {} CA certificates, {} issued, {} audit runs ({} build)",
             found.records, found.cert_count, found.issued, found.runs, BUILD
         );
+        if let Some(head) = &found.head {
+            println!("audit head {head}");
+        }
         ExitCode::SUCCESS
     } else {
         error!("verify refused: {} problems", found.errors.len());
@@ -94,15 +119,43 @@ pub fn run(args: &Args) -> ExitCode {
 }
 
 /// Check the tree.
-pub(crate) fn verify(dir: &Path, pin: Option<&str>) -> Findings {
+pub(crate) fn verify(
+    dir: &Path,
+    pin: Option<&str>,
+    no_exports: bool,
+    head: Option<&str>,
+) -> Findings {
     let mut f = Findings::default();
-    let Some(t0) = manifest(dir, pin, &mut f) else {
+    let Some(t0) = manifest(dir, pin, no_exports, &mut f) else {
         return f;
     };
     let verified = cas(dir, &t0, &mut f);
     issued(dir, &t0, &verified, &mut f);
-    audit_runs(dir, &mut f);
+    let ledger = ledger::audit_runs(dir, head, &mut f);
+    let (made, ids) = (subdirs(dir, "ca"), subdirs(dir, "issued"));
+    ledger.cross_check(dir, &made, &ids, &mut f);
+    for label in labels(&t0) {
+        if !made.contains(&label) && !ledger.made(&label) {
+            f.notes.push(format!("{label} is not made yet"));
+        }
+    }
     f
+}
+
+/// The labels of every CA the manifest defines.
+fn labels(t0: &Tier0Manifest) -> Vec<String> {
+    let mut out = vec!["root".to_owned()];
+    for (env, cas) in &t0.envs {
+        for (rec, which) in [
+            (&cas.transport, Which::Transport),
+            (&cas.admin, Which::Admin),
+        ] {
+            if rec.is_some() {
+                out.extend(select(t0, *env, which).ok().map(|(l, _)| l));
+            }
+        }
+    }
+    out
 }
 
 /// Read a text file of the tree, naming it relative to the tree on failure.
@@ -125,7 +178,12 @@ fn subdirs(dir: &Path, name: &str) -> Vec<String> {
 }
 
 /// The manifest: its pin, its parse, its own validation and the Tier 1 exports.
-fn manifest(dir: &Path, pin: Option<&str>, f: &mut Findings) -> Option<Tier0Manifest> {
+fn manifest(
+    dir: &Path,
+    pin: Option<&str>,
+    no_exports: bool,
+    f: &mut Findings,
+) -> Option<Tier0Manifest> {
     let text = match read(dir, MANIFEST_FILE) {
         Ok(t) => t,
         Err(e) => {
@@ -152,7 +210,11 @@ fn manifest(dir: &Path, pin: Option<&str>, f: &mut Findings) -> Option<Tier0Mani
     };
     let mut report = tier0::validate(&t0);
     let mut exports = Vec::new();
-    for name in files(dir, TIER1_DIR) {
+    let names = files(dir, TIER1_DIR);
+    if no_exports && !names.is_empty() {
+        f.error(SKIPPED_EXPORTS_THERE);
+    }
+    for name in names {
         match read(dir, &format!("{TIER1_DIR}/{name}"))
             .and_then(|t| cross::parse_export(&t).map_err(|e| format!("{TIER1_DIR}/{name}: {e}")))
         {
@@ -160,9 +222,14 @@ fn manifest(dir: &Path, pin: Option<&str>, f: &mut Findings) -> Option<Tier0Mani
             Err(e) => f.error(e),
         }
     }
-    if exports.is_empty() {
+    if exports.is_empty() && no_exports {
+        f.notes.push(format!(
+            "no {TIER1_DIR}/ export: disjointness was not checked"
+        ));
+    } else if exports.is_empty() {
         f.error(format!(
-            "{TIER1_DIR}/ holds no export: the disjointness check needs them"
+            "{TIER1_DIR}/ holds no export: the disjointness check needs them \
+             (--no-tier1-exports for a ceremony before any operator)"
         ));
     } else {
         let crossed = cross::check(&t0, &exports);
@@ -210,10 +277,6 @@ fn cas(dir: &Path, t0: &Tier0Manifest, f: &mut Findings) -> Verified {
             Ok(None) => {}
             Err(e) => f.error(e),
         }
-    }
-    if !dir.join("ca/root").is_dir() {
-        f.notes
-            .push("ca/root/ is missing: no root has been made in this tree".into());
     }
     verified
 }
@@ -426,10 +489,9 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
     // the chain file: the certificate, then the signer, then the root
     let chain = std::fs::read_to_string(dir.join(rel("chain.pem")))
         .map_err(|e| format!("{}: {e}", rel("chain.pem")))?;
-    let mut parts = chain
-        .split_inclusive("-----END CERTIFICATE-----\n")
-        .filter(|p| p.contains("BEGIN CERTIFICATE"));
-    let decode = |part: Option<&str>| part.and_then(|p| x509::pem_decode("CERTIFICATE", p).ok());
+    let mut parts = chain.split_inclusive("-----END CERTIFICATE-----\n");
+    let decode =
+        |p: Option<&str>| p.and_then(|p| x509::pem_decode("CERTIFICATE", p.trim_start()).ok());
     if decode(parts.next()).as_deref() != Some(cert.as_slice()) {
         return Err(format!(
             "{}: does not start with the certificate",
@@ -463,78 +525,4 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
         }
     }
     Ok(())
-}
-
-/// The audit files: each chain intact, and the runs linked in time order.
-fn audit_runs(dir: &Path, f: &mut Findings) {
-    let mut runs: Vec<(u64, String, String, String, bool)> = Vec::new();
-    for name in files(dir, AUDIT_DIR) {
-        if !name.ends_with(".jsonl") {
-            continue;
-        }
-        let rel = format!("{AUDIT_DIR}/{name}");
-        let report = match audit::verify(&dir.join(&rel), None) {
-            Ok(r) => r,
-            Err(e) => {
-                f.error(format!("{rel}: {e}"));
-                continue;
-            }
-        };
-        let Ok(text) = read(dir, &rel) else { continue };
-        let Some(Ok(header)) = text
-            .lines()
-            .next()
-            .map(serde_json::from_str::<serde_json::Value>)
-        else {
-            continue;
-        };
-        let detail = &header["detail"];
-        runs.push((
-            header["ts"].as_u64().unwrap_or(0),
-            name.trim_end_matches(".jsonl").to_owned(),
-            report.head,
-            format!(
-                "{}|{}|{}",
-                detail["prev_run"].as_str().unwrap_or(""),
-                detail["prev_run_head"].as_str().unwrap_or(""),
-                detail["tier0_sha256"].as_str().unwrap_or("")
-            ),
-            detail["dev_build"].as_bool().unwrap_or(false),
-        ));
-    }
-    runs.sort();
-    f.runs = runs.len();
-    let mut before: Option<(&str, &str)> = None;
-    for (_, stem, head, link, dev) in &runs {
-        let mut parts = link.split('|');
-        let (prev, prev_head) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        match before {
-            None if prev != "none" => f.error(format!(
-                "{AUDIT_DIR}/{stem}.jsonl follows {prev}, which is not in the tree: an earlier run was removed"
-            )),
-            Some((b_stem, b_head)) if prev != b_stem || prev_head != b_head => f.error(format!(
-                "{AUDIT_DIR}/{stem}.jsonl does not follow {b_stem}: a run between them was removed or altered"
-            )),
-            _ => {}
-        }
-        if *dev != (BUILD == "dev") {
-            f.error(format!(
-                "{AUDIT_DIR}/{stem}.jsonl was written by a {} build",
-                if *dev { "dev" } else { "prod" }
-            ));
-        }
-        before = Some((stem, head));
-    }
-    // the manifest of the newest run is the one in the tree
-    if let Some((_, stem, _, link, _)) = runs.last() {
-        let want = link.split('|').nth(2).unwrap_or("");
-        let have = std::fs::read_to_string(dir.join(MANIFEST_FILE))
-            .map(|t| Sha256Hex::of(t.as_bytes()))
-            .ok();
-        if have.as_ref().map(Sha256Hex::as_str) != Some(want) {
-            f.notes.push(format!(
-                "{MANIFEST_FILE} changed since the last run ({stem}): the CAs were made under another roster"
-            ));
-        }
-    }
 }

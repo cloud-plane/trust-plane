@@ -8,6 +8,7 @@ use clap::Args as ClapArgs;
 use trust_ops_core::roster;
 
 use crate::commands::connect::SiteArgs;
+use crate::commands::custodians::CustodianArgs;
 
 /// Arguments.
 #[derive(ClapArgs)]
@@ -17,6 +18,9 @@ pub struct Args {
     /// The roster and the site directory.
     #[command(flatten)]
     site: SiteArgs,
+    /// The check against the Tier 0 custodians.
+    #[command(flatten)]
+    custodians: CustodianArgs,
 }
 
 /// Run the command.
@@ -52,7 +56,17 @@ pub fn run(args: &Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let report = roster::validate(&manifest);
+    let mut report = roster::validate(&manifest);
+    match args.custodians.check(&path, &manifest) {
+        Ok(c) => {
+            report.errors.extend(c.report.errors);
+            report.warnings.extend(c.report.warnings);
+        }
+        Err(e) => {
+            error!("{e}");
+            return ExitCode::FAILURE;
+        }
+    }
     for w in &report.warnings {
         println!("warning {}: {}", w.code, w.message);
     }

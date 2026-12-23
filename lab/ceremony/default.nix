@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The lab's ceremony machine: an offline host that passes the tool's host check,
-# the shipped `trust-ops-tier0`, one reader and five virtual cards
+# the shipped `trust-ops-tier0`, one reader and four virtual cards
 # (docs/development/lab/tier0.md). The `lab-ceremony` VM and the VM test of the
 # same name are this module. The cards are test-only: their keys are files.
 {
@@ -16,7 +16,7 @@ let
     p.pyscard
     p.cryptography
   ]);
-  # AES-256, the same on all five: a lab value, typed at the ceremony's prompts
+  # AES-256, the same on all four: a lab value, typed at the ceremony's prompts
   managementKey = lib.concatStrings (lib.genList (_: "5a") 32);
 
   card = pkgs.writeShellApplication {
@@ -87,7 +87,7 @@ in
     after = [ "pcscd.service" ];
     requires = [ "pcscd.service" ];
     serviceConfig = {
-      ExecStart = "${virtualCard}/bin/virtual-card c0ffee0%i /var/lib/virtual-cards/%i";
+      ExecStart = "${virtualCard}/bin/virtual-card c0ffee0%i /var/lib/virtual-cards/%i.card";
       Restart = "on-failure";
       RestartSec = 1;
     };

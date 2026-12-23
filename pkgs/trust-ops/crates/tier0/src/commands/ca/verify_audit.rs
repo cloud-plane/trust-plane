@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What `verify` promises about the audit: a tree and its log tell the same
+//! story (design 12.3).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+use serde_json::json;
+use trust_ops_core::audit::Sha256Hex;
+
+use super::init::tests::{Setup, keys, setup_with};
+use super::{Which, init, sign};
+use crate::card::testing::MemCards;
+use crate::commands::verify::{self, Findings};
+use crate::gpg::testing::TestKey;
+use crate::hostcheck::testing::Fake;
+
+const NOW: u64 = 1_800_000_000;
+
+#[derive(Parser)]
+struct SignCli {
+    #[command(flatten)]
+    args: sign::Args,
+}
+
+/// A ceremony directory and the cards that made it.
+struct Ceremony {
+    s: Setup,
+    cards: MemCards,
+}
+
+impl Ceremony {
+    /// The root and the dev transport CA made, nothing signed.
+    fn new(keys: &[TestKey]) -> Self {
+        let s = setup_with(keys, |doc| {
+            doc["envs"]["dev"]["transport_names"] = json!({"dns_names": ["bao-1.example.test"]});
+        });
+        let serials: Vec<String> = (1..=4).map(|i| format!("T0-{i}")).collect();
+        let mut cards = MemCards::with(&serials);
+        cards.secrets = serials
+            .into_iter()
+            .zip(keys.iter().map(|k| k.secret_armor.clone()))
+            .collect();
+        let mut c = Self { s, cards };
+        c.init(Which::Root);
+        c.init(Which::Transport);
+        c
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.s.dir.path().to_path_buf()
+    }
+
+    fn init(&mut self, ca: Which) {
+        // runs are ordered by their millisecond clock
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        self.s.args.ca = ca;
+        init::execute(&self.s.args, &Fake::good(), &mut self.cards, NOW).unwrap();
+    }
+
+    /// Sign `csr` (a path in the tree) under `ticket`.
+    fn sign(&mut self, ca: &str, csr: &Path, ticket: serde_json::Value) {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let dir = self.dir();
+        let file = dir.join(format!("{}.ticket.json", ticket["id"].as_str().unwrap()));
+        fs::write(&file, ticket.to_string()).unwrap();
+        let pin = self.s.args.session.manifest_sha256.clone().unwrap();
+        let mut argv = vec![
+            "ca-sign",
+            "--ceremony-dir",
+            dir.to_str().unwrap(),
+            "--manifest-sha256",
+            &pin,
+            "--actor",
+            "tester",
+            "--ca",
+            ca,
+            "--csr",
+            csr.to_str().unwrap(),
+            "--ticket",
+            file.to_str().unwrap(),
+        ];
+        if ca != "root" {
+            argv.extend(["--env", "dev"]);
+        }
+        let cli = SignCli::try_parse_from(argv).unwrap();
+        sign::execute(&cli.args, &Fake::good(), &mut self.cards, NOW).unwrap();
+    }
+
+    fn sign_transport_ca(&mut self, id: &str) {
+        let csr = self.dir().join("ca/dev-transport/ca.csr.pem");
+        let hash = Sha256Hex::of(&fs::read(&csr).unwrap());
+        self.sign(
+            "root",
+            &csr,
+            json!({"id": id, "ca": "root", "env": "dev", "csr_sha256": hash.as_str(),
+                   "profile": "sub-ca", "subject_cn": "example dev-transport CA",
+                   "for_ca": "dev-transport", "san": [], "ttl_days": 30}),
+        );
+    }
+
+    fn sign_node(&mut self, id: &str) {
+        let key = crate::ca::key::CaKey::generate().unwrap();
+        let pem = crate::ca::x509::pem(
+            "CERTIFICATE REQUEST",
+            &crate::ca::x509::csr(&key, &trust_ops_core::roster::tier0::NO_CA_NAMES, "bao-1")
+                .unwrap(),
+        );
+        let csr = self.dir().join(format!("{id}.csr.pem"));
+        fs::write(&csr, &pem).unwrap();
+        self.sign(
+            "transport",
+            &csr,
+            json!({"id": id, "ca": "dev-transport", "env": "dev",
+                   "csr_sha256": Sha256Hex::of(pem.as_bytes()).as_str(),
+                   "profile": "node", "subject_cn": "bao-1",
+                   "san": ["bao-1.example.test"], "ttl_days": 30}),
+        );
+    }
+
+    fn verify(&self, head: Option<&str>) -> Findings {
+        let pin = self.s.args.session.manifest_sha256.as_deref();
+        verify::verify(&self.dir(), pin, false, head)
+    }
+
+    /// The audit files, oldest first.
+    fn runs(&self) -> Vec<PathBuf> {
+        let mut runs: Vec<(u64, PathBuf)> = fs::read_dir(self.dir().join("audit"))
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                let first = first_line(&path);
+                (first["ts"].as_u64().unwrap(), path)
+            })
+            .collect();
+        runs.sort();
+        runs.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// The hash of the last entry of the newest run.
+    fn head(&self) -> String {
+        let text = fs::read_to_string(self.runs().pop().unwrap()).unwrap();
+        let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        last["line_hash"].as_str().unwrap().to_owned()
+    }
+}
+
+fn first_line(path: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(path).unwrap();
+    serde_json::from_str(text.lines().next().unwrap()).unwrap()
+}
+
+/// The errors, which must mention `what`.
+fn refused(f: &Findings, what: &str) {
+    assert!(
+        f.errors.iter().any(|e| e.contains(what)),
+        "no error mentions {what:?}: {:?}",
+        f.errors
+    );
+}
+
+fn accepted(f: &Findings) {
+    assert!(f.errors.is_empty(), "{:?}", f.errors);
+}
+
+fn signed(keys: &[TestKey]) -> Ceremony {
+    let mut c = Ceremony::new(keys);
+    c.sign_transport_ca("transport-ca");
+    c.sign_node("node-1");
+    c
+}
+
+#[test]
+fn a_whole_ceremony_verifies_with_its_head() {
+    let c = signed(&keys());
+    accepted(&c.verify(Some(&c.head())));
+}
+
+/// A ticket is not signed, so a copy under another id passes every check of the
+/// tree itself. Only the log knows it was never issued.
+#[test]
+fn an_issuance_the_audit_does_not_hold_is_refused() {
+    let c = signed(&keys());
+    let issued = c.dir().join("issued");
+    fs::create_dir(issued.join("node-2")).unwrap();
+    for name in [
+        "cert.crt.pem",
+        "request.csr.pem",
+        "chain.pem",
+        "ticket.json",
+    ] {
+        let text = fs::read_to_string(issued.join("node-1").join(name)).unwrap();
+        let text = text.replace("\"node-1\"", "\"node-2\"");
+        fs::write(issued.join("node-2").join(name), text).unwrap();
+    }
+    refused(&c.verify(None), "issued/node-2/: no successful ca sign");
+}
+
+#[test]
+fn a_logged_issuance_missing_from_the_tree_is_refused() {
+    let c = signed(&keys());
+    fs::remove_dir_all(c.dir().join("issued/node-1")).unwrap();
+    refused(&c.verify(None), "issued/node-1/ is missing");
+}
+
+#[test]
+fn a_sub_ca_certificate_the_audit_does_not_hold_is_refused() {
+    let c = {
+        let mut c = Ceremony::new(&keys());
+        c.sign_transport_ca("transport-ca");
+        c
+    };
+    fs::remove_file(c.runs().pop().unwrap()).unwrap();
+    fs::remove_dir_all(c.dir().join("issued")).unwrap();
+    refused(
+        &c.verify(None),
+        "ca/dev-transport/ca.crt.pem: no successful ca sign",
+    );
+}
+
+#[test]
+fn a_ca_the_audit_made_and_the_tree_lacks_is_refused() {
+    for label in ["dev-transport", "root"] {
+        let c = Ceremony::new(&keys());
+        fs::remove_dir_all(c.dir().join("ca").join(label)).unwrap();
+        refused(&c.verify(None), &format!("ca/{label}/ is missing"));
+    }
+}
+
+#[test]
+fn a_record_the_audit_did_not_make_is_refused() {
+    let c = Ceremony::new(&keys());
+    fs::remove_file(c.runs().pop().unwrap()).unwrap();
+    refused(&c.verify(None), "ca/dev-transport/: no successful ca init");
+}
+
+#[test]
+fn a_ca_not_made_yet_is_a_note() {
+    let keys = keys();
+    let s = setup_with(&keys, |_| {});
+    let serials: Vec<String> = (1..=4).map(|i| format!("T0-{i}")).collect();
+    let mut c = Ceremony {
+        s,
+        cards: MemCards::with(&serials),
+    };
+    c.init(Which::Root);
+    let f = c.verify(None);
+    accepted(&f);
+    assert!(
+        f.notes
+            .iter()
+            .any(|n| n.contains("dev-transport is not made")),
+        "{:?}",
+        f.notes
+    );
+}
+
+#[test]
+fn a_newest_run_cut_short_or_removed_shows_against_the_head() {
+    let c = signed(&keys());
+    let head = c.head();
+    let newest = c.runs().pop().unwrap();
+    let text = fs::read_to_string(&newest).unwrap();
+    // cut the last entry: the chain that is left is intact
+    let kept: Vec<&str> = text.lines().collect();
+    let cut = kept[..kept.len() - 1].join("\n") + "\n";
+    fs::write(&newest, cut).unwrap();
+    refused(&c.verify(Some(&head)), "is not the recorded head");
+    // the run and what it made, both gone: a consistent rollback
+    fs::remove_file(&newest).unwrap();
+    fs::remove_dir_all(c.dir().join("issued/node-1")).unwrap();
+    let f = c.verify(None);
+    accepted(&f);
+    assert!(
+        f.notes.iter().any(|n| n.contains("--audit-head")),
+        "{:?}",
+        f.notes
+    );
+    refused(&c.verify(Some(&head)), "is not the recorded head");
+}
+
+/// Replacing a CA means removing what the old key signed: a later `ca init`
+/// accounts for that.
+#[test]
+fn a_replaced_ca_takes_its_old_issuances_with_it() {
+    let mut c = signed(&keys());
+    for gone in ["ca/dev-transport", "issued/node-1", "issued/transport-ca"] {
+        fs::remove_dir_all(c.dir().join(gone)).unwrap();
+    }
+    c.s.args.replace = super::ReplaceArgs {
+        replace: true,
+        replace_foreign: false,
+    };
+    c.init(Which::Transport);
+    accepted(&c.verify(Some(&c.head())));
+}

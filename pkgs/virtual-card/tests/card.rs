@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -161,7 +162,7 @@ fn the_derived_yubikey_ids_are_not_stored_by_this_applet() {
         set_aes_key(&mut wire);
         let mut piv = Piv::select(wire).unwrap();
         piv.authenticate(&key()).unwrap();
-        // why a roster for these cards overrides `piv_object`
+        // why the derived objects are retired certificate objects
         let derived = ObjectId::parse("5f0100").unwrap();
         assert!(piv.put_object(&derived, b"share").is_err());
     });
@@ -196,8 +197,8 @@ fn two_fresh_cards_draw_different_randomness() {
 
 #[test]
 fn the_management_key_and_objects_survive_a_restart() {
-    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join("restart");
-    let _ = std::fs::remove_dir_all(&state);
+    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join("restart/alice.card");
+    let _ = std::fs::remove_dir_all(state.parent().unwrap());
     with_card_in(Some(&state), |mut wire| {
         let select = [
             0x00, 0xA4, 0x04, 0x00, 0x09, 0xA0, 0, 0, 3, 8, 0, 0, 0x10, 0,
@@ -208,6 +209,10 @@ fn the_management_key_and_objects_survive_a_restart() {
         piv.authenticate(&key()).unwrap();
         piv.put_object(&object(0), b"share").unwrap();
     });
+    // one file is the whole card, and only its owner reads it
+    let meta = std::fs::metadata(&state).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     with_card_in(Some(&state), |wire| {
         let mut piv = Piv::select(wire).unwrap();
         assert_eq!(piv.get_object(&object(0)).unwrap(), b"share");

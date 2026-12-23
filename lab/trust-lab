@@ -31,13 +31,13 @@ HOME = Path(os.environ.get("TRUST_LAB_DIR", Path.home() / "trust-lab"))
 STATE = HOME / "state"  # keys and passphrases, mode 0700
 VMS = HOME / "vms"  # the libvirt pool: disks and the installer
 SITE = STATE / "site"
-PEOPLE = STATE / "people"  # one GnuPG home per person
 CEREMONY = STATE / "ceremony"  # the Tier 0 ceremony directory: public data only
-CARDS = STATE / "cards"  # software cards of the Tier 0 custodians
+PUBLIC = STATE / "public"  # each person's card: serial and public key
+CARD = REPO / "lab" / "card"  # the cards, one file per person, and real ones
 ROSTER = SITE / "roster"  # the Tier 1 site directory
 ARTIFACTS = STATE / "init"  # PGP-wrapped shares and root token: ciphertext only
 OPERATORS = ("alice", "bob", "carol")  # Tier 1, unseal threshold 2
-CUSTODIANS = tuple(f"t0-{i}" for i in range(1, 6))  # Tier 0, threshold 3
+CUSTODIANS = tuple(f"t0-{i}" for i in range(1, 4))  # Tier 0, threshold 2
 VIRSH = ["virsh", "-q", "-c", "qemu:///system"]
 NETWORK = "default"
 GATEWAY = "192.168.122.1"
@@ -489,65 +489,22 @@ def deploy(args):
 # --- the key ceremony --------------------------------------------------------
 
 
-def gpg(person, *args, **kwargs):
-    home = PEOPLE / person
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return run(["gpg", "--homedir", str(home), "--batch", "--quiet", *args], **kwargs)
+def card_of(name):
+    """A person's card: a new virtual one, unless `card real NAME` recorded theirs."""
+    run([str(CARD), "new", name])
+    return load(PUBLIC / f"{name}.json")
 
 
-def fingerprint(listing):
-    """The primary key's fingerprint in `gpg --with-colons` output."""
-    return next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
-
-
-def software_key(person):
-    """A person's OpenPGP key; returns (fingerprint, armored public key)."""
-    uid = f"{person} <{person}@trust-lab.invalid>"
-    quiet = ["--pinentry-mode", "loopback", "--passphrase", ""]
-    listing = ["--with-colons", "--list-keys"]
-    if gpg(person, *listing, check=False, capture_output=True).stdout.count("fpr:") < 2:
-        gpg(person, *quiet, "--quick-generate-key", uid, "ed25519", "cert", "0")
-        primary = fingerprint(gpg(person, *listing, stdout=subprocess.PIPE).stdout)
-        gpg(person, *quiet, "--quick-add-key", primary, "cv25519", "encr", "0")
-    primary = fingerprint(gpg(person, *listing, stdout=subprocess.PIPE).stdout)
-    return primary, gpg(person, "--armor", "--export", primary, stdout=subprocess.PIPE).stdout
-
-
-def yubikey_key():
-    """The encryption key of the plugged-in card. Reads only."""
-    status = run(["gpg", "--batch", "--card-status", "--with-colons"], check=False, capture_output=True)
-    if status.returncode != 0:
-        die(
-            f"gpg cannot read the card: {status.stderr.strip()}\n"
-            "with pcscd running, scdaemon usually needs `disable-ccid` in ~/.gnupg/scdaemon.conf"
-        )
-    card = status.stdout
-    fields = {line.split(":")[0]: line.split(":") for line in card.splitlines()}
-    encryption = fields.get("fpr", [""] * 4)[2]
-    if not encryption:
-        die("the card holds no encryption key")
-    exported = run(["gpg", "--armor", "--export", encryption], stdout=subprocess.PIPE).stdout
-    if not exported:
-        die(f"the public key of {encryption} is not in your GnuPG keyring; import it first")
-    primary = fingerprint(out(["gpg", "--with-colons", "--list-keys", encryption]))
-    return primary, exported, fields["serial"][1]
-
-
-def make_operators(use_yubikey):
+def make_operators():
     path = STATE / "operators.json"
     if path.exists():
-        if use_yubikey and load(path)["alice"]["cardSerial"].startswith("LAB-"):
-            die("the roster already exists with software keys; `--yubikey` needs a new lab")
         return
     (SITE / "operators").mkdir(parents=True, exist_ok=True)
     people = {}
-    for i, name in enumerate(OPERATORS, 1):
-        if name == "alice" and use_yubikey:
-            primary, public, serial = yubikey_key()
-        else:
-            (primary, public), serial = software_key(name), f"LAB-T1-{i}"
-        (SITE / "operators" / f"{name}.asc").write_text(public)
-        people[name] = {"fingerprint": primary, "cardSerial": serial}
+    for name in OPERATORS:
+        card = card_of(name)
+        (SITE / "operators" / f"{name}.asc").write_text(card["public_key_armor"])
+        people[name] = {"fingerprint": card["fingerprint"], "cardSerial": card["card_serial"]}
     path.write_text(json.dumps(people, indent=2) + "\n")
 
 
@@ -566,15 +523,24 @@ def sha256(path):
 
 
 def tier0(*args):
-    """The offline tool, in its dev build, on the ceremony directory."""
+    """The offline tool, in its dev build, on the ceremony directory. `card run`
+    swaps the virtual cards it asks for and leaves real ones to you."""
     package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
     echo("ceremony host", shlex.join(["trust-ops-tier0", *args]))
     run(
-        [f"{package}/bin/trust-ops-tier0", *args, "--ceremony-dir", str(CEREMONY),
+        [str(CARD), "run", f"{package}/bin/trust-ops-tier0", *args, "--ceremony-dir", str(CEREMONY),
          "--manifest-sha256", sha256(CEREMONY / "tier0.json"), "--actor", "officer"],
         # The dev build's hook for a root ceremony off a ceremony host.
         env=dict(os.environ, TRUST_OPS_SIMULATED_ROOT_OK="1"),
     )  # fmt: skip
+
+
+def tier0_tool(*args):
+    """An offline command that needs no card, gate or audit file."""
+    package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
+    echo("ceremony host", shlex.join(["trust-ops-tier0", *args]))
+    pin = sha256(CEREMONY / "tier0.json")
+    run([f"{package}/bin/trust-ops-tier0", *args, "--ceremony-dir", str(CEREMONY), "--manifest-sha256", pin])
 
 
 def trust_ops(*args, show=False, **kwargs):
@@ -595,27 +561,19 @@ def write_tier0_manifest():
     path = CEREMONY / "tier0.json"
     if path.exists():
         return
-    custodians = []
-    for name in CUSTODIANS:
-        primary, public = software_key(name)
-        serial = f"LAB-{name.upper()}"
-        custodians.append({"name": name, "card_serial": serial, "fingerprint": primary, "public_key_armor": public})
-        card = CARDS / serial
-        card.mkdir(parents=True, exist_ok=True)
-        # What the software card reports and decrypts with.
-        (card / "touch").write_text("on\n")
-        (card / "pinretry").write_text("3\n")
-        (card / "pin").write_text("\n")
-        secret = gpg(name, "--armor", "--export-secret-keys", primary, stdout=subprocess.PIPE).stdout
-        (card / "openpgp.key").write_text(secret)
-    holders = [{"name": name} for name in CUSTODIANS]
+    cards = [card_of(name) for name in CUSTODIANS]
+    facts = ("name", "card_serial", "fingerprint", "public_key_armor")
+    custodians = [{k: card[k] for k in facts} for card in cards]
+
+    holders = [{"name": c["name"]} for c in cards]
+
     manifest = {
         "root_of_trust": "trust-lab",
         "custodians": custodians,
-        "root": {"threshold": 3, "holders": holders, "card_policy": {"touch": "on", "min_pin_retries": 3}},
+        "root": {"threshold": 2, "holders": holders, "card_policy": {"touch": "on", "min_pin_retries": 3}},
         "envs": {
             "dev": {
-                "transport": {"threshold": 3, "holders": holders},
+                "transport": {"threshold": 2, "holders": holders},
                 # what the transport CA may certify
                 "transport_names": {
                     "dns_names": list(NODES),
@@ -645,37 +603,40 @@ def sign(ca, ticket_id, csr, profile, subject, san, days, **extra):
         )  # fmt: skip
         ticket.write_text(json.dumps(fields, indent=2) + "\n")
         env = [] if ca == "root" else ["--env", "dev"]
-        tier0("ca", "sign", "--ca", ca, *env, "--degraded", "--cards", str(CARDS),
+        tier0("ca", "sign", "--ca", ca, *env, "--degraded",
               "--csr", str(csr), "--ticket", str(ticket))  # fmt: skip
     return issued
+
+
+def no_custodians():
+    """What the operator tool is told while the lab has no Tier 0 yet."""
+    return [] if (ROSTER / "custodians.json").exists() else ["--no-custodians"]
 
 
 def roster(args):
     """Tier 1: who operates the cluster. Before Tier 0, whose tool refuses a
     custodian who is also an operator (design 12.5)."""
-    for path in (PEOPLE, CEREMONY / "tier1"):
-        path.mkdir(parents=True, exist_ok=True)
-    make_operators(args.yubikey)
+    (CEREMONY / "tier1").mkdir(parents=True, exist_ok=True)
+    make_operators()
     write_roster()
     export = CEREMONY / "tier1" / "lab.json"
     if not export.exists():
-        trust_ops("roster", "export-operators", "--out", str(export), show=True)
+        trust_ops("roster", "export-operators", "--out", str(export), *no_custodians(), show=True)
 
 
 def tier0_init(args):
     """Tier 0: custodians, the offline root and the transport CA (design 4.5)."""
     if not (CEREMONY / "tier1" / "lab.json").exists():
         die("no operator export: run `roster` first")
-    for path in (CARDS, CEREMONY / "audit"):
-        path.mkdir(parents=True, exist_ok=True)
+    (CEREMONY / "audit").mkdir(parents=True, exist_ok=True)
 
     log("Tier 0: custodians, their cards and the manifest")
     write_tier0_manifest()
     tier0("roster", "validate", "--env", "dev", "--degraded")
 
-    cards = ["--degraded", "--cards", str(CARDS)]
+    cards = ["--degraded"]
     if not (CEREMONY / "ca" / "root" / "ca.crt.pem").exists():
-        log("Tier 0: the root CA, split 3 of 5 onto the cards")
+        log("Tier 0: the root CA, split 2 of 3 onto the cards")
         tier0("ca", "init", "--ca", "root", *cards)
     if not (CEREMONY / "ca" / "dev-transport" / "ca.csr.pem").exists():
         log("Tier 0: the transport CA, split the same way")
@@ -691,6 +652,10 @@ def tier0_init(args):
     check = ["verify", "--ceremony-dir", str(CEREMONY), "--manifest-sha256", sha256(CEREMONY / "tier0.json")]
     echo("anyone", shlex.join(["trust-ops-tier0", *check]))
     run([f"{package}/bin/trust-ops-tier0", *check])
+
+    log("Tier 1: the custodians, who may not also operate (design 12.5)")
+    if not (ROSTER / "custodians.json").exists():
+        tier0_tool("roster", "export-custodians", "--out", str(ROSTER / "custodians.json"))
 
     log("Tier 1: pinning the root in the roster")
     (SITE / "pki").mkdir(exist_ok=True)
@@ -755,12 +720,9 @@ def seal_status(node, timeout=120):
         time.sleep(3)
 
 
-def operator_gpg(name, *args, **kwargs):
-    """`gpg` as this operator: their card, or their lab key."""
-    if load(STATE / "operators.json")[name]["cardSerial"].startswith("LAB-"):
-        return gpg(name, "--pinentry-mode", "loopback", "--passphrase", "", *args, **kwargs)
-    log(f"{name}: enter the PIN and touch the card if asked")
-    return run(["gpg", "--quiet", *args], **kwargs)
+def decrypt(name, path):
+    """What `path` holds for this person, decrypted on their card; kept in memory."""
+    return run([str(CARD), "decrypt", name, str(path)], stdout=subprocess.PIPE).stdout
 
 
 def init(args):
@@ -775,7 +737,7 @@ def init(args):
     # The root token goes to a software key, so configuring needs no card.
     trust_ops(
         "ceremony", "init", "--node", first, "--actor", "alice",
-        "--out-dir", str(ARTIFACTS), "--root-token-recipient", "bob",
+        "--out-dir", str(ARTIFACTS), "--root-token-recipient", "bob", *no_custodians(),
         show=True,
     )  # fmt: skip
 
@@ -793,7 +755,7 @@ def unseal_node(node, operators):
         if status["sealed"] != "true":
             break
         # The share stays in this process's pipes: never a file or an argument.
-        share = operator_gpg(name, "--decrypt", str(ARTIFACTS / f"{name}.pgp"), capture_output=True).stdout
+        share = decrypt(name, ARTIFACTS / f"{name}.pgp")
         trust_ops("unseal", "submit", "--node", node, "--actor", name, show=True, input=share)
         status = seal_status(node)
     # A follower unseals only after it has joined, some seconds later.
@@ -809,8 +771,7 @@ def unseal_node(node, operators):
 @functools.cache
 def root_token():
     """The root token, decrypted with `bob`'s key and kept in memory only."""
-    pgp = str(ARTIFACTS / "root-token.pgp")
-    return operator_gpg("bob", "--decrypt", pgp, capture_output=True).stdout.strip()
+    return decrypt("bob", ARTIFACTS / "root-token.pgp").strip()
 
 
 # Certificate logins of the site (design 7.3, 7.4). `alice` reads and looks
@@ -1263,8 +1224,7 @@ def status(_args):
 
 
 def destroy(_args):
-    for home in PEOPLE.glob("*"):
-        run(["gpgconf", "--homedir", str(home), "--kill", "all"], check=False)
+    run([str(CARD), "remove"], check=False)
     for node in NODES:
         remove_vm(node)
         dhcp("delete", node, check=False)
@@ -1291,7 +1251,6 @@ def main():
         p.add_argument("nodes", nargs="*", metavar="NODE")
         p.set_defaults(run=func)
     p = phases.add_parser("roster", help="Tier 1 operators and the roster")
-    p.add_argument("--yubikey", action="store_true", help="operator alice is the plugged-in card (read only)")
     p.set_defaults(run=roster)
     phases.add_parser("tier0", help="initialise Tier 0: root and transport CA").set_defaults(run=tier0_init)
     phases.add_parser("init", help="initialise OpenBao with PGP-wrapped shares").set_defaults(run=init)

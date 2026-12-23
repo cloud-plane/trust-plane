@@ -36,7 +36,10 @@ audit/<run>.jsonl               one hash-chained file per run (written when --ac
 
 `tier1/` holds exports only. The tool refuses a directory with a stray `*.json`
 beside `tier0.json`, and names it. The exports are needed for the disjointness
-check: no person, fingerprint or card serial may appear in both tiers.
+check: no person, fingerprint or card serial may appear in both tiers. Before any
+operator exists there is nothing to export: pass `--no-tier1-exports`, to the
+ceremony commands and to `verify`. The audit header records it, and it is
+refused when `tier1/` holds exports.
 
 Everything under `ca/`, `issued/` and `audit/` is public: records, certificates,
 requests and hashes. **No wrapped share is written there.** The cards are the
@@ -57,11 +60,12 @@ relative to the directory, so a log carries no host path.
 | `envs.<env>.intermediates` | Optional: what the root OpenBao intermediates may certify. `pki-infra` takes `dns_names` (every name, each with its subdomains), `pki-spire` takes `trust_domain`. Absent, the root signs no intermediate. |
 | `card_policy`                     | `touch` (`off`, `on`, `fixed`) and `min_pin_retries`. A card weaker than the policy is refused before any PIN is spent.                                                                                                                                                                                               |
 
-A holder without a `piv_object` gets the one derived from the CA (`5f0100` for
-the root), which is a YubiKey's range. A card other than a YubiKey does not
-store those: name a retired PIV certificate object (`5fc10d`–`5fc120`), a
-different one per CA on the same card, and give the card an AES management key
-before the first ceremony. Only virtual cards have been tried
+A holder without a `piv_object` gets the one derived from the CA, a retired PIV
+certificate object: `5fc10d` for the root, `5fc10e`–`5fc110` for transport and
+`5fc111`–`5fc113` for admin (dev, stage, prod). Name another one if the card
+already uses it, for an old S/MIME certificate for instance; `ca init` does not
+overwrite other data unless told to. A card other than a YubiKey needs an AES
+management key before the first ceremony, and only virtual ones have been tried
 ([Testing](testing.md)).
 
 Validate it with `roster validate` before anything else. The manifest is
@@ -100,7 +104,7 @@ no logging stack.
 [ERROR] ca sign refused: 2 of 5 cards present, the quorum is 3
 [WARN ] host usb-storage: loaded
 [INFO ] phase: reading the cards
-[INFO ] ykman -d 1 piv objects export 5f0100 -
+[INFO ] ykman -d 1 piv objects export 5fc10d -
 ```
 
 `ERROR` is a refusal or a failure, `WARN` a problem the run goes on past, `INFO`
@@ -123,6 +127,21 @@ non-zero on errors.
 trust-ops-tier0 roster validate --ceremony-dir DIR --env prod \
   --manifest-sha256 HEX --actor NAME
 ```
+
+### `roster export-custodians`
+
+Writes the custodians' names, fingerprints and card serials, and the overlap
+exceptions, for the online tool to check a site's operators against. It needs no
+card, no host gate and writes no audit file. It refuses a manifest that does not
+match the pin or does not validate, and never overwrites `--out`.
+
+```sh
+trust-ops-tier0 roster export-custodians --ceremony-dir DIR \
+  --manifest-sha256 HEX --out custodians.json
+```
+
+Commit the file to each site directory, beside `roster.json`. Export it again
+when a custodian changes.
 
 ### `env check`
 
@@ -152,7 +171,7 @@ hash differs (the expected value is a holder's `artifact_sha256` in
 `ca-record.json`).
 
 ```sh
-trust-ops-tier0 card attest … --serial 40121570 --object 5f00fd \
+trust-ops-tier0 card attest … --serial 40121570 --object 5fc10d \
   --expect-sha256 HEX
 ```
 
@@ -175,6 +194,10 @@ PGP-wraps each share to its holder's key, writes each wrapped share to the
 holder's PIV object, reads it back and attests it, then writes the outputs.
 Every card and object is checked first; the key is generated only when all
 checks pass.
+
+The cards are asked for twice, once to check them and once to write them. In both
+rounds the holders may come in any order: the tool lists who is still missing and
+takes whichever card appears. Each request and prompt names the holder.
 
 ```sh
 trust-ops-tier0 ca init --ca root|transport|admin --ceremony-dir DIR \
@@ -300,7 +323,7 @@ Checks a ceremony directory as a member finds it in a clone of the repository.
 It needs no card, no PIN, no host gate and no `--env`, and writes no audit file.
 
 ```sh
-trust-ops-tier0 verify --ceremony-dir DIR [--manifest-sha256 HEX]
+trust-ops-tier0 verify --ceremony-dir DIR [--manifest-sha256 HEX] [--audit-head HEX]
 ```
 
 It checks that the pieces agree:
@@ -314,10 +337,20 @@ It checks that the pieces agree:
   the profile its signer may issue, the ticket's names and lifetime, the
   profile's extensions, and the chain file (certificate, signer, root);
 - the audit files: each hash chain intact, and the runs linked through each
-  header's `prev_run` and `prev_run_head`, so a removed or altered run shows.
+  header's `prev_run` and `prev_run_head`, so a removed or altered run shows;
+- the audit against the tree, both ways: every CA, sub-CA certificate and
+  issuance was made by a logged run, and what a run made is still there, unless
+  a later run replaced it (the CA made again, its certificate signed again). A CA
+  of the manifest that was never made is a note, not an error;
+- with `--audit-head`, the hash the newest run ends in.
 
-It proves the tree is consistent and complete. That the ceremony happened as the
-log says is what the witnesses are for. A tree made by a dev build is refused by
+The chain cannot show that its own end was cut off. `verify` prints the head
+(`audit head HEX`): record it, with the manifest pin, once the last command of a
+ceremony has run, and give it back with `--audit-head`. Without it `verify` says
+so. A command run afterwards moves the head.
+
+It proves the tree agrees with itself and with its log. That the ceremony
+happened as the log says is what the witnesses are for. A tree made by a dev build is refused by
 the shipped binary.
 
 ## Walkthrough: from an empty directory to a node certificate
@@ -361,7 +394,8 @@ the ceremony host, with the roles of the ceremony page present.
      --manifest-sha256 PIN --actor officer
    ```
 
-   Each holder inserts their card and enters the PIN when asked. Record the
+   Each holder inserts their card when asked, in any order, and the PIV
+   management key is entered for it (no PIN). Record the
    printed `public key sha256` in the transcript. The root certificate and
    record are now `DIR/ca/root/ca.crt.pem` and `DIR/ca/root/ca-record.json`.
 
@@ -438,6 +472,9 @@ the ceremony host, with the roles of the ceremony page present.
    trust-ops-tier0 verify --ceremony-dir DIR --manifest-sha256 PIN
    ```
 
+   The last line is `audit head HEX`. The witnesses record it, and it is signed
+   like the manifest pin.
+
    Commit `DIR` to the ceremony repository (see below). The cards go back into
    custody.
 
@@ -453,7 +490,8 @@ the roster and what the ceremonies made from it, in one place.
   is secret lives under `/var/lib/trust` on the hosts, not here.
 - **One commit per ceremony**, reviewed against the transcript. A roster change
   is its own commit, before the ceremony that uses it: its sha256 is the pin.
-- **Members check a clone** with `verify --manifest-sha256 <the signed pin>`.
+- **Members check a clone** with
+  `verify --manifest-sha256 <the signed pin> --audit-head <the recorded head>`.
   Every issued certificate can then be checked with
   `openssl verify -CAfile ca/root/ca.crt.pem -untrusted <chain.pem> <cert.crt.pem>`.
 - **Append only.** `ca init` and `ca sign` refuse to overwrite `ca/<label>/` and
@@ -466,8 +504,7 @@ the roster and what the ceremonies made from it, in one place.
 ## Rehearsal with a dev build
 
 A build with the `dev` Cargo feature adds `--degraded` (bypass the host check),
-`--cards DIR` (software cards, so no hardware is needed), and a threshold floor
-of 1, for tests and rehearsal. It is never shipped.
+and a threshold floor of 1, for tests and rehearsal. It is never shipped.
 
 ```sh
 nix develop -c cargo run --bin trust-ops-tier0 --features dev -- <command> … --degraded
@@ -492,7 +529,8 @@ uses.
 
 | Message                                            | Cause and fix                                                                                                                        |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `no Tier 1 exports in …/tier1`                     | The exports are not in `tier1/`. Move them there.                                                                                    |
+| `no Tier 1 exports in …/tier1`                     | Move the exports into `tier1/`, or `--no-tier1-exports` if no operator exists yet.                                                   |
+| `--no-tier1-exports is refused`                    | `tier1/` holds exports. Drop the flag: they are checked.                                                                             |
 | `the host is not a ceremony host`                  | A host check failed. Fix it (network down, `sysctl kernel.yama.ptrace_scope=2`), or use a dev build with `--degraded` for rehearsal. |
 | `--env is required`                                | The command needs an env; only the root ceremonies do not.                                                                           |
 | `a dev build refuses prod` / `refuses the root CA` | A dev build, by design. Use the shipped binary on a ceremony host.                                                                   |
@@ -500,6 +538,9 @@ uses.
 | `… already exists; a ticket signs once`            | `issued/<id>/` exists. Use a new ticket id.                                                                                          |
 | `… was made by a dev build`                        | A dev tree under the shipped binary, or the other way round. Rehearsals and ceremonies do not share a directory.                     |
 | `a run between them was removed or altered`        | `verify` found a hole in the audit chain: a file under `audit/` is missing or changed.                                               |
+| `no successful ca sign` / `ca init` `in audit/`    | A file of the tree that no logged run made: it did not come from the tool, or its run's audit file is gone.                          |
+| `… is missing: audit/ says …`                      | A run made it and it was removed. Restore it from the repository.                                                                    |
+| `is not the recorded head`                         | The newest run was cut short or removed, or a command ran after the head was recorded.                                               |
 | manifest hash mismatch                             | `tier0.json` differs from the pin. Compare with the signed commit.                                                                   |
 
 The audit files in `DIR/audit/` record what each run did before it stopped.

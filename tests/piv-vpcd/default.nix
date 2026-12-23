@@ -12,8 +12,8 @@
 #   the manifest's minimum of PIN tries until the right PIN is used;
 # - `openssl` verifies the transport CA certificate against the root.
 #
-# The binary is the dev build, for `--degraded` and a threshold of 1; it is not
-# given `--cards`, so the cards are the real code path. What the test cannot
+# The binary is the dev build, for `--degraded` and a threshold of 1; the cards
+# are on the real code path. What the test cannot
 # show: that a person touched the card (the virtual card answers itself), how a
 # real Nitrokey behaves (its PIV keys live in a secure element), and how a
 # YubiKey behaves. `pkgs/virtual-card` tests the card layer alone.

@@ -13,30 +13,30 @@ path = "src/main.rs"
 # Deliberately core only: the offline binary links no HTTP, TLS or SSH client
 # (design 12.1). The `offline-deps` Nix check asserts it on the dependency tree.
 [dependencies]
-trust-ops-core = { path = "../core" }
-trust-ops-card = { path = "../card" }
-rpassword = "7"
-clap.workspace = true
 aws-lc-rs.workspace = true
-zeroize.workspace = true
-thiserror.workspace = true
-tempfile.workspace = true
-x509-cert = { version = "0.3.0", default-features = false, features = ["std"] }
-der = { version = "0.8.3", features = ["alloc", "oid", "derive"] }
-sha2.workspace = true
 base64.workspace = true
-hex.workspace = true
+clap.workspace = true
+der = { version = "0.8.3", features = ["alloc", "oid", "derive"] }
 getrandom.workspace = true
+hex.workspace = true
+rpassword = "7"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+trust-ops-core = { path = "../core" }
+trust-ops-card = { path = "../card" }
+x509-cert = { version = "0.3.0", default-features = false, features = ["std"] }
+zeroize.workspace = true
 
 [lints]
 workspace = true
 
 [features]
 # The dev binary: everything a rehearsal or a test needs that a ceremony must
-# never have. It adds `--degraded` (bypass a failing host check), `--cards`
-# (software cards in a directory) and a CA threshold floor of 1 (one real card
+# never have. It adds `--degraded` (bypass a failing host check)
+# and a CA threshold floor of 1 (one real card
 # can run a whole ceremony). A binary built with it stamps `dev_build` in every
 # audit header and refuses the prod env and the root CA. The shipped binary
 # is built without it, so none of this code or its options exist in it.

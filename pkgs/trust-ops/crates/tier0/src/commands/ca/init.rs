@@ -40,10 +40,10 @@ use crate::hostcheck::{HostProbe, LinuxProbe};
 pub struct Args {
     /// Provenance, host gate, audit and the roster, shared by every ceremony command.
     #[command(flatten)]
-    session: SessionArgs,
+    pub(super) session: SessionArgs,
     /// The CA to create.
     #[arg(long)]
-    ca: Which,
+    pub(super) ca: Which,
     /// Also keep each wrapped share as a file under `<share-dir>/<ca>/`, for a
     /// ceremony that wants a copy outside the cards. The directory must be
     /// outside the ceremony directory, which is meant to be committed.
@@ -52,12 +52,7 @@ pub struct Args {
     share_dir: Option<PathBuf>,
     /// What this run may overwrite on a card.
     #[command(flatten)]
-    replace: ReplaceArgs,
-    /// Directory of simulated cards (one subdirectory per serial). Without
-    /// it, the YubiKeys on this machine are used.
-    #[cfg(feature = "dev")]
-    #[arg(long)]
-    cards: Option<PathBuf>,
+    pub(super) replace: ReplaceArgs,
 }
 
 /// Whether `path` is `dir` or inside it. The path is walked one component at
@@ -92,12 +87,6 @@ fn within(dir: &std::path::Path, path: &std::path::Path) -> bool {
 
 /// Run the command.
 pub fn run(args: &Args) -> ExitCode {
-    #[cfg(feature = "dev")]
-    let mut cards: Box<dyn CardSet> = match &args.cards {
-        Some(dir) => Box::new(crate::card::SimCards::new(dir, Gpg::new("gpg"))),
-        None => Box::new(hardware()),
-    };
-    #[cfg(not(feature = "dev"))]
     let mut cards: Box<dyn CardSet> = Box::new(hardware());
     match execute(args, &LinuxProbe::host(), cards.as_mut(), now_ms() / 1000) {
         Ok(()) => ExitCode::SUCCESS,
@@ -155,19 +144,25 @@ struct Inspected {
     old: Option<Held>,
 }
 
-/// One holder's card, as it stands: held to the policy, and what its object
-/// holds.
+/// The card of whichever holder in `left` (indices into `holders`) brings
+/// theirs next, as it stands: held to the policy, and what its object holds.
+/// Also says whose it is.
 fn inspect(
     cards: &mut dyn CardSet,
-    h: &Resolved<'_>,
+    holders: &[Resolved<'_>],
+    left: &[usize],
     policy: &CardPolicy,
-) -> Result<Inspected, String> {
-    let (_, card) = cards
-        .fetch(&[h.wanted()])
-        .map_err(|e| format!("{}: {e}", h.name))?;
+) -> Result<(usize, Inspected), String> {
+    let wanted: Vec<_> = left.iter().map(|&i| holders[i].wanted()).collect();
+    let (at, card) = cards.fetch(&wanted).map_err(|e| {
+        let who: Vec<&str> = wanted.iter().map(|w| w.holder).collect();
+        format!("{}: {e}", who.join(" or "))
+    })?;
+    let at = left[at];
+    let h = &holders[at];
     let state = check_card(card.as_ref(), policy).map_err(|e| format!("{}: {e}", h.name))?;
     let old = occupied(card.as_ref(), h.piv_object).map_err(|e| format!("{}: {e}", h.name))?;
-    Ok(Inspected { card, state, old })
+    Ok((at, Inspected { card, state, old }))
 }
 
 /// What round one learned about a card.
@@ -273,9 +268,13 @@ impl<'a> Init<'a> {
     /// a share stops the ceremony with nothing written. A card is handed back
     /// as soon as it is read: the holders need not all be present at once.
     fn check_cards(&self, cards: &mut dyn CardSet) -> Result<Vec<Checked>, String> {
+        let mut left: Vec<usize> = (0..self.holders.len()).collect();
         let mut checked = Vec::new();
-        for h in &self.holders {
-            let Inspected { card, state, old } = inspect(cards, h, &self.policy)?;
+        while !left.is_empty() {
+            let (at, Inspected { card, state, old }) =
+                inspect(cards, &self.holders, &left, &self.policy)?;
+            left.retain(|&i| i != at);
+            let h = &self.holders[at];
             if let Some(why) = self
                 .args
                 .replace
@@ -283,12 +282,14 @@ impl<'a> Init<'a> {
             {
                 return Err(format!("{}: {why}", h.name));
             }
-            checked.push(Checked { state, old });
+            checked.push((at, Checked { state, old }));
             cards
                 .release(card)
                 .map_err(|e| format!("{}: {e}", h.name))?;
         }
-        Ok(checked)
+        // in roster order, whatever order the cards came in
+        checked.sort_by_key(|(i, _)| *i);
+        Ok(checked.into_iter().map(|(_, c)| c).collect())
     }
 
     /// Phase 3: generate the key, split it and wrap every share. Nothing is
@@ -417,16 +418,22 @@ impl<'a> Init<'a> {
     ) -> Result<(Vec<Written>, Vec<RecordHolder>), String> {
         let mut files = Vec::new();
         let mut record_holders = Vec::new();
-        for ((h, artifact), before) in self.holders.iter().zip(&generated.artifacts).zip(checked) {
+        let mut left: Vec<usize> = (0..self.holders.len()).collect();
+        while !left.is_empty() {
+            let (
+                at,
+                Inspected {
+                    mut card,
+                    state: again,
+                    old: now,
+                },
+            ) = inspect(cards, &self.holders, &left, &self.policy)?;
+            left.retain(|&i| i != at);
+            let (h, artifact, before) = (&self.holders[at], &generated.artifacts[at], &checked[at]);
             let file_digest = Sha256Hex::of(artifact);
             // the card holds the tag line and the share; the file the share alone
             let object = object::wrap(self.label, &generated.set_id, artifact);
             let digest = Sha256Hex::of(&object);
-            let Inspected {
-                mut card,
-                state: again,
-                old: now,
-            } = inspect(cards, h, &self.policy)?;
             if again != before.state || now != before.old {
                 return Err(format!(
                     "{}: card {} changed since it was checked",
@@ -476,14 +483,19 @@ impl<'a> Init<'a> {
                     digest: file_digest,
                 });
             }
-            record_holders.push(RecordHolder {
-                name: h.name.to_owned(),
-                fingerprint: h.fingerprint.to_owned(),
-                piv_object: h.piv_object.to_owned(),
-                artifact_sha256: digest.as_str().to_owned(),
-            });
+            record_holders.push((
+                at,
+                RecordHolder {
+                    name: h.name.to_owned(),
+                    fingerprint: h.fingerprint.to_owned(),
+                    piv_object: h.piv_object.to_owned(),
+                    artifact_sha256: digest.as_str().to_owned(),
+                },
+            ));
         }
-        Ok((files, record_holders))
+        // the record lists the holders in roster order
+        record_holders.sort_by_key(|(i, _)| *i);
+        Ok((files, record_holders.into_iter().map(|(_, r)| r).collect()))
     }
 
     /// Phase 7: the certificate or the request, as PEM. Returns the
@@ -646,7 +658,7 @@ fn init_ca(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::card::testing::MemCards;
     use crate::gpg::testing::{TestKey, make_key};
@@ -654,7 +666,7 @@ mod tests {
     use serde_json::json;
     use trust_ops_core::roster::Env;
 
-    fn keys() -> Vec<TestKey> {
+    pub fn keys() -> Vec<TestKey> {
         let g = Gpg::new("gpg");
         (1..=4)
             .map(|i| make_key(&g, &format!("t0-{i}"), "cv25519"))
@@ -668,13 +680,18 @@ mod tests {
             .collect()
     }
 
-    struct Setup {
-        dir: tempfile::TempDir,
-        args: Args,
+    pub struct Setup {
+        pub dir: tempfile::TempDir,
+        pub args: Args,
     }
 
-    fn setup(keys: &[TestKey]) -> Setup {
-        let doc = json!({
+    pub fn setup(keys: &[TestKey]) -> Setup {
+        setup_with(keys, |_| {})
+    }
+
+    /// [`setup`] with a manifest changed by `tweak` before it is pinned.
+    pub fn setup_with(keys: &[TestKey], tweak: impl FnOnce(&mut serde_json::Value)) -> Setup {
+        let mut doc = json!({
             "root_of_trust": "example",
             "custodians": keys.iter().enumerate().map(|(i, k)| json!({
                 "name": format!("t0-{}", i + 1), "fingerprint": k.fingerprint,
@@ -684,6 +701,7 @@ mod tests {
                      "card_policy": {"touch": "on", "min_pin_retries": 3}},
             "envs": {"dev": {"transport": {"threshold": 3, "holders": holders()}}}
         });
+        tweak(&mut doc);
         let dir = tempfile::tempdir().unwrap();
         let m = dir.path().join("tier0.json");
         let text = serde_json::to_string(&doc).unwrap();
@@ -703,12 +721,11 @@ mod tests {
                 manifest_sha256: Some(Sha256Hex::of(text.as_bytes()).as_str().to_owned()),
                 degraded: true,
                 actor: Some("tester".into()),
+                no_tier1_exports: false,
             },
             ca: Which::Root,
             share_dir: None,
             replace: ReplaceArgs::default(),
-            #[cfg(feature = "dev")]
-            cards: Some(dir.path().join("cards")),
         };
         Setup { dir, args }
     }
@@ -760,8 +777,35 @@ mod tests {
             "a check round, then a write round"
         );
         for i in 1..=4 {
-            assert!(cards.store.borrow()[&format!("T0-{i}")].contains_key("5f0100"));
+            assert!(cards.store.borrow()[&format!("T0-{i}")].contains_key("5fc10d"));
         }
+    }
+
+    /// Whichever holder is there goes next, in both rounds; the record still
+    /// lists them in roster order.
+    #[test]
+    fn the_holders_can_come_in_any_order() {
+        let s = setup(&keys());
+        let mut cards = MemCards::with(&serials());
+        cards.one_reader = true;
+        cards.brought = ["T0-3", "T0-1", "T0-4", "T0-2"].map(String::from).to_vec();
+        execute(&s.args, &Fake::good(), &mut cards, 1_800_000_000).unwrap();
+        assert_eq!(
+            cards.fetched,
+            [
+                "T0-3", "T0-1", "T0-4", "T0-2", "T0-3", "T0-1", "T0-4", "T0-2"
+            ]
+        );
+        let path = s.args.session.ceremony_dir.join("ca/root/ca-record.json");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let names: Vec<&str> = record["holders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["t0-1", "t0-2", "t0-3", "t0-4"]);
     }
 
     /// A card that cannot be used stops the ceremony in the check round, so a
@@ -799,7 +843,7 @@ mod tests {
         for i in 1..=4 {
             let file = std::fs::read(shares.path().join(format!("root/t0-{i}.share.pgp"))).unwrap();
             // the root's share is in the root's derived object, behind a tag
-            let on_card = cards.store.borrow()[&format!("T0-{i}")]["5f0100"].clone();
+            let on_card = cards.store.borrow()[&format!("T0-{i}")]["5fc10d"].clone();
             let (tag, share) = object::parse(&on_card).expect("a tagged share");
             assert_eq!(share, file, "the file holds the share alone");
             assert_eq!(tag.ca, "root");
@@ -808,8 +852,8 @@ mod tests {
         let record =
             CaRecordFile::parse(&std::fs::read_to_string(dir.join("ca-record.json")).unwrap())
                 .unwrap();
-        let on_card = cards.store.borrow()["T0-1"]["5f0100"].clone();
-        assert_eq!(record.holders[0].piv_object, "5f0100");
+        let on_card = cards.store.borrow()["T0-1"]["5fc10d"].clone();
+        assert_eq!(record.holders[0].piv_object, "5fc10d");
         assert_eq!(
             record.holders[0].artifact_sha256,
             Sha256Hex::of(&on_card).as_str(),
