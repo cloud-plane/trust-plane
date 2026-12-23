@@ -2,14 +2,21 @@
 """Run a command on a terminal of its own and type the secrets it asks for.
 
 The ceremony tool reads the management key and the PIN from `/dev/tty` only, so
-a pipe cannot answer it. The answers come from MGMT_KEY and PIN.
+a pipe cannot answer it. The answers come from MGMT_KEY and PIN. With CARD_CMD
+set, cards are also inserted and removed as the tool asks.
 
     answer.py COMMAND [ARG...]
 """
 
 import os
 import pty
+import re
+import subprocess
 import sys
+
+# a request names one card, or lists the holders whose card would do
+INSERT = re.compile(rb"insert (?:your|the) YubiKey[^\n]*?card (\d+)[^\n]*\n")
+REMOVE = re.compile(rb"remove card \d+ from the reader[^\n]*\n")
 
 
 def main():
@@ -31,6 +38,15 @@ def main():
         sys.stdout.buffer.write(chunk)
         sys.stdout.flush()
         unanswered += chunk
+        if card := os.environ.get("CARD_CMD"):
+            for pattern, verb in ((INSERT, "insert"), (REMOVE, "remove")):
+                while found := pattern.search(unanswered):
+                    subprocess.run(
+                        [card, verb, *(g.decode() for g in found.groups())],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                    )
+                    unanswered = unanswered[found.end() :]
         for prompt, reply in answers.items():
             start = unanswered.find(prompt)
             end = unanswered.find(b": ", start)

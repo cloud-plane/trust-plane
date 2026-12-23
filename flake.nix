@@ -97,6 +97,21 @@
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           # Interactive VM playground (not a check): see tests/playground.nix.
           playground = (import ./tests/playground.nix { inherit self lib pkgs; }).driverInteractive;
+          # The lab's offline ceremony machine: see docs/development/lab/tier0.md.
+          lab-ceremony =
+            (nixpkgs.lib.nixosSystem {
+              modules = [
+                "${nixpkgs}/nixos/modules/virtualisation/qemu-vm.nix"
+                ./lab/ceremony
+                {
+                  nixpkgs.hostPlatform = "x86_64-linux";
+                  networking.hostName = "ceremony";
+                  system.stateVersion = "26.11";
+                  virtualisation.graphics = false;
+                  virtualisation.qemu.networkingOptions = lib.mkForce [ "-nic none" ];
+                }
+              ];
+            }).config.system.build.vm;
         }
       );
 

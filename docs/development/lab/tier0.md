@@ -13,7 +13,8 @@ people who do not operate the cluster do this on an air-gapped host:
 ## Choose a setup
 
 The ceremony needs no virtual machines. Pick one; every command after this
-section is the same.
+section is the same. For the shipped tool on an offline machine with cards in a
+reader, see the [ceremony machine](ceremony.md) instead.
 
 ### Rehearse on its own
 

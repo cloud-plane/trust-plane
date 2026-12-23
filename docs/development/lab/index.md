@@ -13,7 +13,9 @@ directory and builds against the working tree.
 
 Follow the pages in order. To practise the offline ceremony alone, go straight
 to [Tier 0](tier0.md#rehearse-on-its-own); it needs no machines. Each step says what it is for, what to type, what to
-see and what production does instead.
+see and what production does instead. To rehearse the ceremony as production
+runs it, with the shipped tool and cards in a reader, use the
+[ceremony machine](ceremony.md).
 
 1. [Tier 1: build the nodes](tier1-build.md): machines, encrypted disk, Secure
    Boot, TPM.

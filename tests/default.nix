@@ -80,4 +80,8 @@ in
   # The real `trust-ops-tier0` hardware path, `gpg` and `pcscd` included, on
   # the same applets as a virtual card in a VM (design 4.1, 12.7).
   piv-vpcd = import ./piv-vpcd args;
+
+  # The lab's ceremony machine: the shipped tool, 3 of 5, five virtual cards
+  # in one reader (design 12.1, 12.7).
+  lab-ceremony = import ./lab-ceremony.nix args;
 }

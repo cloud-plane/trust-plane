@@ -181,6 +181,10 @@ virtual card (`pkgs/virtual-card`).
   typed at the prompts. A wrong PIN signs nothing and leaves the card below the
   manifest's minimum of PIN tries, which refuses it until the right PIN is used.
   The test first replaces the factory 3DES management key by AES-256.
+- `lab-ceremony`: the lab's [ceremony machine](lab/ceremony.md). The shipped
+  `trust-ops-tier0`, no network, its host check passing: five custodians prepare
+  their cards, the cards survive a power cycle, then `ca init` 3 of 5 and
+  `ca sign`, the cards inserted one at a time as the tool asks for them.
 
 The virtual card answers the touch itself, keeps its keys in software (a
 Nitrokey 3 keeps PIV keys in a secure element) and says nothing about how a

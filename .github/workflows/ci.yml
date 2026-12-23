@@ -131,7 +131,7 @@ jobs:
             exit 1
           fi
       # The tests run one at a time: the hosted runner is 4 vCPU / 16 GiB,
-      # and these tests together start seventeen QEMU VMs (~23 GiB of guest
+      # and these tests together start eighteen QEMU VMs (~23 GiB of guest
       # RAM), which thrashes the runner into the 3600 s driver timeout.
       # Building a check runs its test driver; a failing test fails the build.
       #
@@ -144,7 +144,7 @@ jobs:
       # test driver from a clean slate.
       - name: Build and run the VM tests (retry once on transient stall)
         run: |
-          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db disk-encryption node-tls piv-vpcd; do
+          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db disk-encryption node-tls piv-vpcd lab-ceremony; do
             drv=".#checks.x86_64-linux.${check}"
             ok=0
             for attempt in 1 2; do

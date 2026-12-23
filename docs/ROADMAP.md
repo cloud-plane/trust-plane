@@ -106,6 +106,8 @@
 - `piv-vpcd`: passes (7 subtests: `ca init` and `ca sign` on a virtual card that
   is not a YubiKey, share objects in PIV certificate objects). No real
   Nitrokey has been tried.
+- `lab-ceremony`: passes (6 subtests: the shipped `trust-ops-tier0` on the
+  lab's offline ceremony machine, 3 of 5, five virtual cards in one reader).
 - `admin-access`: passes (10 subtests).
 - `bao-cluster`: passes (12 subtests: init, EK-bound key delivery, TPM unseal
   without a human, three-voter Raft ring, lock PCR, two audit devices with a

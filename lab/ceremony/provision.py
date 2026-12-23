@@ -6,6 +6,7 @@ of input lines does not work.
 """
 
 import subprocess
+import sys
 
 ADMIN_PIN = "12345678"
 USER_PIN = "123456"
@@ -55,7 +56,7 @@ def card_edit(commands, answers=None):
         raise SystemExit(f"gpg --card-edit {commands}: {errors} exit {proc.returncode}")
 
 
-def main():
+def main(name="Holder One", email="holder@example.test"):
     # Curve25519 for all three slots: "ECC", then "Curve 25519", per slot
     card_edit(["admin", "key-attr"], {
         "cardedit.genkeys.algo": "2",
@@ -66,12 +67,12 @@ def main():
         "cardedit.genkeys.replace_keys": "y",
         "keygen.valid": "0",
         "keygen.valid.okay": "y",
-        "keygen.name": "Holder One",
-        "keygen.email": "holder@example.test",
+        "keygen.name": name,
+        "keygen.email": email,
         "keygen.comment": "",
     })
     card_edit(["admin", "uif 2 on"])
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

@@ -47,7 +47,7 @@ pkgs.testers.runNixOSTest {
         # not a YubiKey: the applet's serial is the PIV one in hex
         assert "vendor:000f:Nitrokey:" in status, status
         assert "serial:C0FFEE01:" in status, status
-        machine.succeed("python3 -I ${./provision.py}")
+        machine.succeed("python3 -I ${../../lab/ceremony/provision.py}")
         fpr = machine.succeed(
             "gpg --with-colons --list-keys | awk -F: '/^fpr/{print $10; exit}'"
         ).strip()
@@ -55,7 +55,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the factory 3DES management key is replaced by AES-256"):
         release_card()
-        machine.succeed(f"python3 -I ${./set-key.py} {key}")
+        machine.succeed(f"python3 -I ${../../lab/ceremony/set-key.py} {key}")
 
     machine.succeed(f"bash ${./ceremony.sh} /root/holder.asc {fpr} {work}")
     pin = machine.succeed(f"sha256sum {ceremony}/tier0.json").split()[0]
