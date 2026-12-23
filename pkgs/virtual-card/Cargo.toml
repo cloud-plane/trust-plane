@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Test-only: Nitrokey's OpenPGP (opcard) and PIV (piv-authenticator) applets on
+# one virtual card behind vpcd, at the versions current firmware builds with.
+# Deliberately outside the trust-ops workspace: nothing shipped links it.
+[package]
+name = "virtual-card"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+generic-array = "0.14"
+heapless = "0.9"
+iso7816 = "0.2"
+littlefs2 = "0.8"
+littlefs2-core = "0.1"
+opcard = "1.11.0"
+pcsc = "2.9"
+piv-authenticator = { version = "0.7.1", features = ["rsa"] }
+# the version trussed's platform takes
+rand_chacha = "0.3"
+trussed = { version = "0.2", features = ["virt", "p384", "p521"] }
+trussed-auth = "0.5"
+trussed-auth-backend = "0.2"
+trussed-chunked = "0.3"
+trussed-core = "0.2"
+trussed-hpke = "0.3"
+trussed-rsa-alloc = "0.5"
+trussed-staging = { version = "0.5", features = ["chunked", "wrap-key-to-file", "hpke"] }
+trussed-wrap-key-to-file = "0.3"
+vpicc = "0.1.0"
+# The tool's own card code, which `tests/card.rs` runs against the applets.
+trust-ops-card = { path = "../trust-ops/crates/card" }
+
+[dev-dependencies]
+# the factory management key is 3DES; `tests/card.rs` replaces it once
+des = "0.8"

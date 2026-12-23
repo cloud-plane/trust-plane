@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""The lab's virtual cards: one file per person, one card in at a time.
+
+    card new NAME...       make the cards that do not exist yet
+    card real NAME         NAME holds the plugged-in YubiKey (only read)
+    card run COMMAND...    run the ceremony tool, swapping virtual cards
+    card insert NAME       (or the serial the tool prints) put that card in the reader (takes out the other)
+    card remove            empty the reader
+    card status
+    card decrypt NAME FILE decrypt FILE on NAME's card, to stdout
+
+A virtual card is `state/cards/NAME.card`, played by `pkgs/virtual-card`
+behind the `vpcd` reader of the host's `pcscd`. What is public about a person's
+card, virtual or real (serial, fingerprint, key), is `state/public/NAME.json`.
+
+A virtual card is never put in while another reader is present: GnuPG picks the
+card it talks to by itself, so a real YubiKey beside a virtual card could
+receive what was meant for the other. One card at a time, virtual or real.
+"""
+
+import contextlib
+import functools
+import json
+import os
+import pty
+import re
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tty
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+PROVISIONING = Path(__file__).resolve().parent / "ceremony"
+STATE = Path(os.environ.get("TRUST_LAB_DIR", Path.home() / "trust-lab")) / "state"
+CARDS = STATE / "cards"
+PUBLIC = STATE / "public"
+INSERTED = STATE / "inserted.json"
+
+# the serial a card reports, by name: operators, then Tier 0 custodians
+SERIALS = {name: 0xC0FFEE11 + i for i, name in enumerate(("alice", "bob", "carol"))}
+SERIALS |= {f"t0-{n}": 0xC0FFEE00 + n for n in range(1, 6)}
+
+# lab values, the same on every virtual card
+PIN = "123456"
+MANAGEMENT_KEY = "5a" * 32
+VIRTUAL = "Virtual PCD"
+
+
+def die(message):
+    sys.exit(f"card: {message}")
+
+
+@functools.cache
+def built(attr):
+    return subprocess.run(
+        ["nix", "build", "--no-link", "--print-out-paths", f"{REPO}#{attr}"],
+        check=True, text=True, stdout=subprocess.PIPE,
+    ).stdout.strip()  # fmt: skip
+
+
+@functools.cache
+def python():
+    """A Python with `pyscard`, from the repository's nixpkgs."""
+    return os.environ.get("LAB_CARD_PYTHON") or f"{built('lab-card-python')}/bin/python3"
+
+
+def readers():
+    """The names of the PC/SC readers."""
+    listing = "from smartcard.System import readers\nprint(*readers(), sep='\\n')"
+    found = subprocess.run([python(), "-I", "-c", listing], text=True, capture_output=True, check=False)
+    if found.returncode:
+        die(f"cannot list readers: {found.stderr.strip()}")
+    return [line for line in found.stdout.splitlines() if line]
+
+
+def real_readers():
+    return [r for r in readers() if not r.startswith(VIRTUAL)]
+
+
+def only_virtual_readers():
+    found = readers()
+    if not any(r.startswith(VIRTUAL) for r in found):
+        die("no virtual reader: install vsmartcard-vpcd and restart pcscd")
+    if real := [r for r in found if not r.startswith(VIRTUAL)]:
+        die(f"unplug the real card or reader first: {', '.join(real)}")
+
+
+# exits 0 once a virtual reader shows a card (argv[1] "1") or none shows one ("0")
+SETTLE = """
+import sys, time
+from smartcard import scard
+
+_, context = scard.SCardEstablishContext(scard.SCARD_SCOPE_USER)
+
+def cards():
+    # status, not a connection: whoever holds the card does not matter
+    names = [r for r in scard.SCardListReaders(context, [])[1] if r.startswith(sys.argv[2])]
+    states = scard.SCardGetStatusChange(context, 0, [(r, scard.SCARD_STATE_UNAWARE) for r in names])[1]
+    return any(state[1] & scard.SCARD_STATE_PRESENT for state in states)
+
+deadline = time.monotonic() + float(sys.argv[3])
+while cards() != (sys.argv[1] == "1"):
+    if time.monotonic() > deadline:
+        sys.exit(1)
+    time.sleep(0.1)
+"""
+
+
+def settled(present, seconds):
+    """Whether `pcscd` notices the card come or go. A swap faster than it looks
+    would leave it talking to the card that is gone."""
+    command = [python(), "-I", "-c", SETTLE, "1" if present else "0", VIRTUAL, str(seconds)]
+    return subprocess.run(command, check=False).returncode == 0
+
+
+def inserted():
+    """(name, pid) of the card in the reader, if its process is still ours."""
+    try:
+        card = json.loads(INSERTED.read_text())
+        command = Path(f"/proc/{card['pid']}/cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return None
+    ours = str(CARDS / f"{card['name']}.card").encode() in command
+    return (card["name"], card["pid"]) if ours else None
+
+
+def start(name):
+    """Start the process that is `name`'s card."""
+    binary = os.environ.get("VIRTUAL_CARD") or f"{built('virtual-card')}/bin/virtual-card"
+    command = [binary, f"{SERIALS[name]:08x}", str(CARDS / f"{name}.card")]
+    with open(STATE / "card.log", "ab") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
+    INSERTED.write_text(json.dumps({"name": name, "pid": process.pid}))
+    return process
+
+
+def stop(pid):
+    os.kill(pid, signal.SIGTERM)
+    while inserted():
+        time.sleep(0.1)
+
+
+def remove():
+    if card := inserted():
+        name, pid = card
+        stop(pid)
+        # `pcscd` sometimes misses a card leaving and goes on showing it. It
+        # looks again at one that comes and goes, so do that
+        for _ in range(3):
+            if settled(present=False, seconds=10):
+                break
+            print(f"card: pcscd did not see {name}'s card leave; taking it out again", file=sys.stderr)
+            process = start(name)
+            time.sleep(1)
+            stop(process.pid)
+            process.wait()
+        else:
+            die("pcscd did not notice the card leave")
+    INSERTED.unlink(missing_ok=True)
+
+
+def known(name):
+    if name not in SERIALS:
+        die(f"no such person: {name} (one of {', '.join(SERIALS)})")
+
+
+def record(name):
+    """The public record of a person's card, or None."""
+    path = PUBLIC / f"{name}.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def save(name, serial, fingerprint, public, **extra):
+    PUBLIC.mkdir(parents=True, exist_ok=True)
+    facts = {"name": name, "card_serial": serial, "fingerprint": fingerprint, "public_key_armor": public}
+    (PUBLIC / f"{name}.json").write_text(json.dumps(facts | extra, indent=2) + "\n")
+
+
+def insert(name, blank=False):
+    """Put a virtual card in; only `new` may start a `blank` one."""
+    name = next((n for n, serial in SERIALS.items() if name == str(serial)), name)
+    known(name)
+    if (record(name) or {}).get("real"):
+        die(f"{name} holds a real device: plug it in (`card remove` first)")
+    if not blank and not (CARDS / f"{name}.card").exists():
+        die(f"{name} has no card: `card new {name}`")
+    only_virtual_readers()
+    if (card := inserted()) and card[0] == name:
+        return
+    remove()
+    if not settled(present=False, seconds=30):
+        die("the reader already holds a card: a second lab, or a leftover `virtual-card` process")
+    CARDS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # `pcscd` tries to power a new card once: if that fails, only a card that
+    # leaves and comes back is looked at again
+    for _ in range(4):
+        process = start(name)
+        if settled(present=True, seconds=5):
+            return
+        remove()
+        process.wait()
+        print(f"card: pcscd did not see {name}'s card; putting it in again", file=sys.stderr)
+    die(f"pcscd did not notice the card arrive; see {STATE / 'card.log'}")
+
+
+class Reader:
+    """The reader, emptied when closed."""
+
+    def close(self):
+        remove()
+
+
+@contextlib.contextmanager
+def keyring():
+    """A GnuPG home for one use: it never holds a secret key, the card does."""
+    with tempfile.TemporaryDirectory(prefix="lab-gpg") as home:
+        Path(home, "scdaemon.conf").write_text("disable-ccid\n")
+        try:
+            yield home
+        finally:
+            subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], check=False)
+
+
+def gpg(home, *args, **kwargs):
+    kwargs.setdefault("stdout", subprocess.PIPE)
+    return subprocess.run(["gpg", "--homedir", home, "--batch", "--quiet", *args], check=True, **kwargs).stdout
+
+
+def card_status(home, name):
+    """The card's `--card-status` fields, once it is the card of `name`."""
+    for _ in range(40):
+        try:
+            listing = gpg(home, "--card-status", "--with-colons", text=True, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            time.sleep(0.5)
+            continue
+        fields = {line.split(":")[0]: line.split(":") for line in listing.splitlines()}
+        if fields["serial"][1] != f"{SERIALS[name]:08X}":
+            die(f"gpg reads card {fields['serial'][1]}, not {name}'s")
+        return fields
+    die(f"gpg cannot read the card of {name}")
+
+
+def new(name):
+    known(name)
+    if record(name):
+        return
+    if (CARDS / f"{name}.card").exists():
+        die(f"{CARDS / f'{name}.card'} is half made; delete it and run again")
+    insert(name, blank=True)
+    try:
+        email = f"{name}@trust-lab.invalid"
+        with keyring() as home:
+            card_status(home, name)
+            subprocess.run(
+                [python(), "-I", PROVISIONING / "provision.py", name, email],
+                env=dict(os.environ, GNUPGHOME=home), check=True, stdout=subprocess.DEVNULL,
+            )  # fmt: skip
+            fingerprint = card_status(home, name)["fpr"][1]
+            public = gpg(home, "--armor", "--export", fingerprint, text=True)
+        subprocess.run([python(), "-I", PROVISIONING / "set-key.py", MANAGEMENT_KEY], check=True)
+        save(name, str(SERIALS[name]), fingerprint, public)
+    finally:
+        remove()
+
+
+def real(name):
+    """Record the plugged-in YubiKey as `name`'s card, in your own GnuPG home.
+    It is only read: its keys, PINs, touch setting and objects stay as they are."""
+    known(name)
+    if present := record(name):
+        if present.get("real"):
+            return
+        die(f"{name} already has a virtual card; use a new lab (TRUST_LAB_DIR)")
+    remove()
+    if len(real_readers()) != 1:
+        die("plug in the one device to record")
+    own = ["gpg", "--batch", "--quiet"]
+    status = subprocess.run(
+        [*own, "--card-status", "--with-colons"], text=True, capture_output=True, check=False
+    )
+    if status.returncode:
+        die(
+            f"gpg cannot read the device: {status.stderr.strip()}\n"
+            "with pcscd running, scdaemon usually needs `disable-ccid` in ~/.gnupg/scdaemon.conf"
+        )
+    fields = {line.split(":")[0]: line.split(":") for line in status.stdout.splitlines()}
+    if fields.get("vendor", [""] * 2)[1] != "0006":
+        die("only a YubiKey can be recorded")
+    encryption = fields.get("fpr", [""] * 4)[2]
+    if not encryption:
+        die("the device holds no encryption key")
+    run = functools.partial(subprocess.run, text=True, check=True, stdout=subprocess.PIPE)
+    public = run([*own, "--armor", "--export", encryption]).stdout
+    if not public:
+        die(f"the public key of {encryption} is not in your GnuPG keyring; import it first")
+    listing = run([*own, "--with-colons", "--list-keys", encryption]).stdout
+    fingerprint = next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
+    save(name, fields["serial"][1], fingerprint, public, real=True)
+
+
+def decrypt(name, path):
+    person = record(name)
+    if not person:
+        die(f"{name} has no card")
+    if person.get("real"):
+        # your own keyring and pinentry: the device's PIN is yours to type
+        remove()
+        sys.exit(subprocess.run(["gpg", "--quiet", "--decrypt", str(path)], check=False).returncode)
+    insert(name)
+    with contextlib.closing(Reader()), keyring() as home:
+        gpg(home, "--import", input=person["public_key_armor"], text=True)
+        card_status(home, name)
+        sys.stdout.buffer.write(
+            gpg(home, "--pinentry-mode", "loopback", "--passphrase-fd", "0",
+                "--trust-model", "always", "--decrypt", "--output", "-", str(path),
+                input=f"{PIN}\n".encode())
+        )  # fmt: skip
+
+
+# what the ceremony tool says and asks (design 12.7)
+INSERT = re.compile(rb"insert (?:your|the) YubiKey[^\n]*\n")
+REMOVE = re.compile(rb"remove card (\d+) from the reader[^\n]*\n")
+SECRETS = {
+    re.compile(rb"PIV management key of card (\d+) \([^)]*\): "): MANAGEMENT_KEY,
+    re.compile(rb"OpenPGP PIN of card (\d+): "): PIN,
+}
+
+
+def answer(seen, child, virtual):
+    """Act on the tool's messages in the order it wrote them; return the rest."""
+    while True:
+        found = [m for pattern in (INSERT, REMOVE, *SECRETS) if (m := pattern.search(seen))]
+        if not found:
+            return seen
+        first = min(found, key=lambda m: m.start())
+        seen = seen[first.end() :]
+        if first.re is INSERT:
+            serials = [s.decode() for s in re.findall(rb"card (\d+)", first[0])]
+            # real devices first: a run with them is there to try them
+            if all(s in virtual for s in serials):
+                # "any one of" them: one whose card is still there
+                here = [s for s in serials if (CARDS / f"{virtual[s]}.card").exists()]
+                insert(virtual[(here or serials)[0]])
+            else:
+                remove()
+                os.write(1, b"card: reader empty; plug in the real device\r\n")
+        elif first[1].decode() not in virtual:
+            continue
+        elif first.re is REMOVE:
+            remove()
+        else:
+            os.write(child, SECRETS[first.re].encode() + b"\n")
+
+
+def run(command):
+    """Run `command` on a terminal of its own. For a virtual card, insert,
+    remove and type its secrets; for a real device, leave it all to you."""
+    virtual = {
+        str(serial): name for name, serial in SERIALS.items() if not (record(name) or {}).get("real")
+    }
+    pid, child = pty.fork()
+    if pid == 0:
+        os.execvp(command[0], command)
+    # what you type reaches the tool, for a real device's secrets
+    inputs, attributes = [child], None
+    if os.isatty(0):
+        inputs.append(0)
+        attributes = termios.tcgetattr(0)
+        tty.setraw(0)
+    seen = b""
+    try:
+        while True:
+            ready = select.select(inputs, [], [])[0]
+            if 0 in ready:
+                typed = os.read(0, 1024)
+                if typed:
+                    os.write(child, typed)
+                else:
+                    inputs.remove(0)
+            if child not in ready:
+                continue
+            try:
+                chunk = os.read(child, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            os.write(1, chunk)
+            seen += chunk
+            seen = answer(seen, child, virtual)
+    except SystemExit:
+        os.kill(pid, signal.SIGKILL)
+        raise
+    finally:
+        if attributes:
+            termios.tcsetattr(0, termios.TCSADRAIN, attributes)
+        remove()
+    sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+
+
+def main(command="status", *args):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if command == "new" and args:
+        only_virtual_readers()
+        for name in args:
+            new(name)
+            print(f"{name}: {CARDS / f'{name}.card'}", file=sys.stderr)
+    elif command == "real" and len(args) == 1:
+        real(args[0])
+    elif command == "run" and args:
+        run(list(args))
+    elif command == "insert" and len(args) == 1:
+        insert(args[0])
+    elif command == "remove" and not args:
+        remove()
+    elif command == "status" and not args:
+        print(card[0] if (card := inserted()) else "reader empty")
+    elif command == "decrypt" and len(args) == 2:
+        decrypt(*args)
+    else:
+        die("usage: card new NAME... | real NAME | run COMMAND... | insert NAME | remove | status | decrypt NAME FILE")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

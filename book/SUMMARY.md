@@ -31,6 +31,7 @@
 - [Dev lab (three virtual nodes)](development/lab/index.md)
   - [Tier 1: build the nodes](development/lab/tier1-build.md)
   - [Tier 0: the offline root](development/lab/tier0.md)
+  - [The ceremony machine](development/lab/ceremony.md)
   - [Tier 1: initialise the cluster](development/lab/tier1-init.md)
   - [Tier 1: day 2](development/lab/tier1-day2.md)
   - [Drills](development/lab/drills.md)

@@ -6,6 +6,7 @@
 
 pub mod key;
 pub mod object;
+pub mod path;
 pub mod record;
 pub mod share;
 pub mod x509;

@@ -6,6 +6,7 @@
 //! here. Certificates are built from explicit parameters, never from what a
 //! CSR asks for: the extensions are exactly the ones the profile sets.
 
+use rustls_pki_types::pem::{PemObject, SectionKind};
 use std::str::FromStr;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -432,6 +433,16 @@ pub fn parse_issuer_cert(der: &[u8]) -> Result<IssuerCert, X509Error> {
     })
 }
 
+/// A certificate's start and end of validity, seconds since the epoch.
+pub fn parse_validity(der: &[u8]) -> Result<(u64, u64), X509Error> {
+    let cert = x509_cert::Certificate::from_der(der)?;
+    let v = cert.tbs_certificate().validity();
+    Ok((
+        v.not_before.to_unix_duration().as_secs(),
+        v.not_after.to_unix_duration().as_secs(),
+    ))
+}
+
 /// Check that a certificate is signed by its own key (a root).
 pub fn verify_self_signed(der: &[u8]) -> Result<(), X509Error> {
     let point = parse_cert_info(der)?.point;
@@ -769,20 +780,39 @@ pub fn issue(
     Ok(der)
 }
 
-/// Decode the DER of a PEM block with `label`.
-pub fn pem_decode(label: &str, text: &str) -> Result<Vec<u8>, X509Error> {
-    use base64::Engine;
+/// The DER of every PEM block of `text`, which must be nothing but blocks of
+/// `label`. Read by `rustls-pki-types`.
+pub fn pem_blocks(label: &str, text: &str) -> Result<Vec<Vec<u8>>, X509Error> {
+    let bad = |why: &str| X509Error::Encode(format!("not a PEM {label}: {why}"));
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
-    let body = text
-        .trim()
-        .strip_prefix(&begin)
-        .and_then(|t| t.strip_suffix(&end))
-        .ok_or_else(|| X509Error::Encode(format!("not a PEM {label}")))?;
-    let joined: String = body.split_whitespace().collect();
-    base64::engine::general_purpose::STANDARD
-        .decode(joined)
-        .map_err(|_| X509Error::Encode(format!("PEM {label} is not valid base64")))
+    let blocks: Vec<(SectionKind, Vec<u8>)> =
+        <(SectionKind, Vec<u8>)>::pem_slice_iter(text.as_bytes())
+            .collect::<Result<_, _>>()
+            .map_err(|e| bad(&e.to_string()))?;
+    // the reader skips what is not a block, and blocks it does not know: count
+    // the armor, so that neither passes unseen
+    let lines = |want: &str| text.lines().filter(|l| l.trim() == want).count();
+    let armored = text.lines().filter(|l| l.starts_with("-----")).count();
+    if blocks.is_empty()
+        || lines(&begin) != blocks.len()
+        || lines(&end) != blocks.len()
+        || armored != 2 * blocks.len()
+        || !text.trim().starts_with(&begin)
+        || !text.trim().ends_with(&end)
+    {
+        return Err(bad("it has other or incomplete content"));
+    }
+    Ok(blocks.into_iter().map(|(_, der)| der).collect())
+}
+
+/// The DER of the one PEM block with `label` that `text` is.
+pub fn pem_decode(label: &str, text: &str) -> Result<Vec<u8>, X509Error> {
+    let mut blocks = pem_blocks(label, text)?;
+    match (blocks.pop(), blocks.is_empty()) {
+        (Some(der), true) => Ok(der),
+        _ => Err(X509Error::Encode(format!("not one PEM {label}"))),
+    }
 }
 
 /// PEM armor of a DER structure (64-column base64).

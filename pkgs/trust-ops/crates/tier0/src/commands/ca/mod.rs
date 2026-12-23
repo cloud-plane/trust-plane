@@ -6,6 +6,8 @@ mod init;
 #[cfg(all(test, feature = "dev"))]
 mod one_card;
 mod sign;
+#[cfg(test)]
+mod verify_audit;
 
 use std::process::ExitCode;
 

@@ -7,6 +7,8 @@ use std::rc::Rc;
 
 use trust_ops_core::secret::Secret;
 
+use crate::gpg::Gpg;
+
 use super::{
     Card, CardError, CardInfo, CardSet, CardState, CardTouch, ObjectStore, ShareDecryptor, Wanted,
 };
@@ -25,6 +27,11 @@ pub struct MemCards {
     held: Option<String>,
     /// Serials in the order they were fetched.
     pub fetched: Vec<String>,
+    /// The order the holders bring their cards; empty takes the order asked.
+    pub brought: Vec<String>,
+    /// `serial -> armored secret key` (passphrase `pw`) of the cards that can
+    /// decrypt.
+    pub secrets: BTreeMap<String, String>,
 }
 
 impl MemCards {
@@ -43,6 +50,8 @@ impl MemCards {
             one_reader: false,
             held: None,
             fetched: Vec::new(),
+            brought: Vec::new(),
+            secrets: BTreeMap::new(),
         }
     }
 }
@@ -52,6 +61,7 @@ struct MemCard {
     store: Store,
     fail: bool,
     state: CardState,
+    secret: Option<String>,
 }
 
 impl CardSet for MemCards {
@@ -64,6 +74,7 @@ impl CardSet for MemCards {
             store: self.store.clone(),
             fail: self.fail_writes_on.as_deref() == Some(serial),
             state: self.state,
+            secret: self.secrets.get(serial).cloned(),
         }))
     }
 
@@ -74,7 +85,13 @@ impl CardSet for MemCards {
                 message: "the reader still holds this card".into(),
             });
         }
-        for (i, w) in wanted.iter().enumerate() {
+        let mut order: Vec<usize> = (0..wanted.len()).collect();
+        order.sort_by_key(|&i| {
+            let at = self.brought.iter().position(|s| s == wanted[i].serial);
+            at.unwrap_or(usize::MAX)
+        });
+        for i in order {
+            let w = &wanted[i];
             if let Ok(card) = self.open(w.serial) {
                 self.held = Some(w.serial.to_owned());
                 self.fetched.push(w.serial.to_owned());
@@ -138,10 +155,17 @@ impl ObjectStore for MemCard {
 }
 
 impl ShareDecryptor for MemCard {
-    fn decrypt(&self, _ciphertext: &[u8]) -> Result<Secret, CardError> {
-        Err(CardError::Decrypt {
+    fn decrypt(&self, ciphertext: &[u8]) -> Result<Secret, CardError> {
+        let failed = |message: String| CardError::Decrypt {
             serial: self.serial.clone(),
-            message: "the in-memory card has no key".into(),
-        })
+            message,
+        };
+        let key = self
+            .secret
+            .as_ref()
+            .ok_or_else(|| failed("the in-memory card has no key".into()))?;
+        Gpg::new("gpg")
+            .decrypt(key, "pw", ciphertext)
+            .map_err(|e| failed(e.to_string()))
     }
 }

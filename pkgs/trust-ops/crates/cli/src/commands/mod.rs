@@ -12,6 +12,7 @@ pub mod bao;
 pub mod ceremony;
 pub mod cluster;
 pub mod connect;
+pub mod custodians;
 pub mod node;
 pub mod roster;
 pub mod unseal;

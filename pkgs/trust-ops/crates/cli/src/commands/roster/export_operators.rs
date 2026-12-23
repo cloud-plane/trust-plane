@@ -10,6 +10,7 @@ use trust_ops_core::audit::Sha256Hex;
 use trust_ops_core::roster::{self, cross};
 
 use crate::commands::connect::{SiteArgs, load_manifest};
+use crate::commands::custodians::CustodianArgs;
 
 /// Arguments.
 #[derive(ClapArgs)]
@@ -17,6 +18,9 @@ pub struct Args {
     /// The roster and the site directory.
     #[command(flatten)]
     site: SiteArgs,
+    /// The check against the Tier 0 custodians.
+    #[command(flatten)]
+    custodians: CustodianArgs,
     /// Where to write the export (refuses to overwrite).
     #[arg(long)]
     out: PathBuf,
@@ -40,7 +44,11 @@ pub fn run(args: &Args) -> ExitCode {
 fn execute(args: &Args) -> Result<String, String> {
     let manifest = load_manifest(&args.site)?.manifest;
     // A broken roster must not produce an export the offline side would trust.
-    let report = roster::validate(&manifest);
+    let mut report = roster::validate(&manifest);
+    let custodians = args
+        .custodians
+        .check(&args.site.manifest_path()?, &manifest)?;
+    report.errors.extend(custodians.report.errors);
     if !report.ok() {
         for f in &report.errors {
             error!("{}: {}", f.code, f.message);

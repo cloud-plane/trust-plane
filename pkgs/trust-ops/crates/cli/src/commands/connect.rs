@@ -238,6 +238,18 @@ pub fn start_audit(
     client: &Client,
     operation: &str,
 ) -> Result<AuditLog, String> {
+    start_audit_with(audit, site, loaded, client, operation, Ok)
+}
+
+/// [`start_audit`] with more fields in the header.
+pub fn start_audit_with(
+    audit: &AuditArgs,
+    site: &SiteArgs,
+    loaded: &Loaded,
+    client: &Client,
+    operation: &str,
+    more: impl Fn(Detail) -> Result<Detail, trust_ops_core::audit::DetailError>,
+) -> Result<AuditLog, String> {
     let audit_dir = match (&audit.audit_dir, &site.site_dir) {
         (Some(d), _) => d.clone(),
         (None, Some(s)) => s.join(AUDIT_DIR),
@@ -281,7 +293,9 @@ pub fn start_audit(
             d.fingerprint("client_cert_sha256", &cert)
         }
     };
-    let header = build(Detail::new()).map_err(|e| e.to_string())?;
+    let header = build(Detail::new())
+        .and_then(more)
+        .map_err(|e| e.to_string())?;
     let log = AuditLog::start(
         Box::new(sink),
         Box::new(now_ms),

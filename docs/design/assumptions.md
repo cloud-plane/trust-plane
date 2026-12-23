@@ -82,6 +82,8 @@ artifacts do not depend on these items.
   one without it (`SW 6982`); reads need neither PIN nor key. The object layer
   therefore gates writes and not reads, which wrapped shares tolerate. An
   object holds up to 3052 bytes, and writing an empty object deletes it.
+  Shares now default to the retired certificate objects (`5fc10d`–`5fc113`);
+  on the same YubiKey they were written, read back, decrypted and cleared.
 - **A18.** Touch policy applicability to data objects (PIV touch is a
   key-usage feature; objects may be PIN-only). The control that matters is
   the OpenPGP decryption key's own touch policy (`ykman openpgp keys

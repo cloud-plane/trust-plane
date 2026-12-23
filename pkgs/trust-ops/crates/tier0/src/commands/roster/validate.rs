@@ -138,6 +138,7 @@ mod tests {
                     .then(|| Sha256Hex::of(manifest.as_bytes()).as_str().to_owned()),
                 degraded,
                 actor: Some("tester".into()),
+                no_tier1_exports: false,
             },
         };
         Setup {

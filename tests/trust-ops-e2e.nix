@@ -36,7 +36,7 @@
 }:
 let
   trust-ops = pkgs.callPackage ../pkgs/trust-ops { };
-  # The dev build of the offline tool (software cards, `--degraded`): the
+  # The dev build of the offline tool (`--degraded`): the
   # sandbox is no ceremony host. The same derivation as `trust-ops-tier0-ca`.
   tier0 = pkgs.callPackage ../pkgs/trust-ops {
     crate = "trust-ops-tier0";
@@ -170,7 +170,7 @@ let
       ${inventory.file} > manifest.json
     "$JQ" -e '.nodes[0].api_url == "https://127.0.0.1:18200"
       and .nodes[0].operator_url == "https://127.0.0.1:18210"' manifest.json >/dev/null
-    "$TO" roster validate manifest.json
+    "$TO" roster validate manifest.json --no-custodians
 
     # every stderr line of the tool is tagged; stdout carries results only
     tagged() { ! grep -qvE '^(\[(ERROR|WARN |INFO )\] |        )' "$1"; }
@@ -238,8 +238,13 @@ let
     tagged unpinned.err
 
     echo "== ceremony init: wrapped shares, encrypted artifacts, key-free manifest =="
+    # no roster command of this site runs without the Tier 0 custodians
+    "$JQ" -n '{version: 1, overlap_exceptions: [], custodians: [
+      {name: "t0-1", fingerprint: ("0" * 36 + "1001"), card_serial: "T0-1"}]}' > site/custodians.json
     daily ceremony init --actor alice --out-dir artifacts 2>init.err | tee init.out
     grep -q '\[INFO \] audit log: site/audit/' init.err
+    grep -q "\"custodians_sha256\":\"$(sha256sum site/custodians.json | cut -d' ' -f1)\"" \
+      site/audit/*init.jsonl
     tagged init.err
     for i in 1 2 3; do test -s artifacts/op$i.pgp; done
     test -s artifacts/root-token.pgp
@@ -265,7 +270,7 @@ let
     echo "== a roster name that collides with a reserved artifact is refused up front =="
     mkdir -p site-reserved
     "$JQ" '.operators[0].name = "root-token"' manifest.json > site-reserved/roster.json
-    if "$TO" ceremony init --site-dir site-reserved --node node-01 $ID --actor alice \
+    if "$TO" ceremony init --no-custodians --site-dir site-reserved --node node-01 $ID --actor alice \
       --out-dir artifacts3 2>res.err >/dev/null; then
       echo "FAIL: reserved name accepted"; exit 1
     fi
@@ -345,11 +350,25 @@ let
     fi
     grep -q 'tier 0 roster INVALID' t0clash.out
     grep -q E_OVERLAP_KEY t0clash.out
+    # and the other way round: the online tool refuses the same person
+    custodians() {
+      t0doc "$1" > cer/tier0.json
+      rm -f site/custodians.json
+      "$T0" roster export-custodians --ceremony-dir cer \
+        --manifest-sha256 "$(sha256sum cer/tier0.json | cut -d' ' -f1)" --out site/custodians.json
+    }
+    custodians no
+    "$TO" roster validate --site-dir site --roster-sha256 "$PIN" | grep -q 'roster ok'
+    custodians yes
+    if "$TO" roster validate --site-dir site --roster-sha256 "$PIN" >t1clash.out; then
+      echo "FAIL: the online tool accepted a custodian"; exit 1
+    fi
+    grep -q E_OVERLAP_KEY t1clash.out
 
     echo "== baseline: no operator listener, no client certificate at all =="
     "$JQ" '.nodes = [{name:"node-02",ip:"127.0.0.1",api_url:"https://127.0.0.1:18300"}]' \
       manifest.json > base.json
-    "$TO" roster validate base.json
+    "$TO" roster validate base.json --no-custodians
     mkdir data2
     cat > bao2.hcl <<EOT
     storage "raft" { path = "$WORK/data2" node_id = "node-02" }
@@ -376,11 +395,12 @@ let
     if [ "$up" != 1 ]; then echo "server 2 failed:"; tail -20 server2.log; exit 1; fi
     "$TO" node seal-status --manifest base.json --node node-02 \
       | grep -q 'initialized=false sealed=true'
-    "$TO" ceremony init --manifest base.json --node node-02 \
+    "$TO" ceremony init --no-custodians --manifest base.json --node node-02 \
       --audit-dir audit-base --actor alice --out-dir artifacts-base \
       --root-token-recipient op1 >/dev/null
     for i in 1 2 3; do test -s artifacts-base/op$i.pgp; done
-    if "$TO" ceremony init --manifest base.json --node node-02 \
+    grep -q '"no_custodians":true' audit-base/*init.jsonl
+    if "$TO" ceremony init --no-custodians --manifest base.json --node node-02 \
       --audit-dir audit-base --actor alice --out-dir artifacts-base2 2>base2.err; then
       echo "FAIL: baseline node re-initialised"; exit 1
     fi

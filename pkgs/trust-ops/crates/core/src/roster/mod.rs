@@ -109,13 +109,16 @@ pub(crate) fn normalise_fingerprint(s: &str) -> Option<String> {
 }
 
 /// `5fxxxx`, but not the ids the card uses itself: `5fc1xx` (NIST PIV objects,
-/// among them the certificates) and `5fffxx` (Yubico's).
+/// among them the certificates) and `5fffxx` (Yubico's). The retired
+/// certificate objects `5fc10d`..`5fc120` are allowed: some cards have no
+/// other (design 12.1).
 fn valid_piv_object(s: &str) -> bool {
     s.len() == 6
         && s.bytes().all(|b| b.is_ascii_hexdigit())
         && s[..2].eq_ignore_ascii_case("5f")
-        && !s[2..4].eq_ignore_ascii_case("c1")
         && !s[2..4].eq_ignore_ascii_case("ff")
+        && (!s[2..4].eq_ignore_ascii_case("c1")
+            || u8::from_str_radix(&s[4..], 16).is_ok_and(|n| (0x0D..=0x20).contains(&n)))
 }
 
 fn looks_armored_public_key(s: &str) -> bool {

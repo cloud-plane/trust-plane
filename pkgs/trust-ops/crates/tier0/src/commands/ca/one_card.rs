@@ -23,8 +23,8 @@
 //! cargo test -p trust-ops-tier0 --features dev -- --ignored --test-threads=1 one_card
 //! ```
 //!
-//! `TRUST_OPS_HW_ROOT_OBJECT` (default `5f00fd`) and `TRUST_OPS_HW_OBJECT`
-//! (default `5f00fe`) are the PIV objects of the root's share and of the
+//! `TRUST_OPS_HW_ROOT_OBJECT` (default `5fc11f`) and `TRUST_OPS_HW_OBJECT`
+//! (default `5fc120`) are the PIV objects of the root's share and of the
 //! transport CA's. `TRUST_OPS_HW_KEEP=<dir>` also saves the roster the test
 //! builds (`tier0.json`, `tier1/export.json`, `tier0.sha256`: public material)
 //! there for manual runs.
@@ -54,10 +54,10 @@ struct EnvPrompt {
 }
 
 impl Prompt for EnvPrompt {
-    fn management_key(&self, _: &str) -> Result<ManagementKey, String> {
+    fn management_key(&self, _: &str, _: &str) -> Result<ManagementKey, String> {
         ManagementKey::from_hex(&self.key).map_err(|e| e.to_string())
     }
-    fn pin(&self, _: &str) -> Result<Secret, String> {
+    fn pin(&self, _: &str, _: &str) -> Result<Secret, String> {
         Ok(Secret::new(self.pin.clone().into_bytes()))
     }
     fn notice(&self, message: &str) {
@@ -146,8 +146,8 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     let gpg = var("TRUST_OPS_HW_GPG");
     let armor = std::fs::read_to_string(var("TRUST_OPS_HW_PUBKEY")).unwrap();
     let fingerprint = var("TRUST_OPS_HW_FPR");
-    let root_object = std::env::var("TRUST_OPS_HW_ROOT_OBJECT").unwrap_or_else(|_| "5f00fd".into());
-    let object = std::env::var("TRUST_OPS_HW_OBJECT").unwrap_or_else(|_| "5f00fe".into());
+    let root_object = std::env::var("TRUST_OPS_HW_ROOT_OBJECT").unwrap_or_else(|_| "5fc11f".into());
+    let object = std::env::var("TRUST_OPS_HW_OBJECT").unwrap_or_else(|_| "5fc120".into());
     assert_ne!(root_object, object, "the two shares need two objects");
     let prompt: Rc<dyn Prompt> = Rc::new(EnvPrompt {
         key: var("TRUST_OPS_HW_MGMT_KEY"),
@@ -173,7 +173,8 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         "root": {"threshold": 1, "holders": [{"name": "holder-1", "piv_object": root_object}],
                  "card_policy": {"touch": "on", "min_pin_retries": 3}},
         "envs": {"dev": {"transport": {
-            "threshold": 1, "holders": [{"name": "holder-1", "piv_object": object}]}}}
+            "threshold": 1, "holders": [{"name": "holder-1", "piv_object": object}]},
+            "transport_names": {"dns_names": ["bao-1.example.test"]}}}
     });
     let text = serde_json::to_string(&doc).unwrap();
     let manifest = d.join("tier0.json");
@@ -326,7 +327,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     );
 
     // the tree, with no card
-    let found = verify::verify(d, Some(sha.as_str()));
+    let found = verify::verify(d, Some(sha.as_str()), false, None);
     assert!(found.errors.is_empty(), "{:?}", found.errors);
 
     // card list: both shares are where the manifest says

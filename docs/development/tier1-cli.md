@@ -129,6 +129,20 @@ file of identities only, with no keys, certificates or URLs.
 `roster export-operators` writes it. The Tier 0 side reads the `*.json` files of
 the ceremony directory's `tier1/`, nothing else.
 
+## The custodian export
+
+The check runs from this side too. `custodians.json`, beside the roster, is what
+`trust-ops-tier0 roster export-custodians` wrote. `roster validate`,
+`roster export-operators` and `ceremony init` refuse an operator who is also a
+custodian by name, fingerprint or card (`E_OVERLAP`, `E_OVERLAP_KEY`,
+`E_OVERLAP_CARD`), and refuse to run without the file. A site with no Tier 0
+passes `--no-custodians`, which is refused when the file is there;
+`ceremony init` records the file's hash, or the flag, in the audit header.
+
+This catches a mistake while the roster is edited. It does not bind operators,
+who can edit the file: review the commit that changes it. The offline check
+remains the control.
+
 ## The site directory
 
 Every command reads its inputs from one directory per site and env, laid out
@@ -258,7 +272,8 @@ no node and writes no audit file. Exits non-zero on any error.
 trust-ops roster validate --site-dir DIR
 ```
 
-The path of a roster file may be given instead, as an argument.
+The path of a roster file may be given instead, as an argument;
+`custodians.json` is then looked for beside it.
 
 ```text
 warning W_NO_API_CA: no api_ca_pem: clients cannot pin the listener CA

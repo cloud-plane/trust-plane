@@ -19,10 +19,16 @@ parts of this design.
   threshold and holders recorded per CA in the roster). Each share is
   PGP-wrapped to the holder's roster **Tier 0** OpenPGP key (never a key that
   also wraps a Tier 1 unseal artifact, design 12.5), and only the ciphertext is written,
-  **only** as a PIV data object in the Yubico-writable range
-  (`5f0000`–`5fffff`, `ykman piv objects import`, management key + PIN
-  where the firmware enforces them, A17), one share per custodian YubiKey;
-  the same dual-applet card holds the OpenPGP decryption key. Objects are
+  **only** as a PIV data object, by default one of the retired certificate
+  objects (`5fc10d`–`5fc113`, one per CA), which YubiKeys and other PIV cards
+  both store (`ykman piv objects import`, management key; reads need no PIN,
+  A17), one share per custodian card and CA;
+  the same dual-applet card holds the OpenPGP decryption key. A roster may
+  name another object per holder, also in the Yubico-writable range
+  (`5f0000`–`5fffff`) on a YubiKey. A card other than a YubiKey needs an AES
+  management key. The OpenPGP applet's private use object
+  `0102` was not selected as storage: seven Curve25519 shares take 2116 of its
+  4096 bytes, seven RSA-4096 ones would take 5224. Objects are
   hash-attested at write and re-attested at every read, the plaintext
   share after decryption (`card write`, `card attest`, `card read` —
   design 12.2). Nothing is ever written down: no paper, no files, no disk

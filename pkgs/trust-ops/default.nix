@@ -17,8 +17,8 @@
   makeWrapper,
   crate ? "trust-ops",
   # Build the offline binary as the dev binary (`--features dev`): the
-  # `--degraded` bypass, software cards and a threshold floor of 1. Only the
-  # dev test run and the interop check do this; it is never a shipped package.
+  # `--degraded` bypass and a threshold floor of 1. Only the dev test run,
+  # the VM tests and the lab do this; it is never a shipped package.
   dev ? false,
 }:
 let
@@ -85,8 +85,7 @@ rustPlatform.buildRustPackage {
   postInstall = lib.optionalString offline ''
     wrapProgram $out/bin/trust-ops-tier0 --prefix PATH : ${lib.makeBinPath [ gnupg ]}
   '';
-  # The functional tests of `ca` run over software cards and need the dev
-  # binary, so they run in the dev build's check. The shipped build's check
+  # Some tests need the dev binary, so they run in the dev build's check. The shipped build's check
   # runs the tests that need no dev option, including that the binary has none.
   checkFeatures = lib.optionals (offline && dev) [ "dev" ];
   dontUseCmakeConfigure = true;
