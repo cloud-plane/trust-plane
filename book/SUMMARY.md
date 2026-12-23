@@ -24,6 +24,7 @@
 - [TPM tools](development/tpm-tools.md)
 - [Tier 0 root CA ceremony](development/root-ca-ceremony.md)
 - [Tier 0 CLI (trust-ops-tier0)](development/tier0-cli.md)
+- [Tier 0 CLI audit guide](development/tier0-audit.md)
 - [Tier 1 CLI (trust-ops)](development/tier1-cli.md)
 - [OpenBao bootstrap (day-0)](development/openbao-bootstrap.md)
 - [Operator unseal (M-of-N manual)](development/operator-unseal.md)

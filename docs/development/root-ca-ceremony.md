@@ -159,7 +159,10 @@ that hardening), and rollover signing all follow the same shape (the hierarchy
 and the name constraints of what gets signed: design 4.1):
 
 1. The ticket names the exact artifact hash; it is in the transcript **before**
-   any reconstruction.
+   any reconstruction. The ticket's own sha256 goes to the custodians apart from
+   the ceremony directory, and `ca sign --ticket-sha256` takes it. Before each
+   PIN the tool prints what will be signed; a custodian who did not approve that
+   enters nothing.
 2. Quorum verified against the roster (`roster validate`); the M custodians are
    present with their cards.
 3. Per holder: export the wrapped object from the card; decrypt **on-card with

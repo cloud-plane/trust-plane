@@ -315,16 +315,17 @@ audit/<run>.jsonl                       one hash-chained file per run
 ```
 
 `ca init` writes `ca/<label>/`, which must not exist. `ca sign` finds the CA's
-record and certificate there, and writes `issued/<ticket id>/`, which must not
-exist (a ticket signs once), with the ticket and request it answered and the
+record and certificate there, uses them only when the audit files say a run made
+them, and takes the hash of the approved ticket (`--ticket-sha256`). It writes
+`issued/<ticket id>/`, which must not exist and whose id the audit must not have
+seen (a ticket signs once), with the ticket and request it answered and the
 chain a consumer needs (the certificate, its signer, the root). A sub-CA ticket
 names the CA it is for (`for_ca`): the request in `ca/<for_ca>/` must carry the
 key of that CA's record, and the certificate is also installed there as
 `ca.crt.pem`, which must not exist yet. A wrapped share is **not** part of the
 tree: the cards are the resting place of key material (design 4.1), a copy in
 git history cannot be taken back, and the record already names each share's
-hash. `ca init --share-dir DIR` keeps a copy outside the tree for a ceremony
-that wants one, and refuses a directory inside it. Audit entries name files
+hash. The tool keeps no copy off the cards. Audit entries name files
 relative to the directory, so a log carries no host path. Each run's header
 names the run before it (`prev_run`) and that run's last hash (`prev_run_head`),
 so the files form one chain and a removed run shows. Records name the build
@@ -505,7 +506,8 @@ rest in a token between ceremonies.
 
 CA shares on the custodians' cards (design 4.1 Option A′) are the **selected**
 Tier 0 custody for all three offline CAs: the ceremony tool generates each
-keypair in mlocked RAM, splits it, PGP-wraps each share to the holder's Tier 0
+keypair in RAM (not yet page-locked: the host must
+have no swap and no core dumps), splits it, PGP-wraps each share to the holder's Tier 0
 key, stages the ciphertext on their card and reconstructs only on the
 air-gapped signing machine at each ceremony — the recombined key never rests
 anywhere (design 12.4). Card-held unseal artifacts remain a **contingency**.

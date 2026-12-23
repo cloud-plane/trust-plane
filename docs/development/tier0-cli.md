@@ -11,6 +11,8 @@ step-by-step walkthrough. The custody decision and the standing ceremony rules
 are in [Tier 0 root CA ceremony](root-ca-ceremony.md) and design 4.1 and 7.6;
 the tool's design is design 12.2. The online counterpart is the
 [Tier 1 CLI](tier1-cli.md), which also defines the Tier 1 roster and its export.
+For a review of the code and its security measures see the
+[audit guide](tier0-audit.md).
 
 The binary never talks to a network. It runs on an air-gapped host, in a
 directory that holds the pinned manifest, and writes an audit file for every
@@ -31,7 +33,7 @@ ca/root/ca.crt.pem              the root certificate
 ca/<label>/ca.csr.pem           a transport or admin CA's request, until the root signs it
 ca/<label>/ca.crt.pem           its certificate, once signed
 issued/<ticket id>/             cert.crt.pem, ticket.json, request.csr.pem, chain.pem
-audit/<run>.jsonl               one hash-chained file per run (written when --actor is given)
+audit/<run>.jsonl               one hash-chained file per run
 ```
 
 `tier1/` holds exports only. The tool refuses a directory with a stray `*.json`
@@ -84,11 +86,12 @@ Changing anything in the manifest changes the pin.
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--ceremony-dir DIR`     | The directory above.                                                                                                                                |
 | `--manifest-sha256 HEX`  | The pin. Required.                                                                                                                                  |
-| `--actor NAME`           | Who runs it. Required: a run with an actor writes `audit/<…>.jsonl`.                                                                                |
+| `--actor NAME`           | Who runs it. Required: every such run writes `audit/<…>.jsonl`.                                                                                     |
 | `--env dev\|stage\|prod` | The env of the run. Required by every command except the root CA ceremonies (`ca init --ca root`, `ca sign --ca root`): the root belongs to no env. |
+| `--accept-clock-step`    | Run although the clock is behind the newest audit run. Recorded in the audit. Check the clock first.                                                |
 
-The host must be fit: no network interface up, no swap, core dumps off and
-`kernel.yama.ptrace_scope` at 2 or more. `env check` runs these checks alone.
+The host must be fit: no network interface up, no swap, core dumps off (and
+`kernel.core_pattern` not a pipe) and `kernel.yama.ptrace_scope` at 2 or more. `env check` runs these checks alone.
 Each failed check is a refusal in the shipped binary.
 
 ### Output
@@ -192,8 +195,10 @@ build refuses `write`, `read` and `clear` on them.
 Generates a CA key in RAM, splits it (Shamir, per the manifest's threshold),
 PGP-wraps each share to its holder's key, writes each wrapped share to the
 holder's PIV object, reads it back and attests it, then writes the outputs.
-Every card and object is checked first; the key is generated only when all
-checks pass.
+Every card and object is checked first, its decryption key against the
+manifest's; the key is generated only when all checks pass, and the shares are
+combined again on trial before any is written. If writing fails midway, the
+cards already written get their previous content back.
 
 The cards are asked for twice, once to check them and once to write them. In both
 rounds the holders may come in any order: the tool lists who is still missing and
@@ -212,11 +217,6 @@ trust-ops-tier0 ca init --ca root|transport|admin --ceremony-dir DIR \
 | `ca.crt.pem`     | The root's self-signed certificate (root only).                                                                                                        |
 | `ca.csr.pem`     | The CA's certificate request (transport or admin): to be signed by the root.                                                                           |
 
-`--share-dir SHARES` also keeps each wrapped share as
-`SHARES/<label>/<holder>.share.pgp` (mode 0600), for a ceremony that wants a
-copy outside the cards. The directory must be outside the ceremony directory;
-the tool refuses one inside it.
-
 ### `ca sign`
 
 Reads a quorum of shares from the cards, reconstructs the CA key in RAM (zeroized after use; pages are not locked,
@@ -227,11 +227,22 @@ and for a touch when the policy says so.
 ```sh
 trust-ops-tier0 ca sign --ca root|transport|admin --ceremony-dir DIR \
   [--env ENV] --manifest-sha256 HEX --actor NAME \
-  --csr REQUEST.csr.pem --ticket TICKET.json
+  --csr REQUEST.csr.pem --ticket TICKET.json --ticket-sha256 HEX \
+  [--audit-head HEX]
 ```
 
-The CA's record and certificate are found at `DIR/ca/<label>/ca-record.json` and
-`ca.crt.pem` (`--record` and `--ca-cert` name other files, for recovery). The
+`--ticket-sha256` is the hash of the ticket the custodians approved, brought
+apart from the ceremony directory (only a dev build's `--degraded` run may
+leave it out). Before each card is asked for, the tool prints what is about to
+be signed and the ticket's hash: a holder enters the PIN only if that is what
+was approved.
+
+`--audit-head` is the head the witnesses recorded after the last ceremony. With
+it, a tree whose runs were cut short, removed or rewritten since is refused.
+
+The CA's record and certificate are `DIR/ca/<label>/ca-record.json` and
+`ca.crt.pem`. Both must be, byte for byte, what a logged run made, and so must
+those of the root and of the CA being certified: `DIR/audit/` is required. The
 certificate goes to `DIR/issued/<ticket id>/`, which must not exist: a ticket
 signs once. It holds:
 
@@ -247,8 +258,8 @@ installed as `DIR/ca/<for_ca>/ca.crt.pem`, which must not exist yet. The CA
 needs its certificate there before it can sign.
 
 A node or operator certificate is path-validated before it is written. A ticket
-naming a host or address outside its CA's name constraints ends in an error
-(`NameConstraintViolation`), after the cards, and leaves no `issued/<ticket id>/`.
+naming a host or address outside its CA's name constraints, or a lifetime that
+ends after the CA certificate, is refused before any card is asked for.
 
 It carries critical name constraints (design 4.1). A transport CA may certify
 the names and ranges of `envs.<env>.transport_names` only. An admin CA signs
@@ -442,7 +453,8 @@ the ceremony host, with the roles of the ceremony page present.
    ```sh
    trust-ops-tier0 ca sign --ca root --ceremony-dir DIR \
      --manifest-sha256 PIN --actor officer \
-     --csr DIR/ca/prod-transport/ca.csr.pem --ticket transport-ca.ticket.json
+     --csr DIR/ca/prod-transport/ca.csr.pem --ticket transport-ca.ticket.json \
+     --ticket-sha256 APPROVED
    ```
 
    The certificate is `DIR/issued/transport-ca/cert.crt.pem`, and also the
@@ -467,7 +479,7 @@ the ceremony host, with the roles of the ceremony page present.
    ```sh
    trust-ops-tier0 ca sign --ca transport --ceremony-dir DIR --env prod \
      --manifest-sha256 PIN --actor officer \
-     --csr node.csr --ticket node.ticket.json
+     --csr node.csr --ticket node.ticket.json --ticket-sha256 APPROVED
    ```
 
    The certificate is `DIR/issued/node-bao-1/cert.crt.pem`, and
@@ -494,8 +506,8 @@ the roster and what the ceremonies made from it, in one place.
 
 - **Commit** everything in it: `tier0.json`, `tier1/`, `ca/`, `issued/`,
   `audit/`. All of it is public.
-- **Never put in it** a wrapped share (`--share-dir` refuses a directory inside
-  it), a PIN, or anything that came off a card. Ceremony and TLS material that
+- **Never put in it** a wrapped share, a PIN, or anything else that came off a
+  card. Ceremony and TLS material that
   is secret lives under `/var/lib/trust` on the hosts, not here.
 - **One commit per ceremony**, reviewed against the transcript. A roster change
   is its own commit, before the ceremony that uses it: its sha256 is the pin.
@@ -544,7 +556,10 @@ uses.
 | `--env is required`                                | The command needs an env; only the root ceremonies do not.                                                                           |
 | `a dev build refuses prod` / `refuses the root CA` | A dev build, by design. Use the shipped binary on a ceremony host.                                                                   |
 | `the certificate's subject is …, not …`            | The CA certificate was made before `ca_names` or `root_of_trust` changed, or by the other build. Make the CA again.                  |
-| `… already exists; a ticket signs once`            | `issued/<id>/` exists. Use a new ticket id.                                                                                          |
+| `… a ticket signs once`                            | `issued/<id>/` exists, or the audit says the id signed before. Use a new ticket id.                                                  |
+| `--ticket-sha256 is required` / `not the approved` | Give the hash of the approved ticket. A different hash means a different ticket: stop.                                               |
+| `does not agree with its audit`                    | `ca sign` found a record or certificate no logged run made, or a changed `audit/`. Restore from the repository.                      |
+| `the clock is not set` / `behind the newest run`   | Set the host clock. `--accept-clock-step` only when the earlier run's clock was the wrong one.                                       |
 | `… was made by a dev build`                        | A dev tree under the shipped binary, or the other way round. Rehearsals and ceremonies do not share a directory.                     |
 | `a run between them was removed or altered`        | `verify` found a hole in the audit chain: a file under `audit/` is missing or changed.                                               |
 | `no successful ca sign` / `ca init` `in audit/`    | A file of the tree that no logged run made: it did not come from the tool, or its run's audit file is gone.                          |

@@ -150,8 +150,8 @@
   stdin unseal, audit chain, certificate logins, root token retirement and a
   new one by quorum). Software client identity; the PIV-card signer is
   not built.
-- `trust-ops-tier0-offline`: passes (host-side, no VM — no network crate in the
-  offline binary's dependency closure). The binary's behaviour (pinned Tier 0
+- `trust-ops-tier0-offline`: passes (host-side, no VM — the offline binary's
+  dependency closure is exactly the reviewed list, with no network client). The binary's behaviour (pinned Tier 0
   validation with an audited header, refusals without the pin, exports or audit
   options, overlap and unknown-holder failures) and the Tier 1 export are
   covered by Rust functional tests. The shipped `trust-ops-tier0` build has no
