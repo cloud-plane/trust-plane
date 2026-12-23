@@ -3,16 +3,21 @@
 //! picks the applet, as on the real key. The serial is wired as the firmware
 //! wires it: the first four bytes of the device id, for both applets.
 //!
-//! State lives in RAM. The user presence check of the virtual platform answers
+//! State lives in RAM, or in a directory so that a card keeps its keys. The user presence check of the virtual platform answers
 //! itself, so a touch policy can be set and read but proves nothing about a
 //! person. Test only.
 
 mod dispatch;
 
+use std::io::Read;
+use std::path::Path;
+
 use iso7816::command::CommandView;
 use iso7816::{Command, Instruction, Status};
+use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::SeedableRng;
 use trussed::pipe::TrussedChannel;
-use trussed::virt::{self, Client, Runner, StoreConfig};
+use trussed::virt::{Client, Runner, StorageConfig, Store, StoreConfig, UserInterface};
 
 use crate::dispatch::{BACKENDS, Dispatch};
 
@@ -31,6 +36,42 @@ type Trussed = Client<'static, Dispatch>;
 enum Applet {
     OpenPgp,
     Piv,
+}
+
+/// The software platform of `trussed::virt`, but with a seeded random number
+/// generator: theirs starts from a constant, so every card would generate the
+/// same keys.
+struct Platform<'a> {
+    rng: ChaCha8Rng,
+    store: Store<'a>,
+    ui: UserInterface,
+}
+
+impl<'a> trussed::platform::Platform for Platform<'a> {
+    type R = ChaCha8Rng;
+    type S = Store<'a>;
+    type UI = UserInterface;
+
+    fn rng(&mut self) -> &mut Self::R {
+        &mut self.rng
+    }
+
+    fn store(&self) -> Self::S {
+        self.store
+    }
+
+    fn user_interface(&mut self) -> &mut Self::UI {
+        &mut self.ui
+    }
+}
+
+/// A generator seeded by the operating system.
+fn rng() -> Result<ChaCha8Rng, String> {
+    let mut seed = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    Ok(ChaCha8Rng::from_seed(seed))
 }
 
 pub struct VirtualCard {
@@ -131,18 +172,44 @@ impl vpicc::VSmartCard for VirtualCard {
     }
 }
 
-/// Start both applets on a card with this serial, in RAM, and hand it to `use_card`.
+/// Where the card keeps its keys and objects: files in `state`, or RAM.
+fn storage(state: Option<&Path>) -> Result<StoreConfig<'static>, String> {
+    let mut store = StoreConfig::ram();
+    if let Some(dir) = state {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        store.internal = StorageConfig::filesystem(dir.join("internal"));
+        store.external = StorageConfig::filesystem(dir.join("external"));
+    }
+    Ok(store)
+}
+
+/// Start both applets on a card with this serial and hand it to `use_card`.
+/// The card is the one kept in `state`, made there when it is new, or a fresh
+/// one in RAM.
 ///
 /// # Errors
-/// A channel to an applet cannot be set up, or whatever `use_card` returns.
+/// The state directory cannot be made, a channel to an applet cannot be set up,
+/// or whatever `use_card` returns.
 pub fn with_card<R>(
     serial: u32,
+    state: Option<&Path>,
     use_card: impl FnOnce(&mut VirtualCard) -> Result<R, String>,
 ) -> Result<R, String> {
     let mut uuid = [0u8; 16];
     uuid[..4].copy_from_slice(&serial.to_be_bytes());
 
-    virt::with_platform(StoreConfig::ram(), |platform| {
+    let rng = rng()?;
+    storage(state)?.with_store(|store| {
+        let platform = Platform {
+            rng,
+            store,
+            ui: UserInterface::new(),
+        };
         // one pair per call: a channel can be split only once
         let openpgp: &'static TrussedChannel = Box::leak(Box::new(TrussedChannel::new()));
         let piv: &'static TrussedChannel = Box::leak(Box::new(TrussedChannel::new()));

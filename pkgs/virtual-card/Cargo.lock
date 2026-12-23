@@ -1878,6 +1878,7 @@ dependencies = [
  "iso7816",
  "opcard",
  "piv-authenticator",
+ "rand_chacha",
  "trussed",
  "trussed-auth",
  "trussed-auth-backend",

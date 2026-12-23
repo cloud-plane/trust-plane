@@ -101,7 +101,7 @@
 ## Test status (TCG, no KVM)
 
 - `tpm-seal`: passes (9 subtests).
-- `virtual-card`: passes (4 `cargo test` tests, no VM; `crates/card` against
+- `virtual-card`: passes (6 `cargo test` tests, no VM; `crates/card` against
   Nitrokey's applets in process).
 - `piv-vpcd`: passes (7 subtests: `ca init` and `ca sign` on a virtual card that
   is not a YubiKey, share objects in PIV certificate objects). No real

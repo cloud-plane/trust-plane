@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use des::TdesEde3;
@@ -30,13 +31,18 @@ impl Transport for Wire {
     }
 }
 
-/// Run `test` against a fresh card.
+/// Run `test` against a fresh card in RAM.
 fn with_wire(test: impl FnOnce(Wire) + Send) {
+    with_card_in(None, test);
+}
+
+/// Run `test` against the card kept in `state`, or a fresh one in RAM.
+fn with_card_in(state: Option<&Path>, test: impl FnOnce(Wire) + Send) {
     let (request, requests) = channel::<Vec<u8>>();
     let (replies, reply) = channel();
     std::thread::scope(|scope| {
         let test = scope.spawn(move || test(Wire { request, reply }));
-        virtual_card::with_card(SERIAL, |card| {
+        virtual_card::with_card(SERIAL, state, |card| {
             for apdu in requests {
                 // no APDU is empty: that is the test's card reset
                 let reply = if apdu.is_empty() {
@@ -167,5 +173,44 @@ fn the_openpgp_policy_is_read() {
         let mut pgp = OpenPgp::select(wire).unwrap();
         assert_eq!(pgp.decryption_touch_mode().unwrap(), 0);
         assert_eq!(pgp.pin_retries().unwrap(), 3);
+    });
+}
+
+/// Random bytes from a fresh card in RAM, as its key generation would draw them.
+fn challenge() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    with_wire(|mut wire| {
+        let select = [0x00, 0xA4, 0x04, 0x00, 0x06, 0xD2, 0x76, 0, 1, 0x24, 1];
+        wire.transmit(&select).unwrap();
+        bytes = wire.transmit(&[0x00, 0x84, 0x00, 0x00, 0x20]).unwrap();
+        assert_eq!(bytes.len(), 34, "32 bytes and the status");
+    });
+    bytes
+}
+
+#[test]
+fn two_fresh_cards_draw_different_randomness() {
+    // the same bytes would mean every card generates the same keys
+    assert_ne!(challenge(), challenge());
+}
+
+#[test]
+fn the_management_key_and_objects_survive_a_restart() {
+    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join("restart");
+    let _ = std::fs::remove_dir_all(&state);
+    with_card_in(Some(&state), |mut wire| {
+        let select = [
+            0x00, 0xA4, 0x04, 0x00, 0x09, 0xA0, 0, 0, 3, 8, 0, 0, 0x10, 0,
+        ];
+        wire.transmit(&select).unwrap();
+        set_aes_key(&mut wire);
+        let mut piv = reset(Piv::select(wire).unwrap());
+        piv.authenticate(&key()).unwrap();
+        piv.put_object(&object(0), b"share").unwrap();
+    });
+    with_card_in(Some(&state), |wire| {
+        let mut piv = Piv::select(wire).unwrap();
+        assert_eq!(piv.get_object(&object(0)).unwrap(), b"share");
+        piv.authenticate(&key()).expect("the AES key is kept");
     });
 }

@@ -15,6 +15,8 @@ heapless = "0.9"
 iso7816 = "0.2"
 opcard = "1.11.0"
 piv-authenticator = { version = "0.7.1", features = ["rsa"] }
+# the version trussed's platform takes
+rand_chacha = "0.3"
 trussed = { version = "0.2", features = ["virt", "p384", "p521"] }
 trussed-auth = "0.5"
 trussed-auth-backend = "0.2"

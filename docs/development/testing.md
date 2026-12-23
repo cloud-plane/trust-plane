@@ -171,7 +171,9 @@ virtual card (`pkgs/virtual-card`).
   applets in process: PIV is selected and reports the serial; seven share-sized
   objects are written with the management key, are refused without it, and are
   read without it; the derived `5f0100` style object ids are refused by this
-  applet; the OpenPGP touch mode and PIN tries are read.
+  applet; the OpenPGP touch mode and PIN tries are read; two fresh cards draw
+  different random bytes; a card kept in a directory holds its management key
+  and objects across a restart.
 - `piv-vpcd`: a VM with the applets behind `vpcd`, and the real `pcscd`, `gpg`
   and `scdaemon`. The dev build of `trust-ops-tier0`, without `--cards`, so on
   its hardware path: `ca init` of the root and a transport CA on the card, then
