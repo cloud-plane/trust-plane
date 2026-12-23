@@ -73,11 +73,11 @@ in
   # wrapped shares. Host-side, no VM.
   trust-ops-tier0-ca = import ./trust-ops-tier0-ca.nix { inherit pkgs; };
 
-  # Spike: Tier 0 share storage and decryption on the OpenPGP applet alone,
-  # over Nitrokey's applet as a virtual card (design 4.1, 12.7).
-  openpgp-vpcd = import ./openpgp-vpcd args;
+  # `trust-ops-card` against Nitrokey's PIV and OpenPGP applets, in process
+  # (design 4.1, 12.7). Building the package runs `cargo test`. No VM.
+  virtual-card = pkgs.callPackage ../pkgs/virtual-card { };
 
-  # Spike: share objects in PIV certificate objects and decryption on the
-  # OpenPGP applet of the same virtual card (design 4.1, 12.7).
+  # The real `trust-ops-tier0` hardware path, `gpg` and `pcscd` included, on
+  # the same applets as a virtual card in a VM (design 4.1, 12.7).
   piv-vpcd = import ./piv-vpcd args;
 }

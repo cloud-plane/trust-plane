@@ -25,5 +25,9 @@ trussed-rsa-alloc = "0.5"
 trussed-staging = { version = "0.5", features = ["chunked", "wrap-key-to-file", "hpke"] }
 trussed-wrap-key-to-file = "0.3"
 vpicc = "0.1.0"
-# For `openpgp-probe` and `piv-probe`: the tool's own card code.
+# The tool's own card code, which `tests/card.rs` runs against the applets.
 trust-ops-card = { path = "../trust-ops/crates/card" }
+
+[dev-dependencies]
+# the factory management key is 3DES; `tests/card.rs` replaces it once
+des = "0.8"

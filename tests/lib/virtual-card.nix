@@ -19,8 +19,17 @@ in
   services.pcscd = {
     enable = true;
     # vpcd is not hotpluggable and installs outside `pcsc/drivers`, so it
-    # is named by its reader configuration instead of `plugins`
-    readerConfigs = [ (builtins.readFile "${pkgs.vsmartcard-vpcd}/etc/reader.conf.d/vpcd") ];
+    # is named by a reader configuration instead of `plugins`. Spelled out:
+    # reading the package's own file would build it during evaluation, which
+    # `nix flake check --no-build` cannot do
+    readerConfigs = [
+      ''
+        FRIENDLYNAME "Virtual PCD"
+        DEVICENAME   /dev/null:0x8C7B
+        LIBPATH      ${pkgs.vsmartcard-vpcd}/var/lib/pcsc/drivers/serial/libifdvpcd.so
+        CHANNELID    0x8C7B
+      ''
+    ];
   };
   # without `-x`: the virtual card's connection does not count as a client,
   # so an idle pcscd would exit under it

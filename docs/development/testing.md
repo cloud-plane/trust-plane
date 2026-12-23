@@ -163,27 +163,26 @@ that needs `--replace` or `--replace-foreign` and audits what it removed.
 request and certificate and its node certificates' issuer, and that a CA made
 before the section existed is refused.
 
-`openpgp-vpcd` and `piv-vpcd` are spikes, not tests of shipped behaviour:
-whether the Tier 0 share cards could be other than YubiKeys. A VM runs
-Nitrokey's OpenPGP (`opcard`) and PIV (`piv-authenticator`) applets on one
-virtual card (`pkgs/virtual-card`) behind `vpcd`, driven by the real `pcscd`,
-`gpg` and `scdaemon`. Both generate the holder key on the card with touch on for
-decryption, and take the share objects of seven CAs (Curve25519 holder).
+Two checks run the card code against cards other than YubiKeys (design 4.1):
+Nitrokey's OpenPGP (`opcard`) and PIV (`piv-authenticator`) applets as one
+virtual card (`pkgs/virtual-card`).
 
-- `openpgp-vpcd`: the objects packed into private use data object `0102` take
-  2116 of its 4096 bytes, are read without a PIN and written only with the admin
-  PIN, and each decrypts on the card. With RSA-4096 holders they would take
-  5224 bytes and not fit. `trust-ops-card` reads the touch mode and PIN tries.
-- `piv-vpcd`: one object each in the PIV retired certificate objects from
-  `5FC10D`, read without a PIN, written only with the management key, objects up
-  to 3052 bytes taken, each decrypting on the OpenPGP applet of the same card.
-  The factory management key is 3DES and has to be replaced by AES-256 first.
-  `trust-ops-card` as it is cannot find this card: it selects PIV by the five
-  byte prefix of the application id, the applet wants the nine bytes of
-  SP 800-73, and the test asserts that failure.
+- `virtual-card`: `cargo test`, no VM, run by CI. `crates/card` against the
+  applets in process: PIV is selected and reports the serial; seven share-sized
+  objects are written with the management key, are refused without it, and are
+  read without it; the derived `5f0100` style object ids are refused by this
+  applet; the OpenPGP touch mode and PIN tries are read.
+- `piv-vpcd`: a VM with the applets behind `vpcd`, and the real `pcscd`, `gpg`
+  and `scdaemon`. The dev build of `trust-ops-tier0`, without `--cards`, so on
+  its hardware path: `ca init` of the root and a transport CA on the card, then
+  `ca sign` decrypting the root share on it, the management key and the PIN
+  typed at the prompts. A wrong PIN signs nothing and leaves the card below the
+  manifest's minimum of PIN tries, which refuses it until the right PIN is used.
+  The test first replaces the factory 3DES management key by AES-256.
 
-The virtual card answers the touch itself, and nothing here says how a YubiKey
-behaves. CI does not run either.
+The virtual card answers the touch itself, keeps its keys in software (a
+Nitrokey 3 keeps PIV keys in a secure element) and says nothing about how a
+YubiKey behaves. No Nitrokey has been tried.
 
 The card layer (`crates/card`) is tested against an in-memory PIV card that
 checks the framing a real card checks (chaining, TLV, the mutual management-key

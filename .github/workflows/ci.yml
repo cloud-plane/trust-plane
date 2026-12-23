@@ -75,6 +75,9 @@ jobs:
         run: nix build .#checks.x86_64-linux.trust-ops-e2e
       - name: Build trust-ops (cargo test runs in the check phase)
         run: nix build .#trust-ops
+      - name: Build virtual-card (card layer against virtual applets)
+        # cargo test in the check phase (design 4.1) -- no VM.
+        run: nix build .#checks.x86_64-linux.virtual-card
       - name: shellcheck the TPM tools
         # The tools are writeShellApplication scripts (only common.sh is a
         # source file), so check the built package with the devShell's pinned

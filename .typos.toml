@@ -5,3 +5,7 @@ ratatui = "ratatui"
 # Short for "fingerprint" in shell variables and environment names.
 FPR = "FPR"
 fpr = "fpr"
+
+[default.extend-identifiers]
+# Three-key triple DES in the `des` crate.
+TdesEde3 = "TdesEde3"

@@ -101,15 +101,11 @@
 ## Test status (TCG, no KVM)
 
 - `tpm-seal`: passes (9 subtests).
-- `openpgp-vpcd`: passes (8 subtests; a spike: share storage in OpenPGP data
-  object `0102` and decryption on a virtual card). Not in CI. Open from it:
-  `decrypt_on_card` stops only `gpg-agent`, so a following call can find the
-  reader still held by the exiting `scdaemon`.
-- `piv-vpcd`: passes (6 subtests; a spike: share objects in PIV certificate
-  objects and decryption on the same virtual card). Not in CI. Open from it, for
-  cards other than YubiKeys: `trust-ops-card` must select PIV by the nine byte
-  application id; `5fc1xx` object ids are refused; the PIV serial (decimal) is
-  compared with the one `gpg` reports (hex on Nitrokey).
+- `virtual-card`: passes (4 `cargo test` tests, no VM; `crates/card` against
+  Nitrokey's applets in process).
+- `piv-vpcd`: passes (7 subtests: `ca init` and `ca sign` on a virtual card that
+  is not a YubiKey, share objects in PIV certificate objects). Not in CI's
+  VM test list. No real Nitrokey has been tried.
 - `admin-access`: passes (10 subtests).
 - `bao-cluster`: passes (12 subtests: init, EK-bound key delivery, TPM unseal
   without a human, three-voter Raft ring, lock PCR, two audit devices with a

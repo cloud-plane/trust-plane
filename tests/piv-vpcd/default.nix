@@ -1,30 +1,37 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Spike: share objects in the PIV retired certificate objects (5FC10D up), so
-# that the Tier 0 share cards need not be YubiKeys (design 4.1, 12.7). A VM with
-# Nitrokey's PIV and OpenPGP applets on one virtual card, as on the real key:
+# Tier 0 share cards that are not YubiKeys (design 4.1, 12.7): the shipped
+# hardware path of `trust-ops-tier0`, with `pcscd`, `gpg` and `scdaemon`, against
+# Nitrokey's PIV and OpenPGP applets on one virtual card behind `vpcd`.
 #
-# - PIV leaves the factory with a 3DES management key, which the tool refuses;
-#   it is replaced by AES-256;
-# - `trust-ops-card` as it is cannot find the card: it selects PIV by the five
-#   byte prefix of the application id, the applet wants the nine bytes of
-#   SP 800-73. This subtest fails once the tool is fixed;
-# - seven share objects, each in its own certificate object: writing needs the
-#   management key, reading nothing;
-# - read back from PIV, each decrypts on the OpenPGP applet of the same card.
+# - a holder key generated on the card, with touch on for decryption;
+# - `ca init` of the root and the dev transport CA stages both shares on the
+#   card, the management key typed at the prompt;
+# - `ca sign` reads the root share back and decrypts it on the card, the PIN
+#   typed at the prompt; a wrong PIN signs nothing, and the card is then below
+#   the manifest's minimum of PIN tries until the right PIN is used;
+# - `openssl` verifies the transport CA certificate against the root.
 #
-# What it cannot show: a real key, a YubiKey, or that a person touched the card.
+# The binary is the dev build, for `--degraded` and a threshold of 1; it is not
+# given `--cards`, so the cards are the real code path. What the test cannot
+# show: that a person touched the card (the virtual card answers itself), how a
+# real Nitrokey behaves (its PIV keys live in a secure element), and how a
+# YubiKey behaves. `pkgs/virtual-card` tests the card layer alone.
 { pkgs, ... }:
 pkgs.testers.runNixOSTest {
   name = "piv-vpcd";
 
-  nodes.machine = import ../lib/virtual-card.nix { inherit pkgs; };
+  nodes.machine = {
+    imports = [ (import ../lib/virtual-card.nix { inherit pkgs; }) ];
+    environment.systemPackages = [ pkgs.openssl ];
+  };
 
   testScript = ''
-    # the serial of the virtual card, c0ffee01, as PIV GET SERIAL gives it
-    serial = 0xC0FFEE01
-    # the key piv.py sets
+    import json
+
     key = "5a" * 32
+    work = "/root/t0"
+    ceremony = f"{work}/ceremony"
 
     machine.wait_for_unit("virtual-card.service")
     machine.succeed("mkdir -m 700 /root/.gnupg && echo disable-ccid > /root/.gnupg/scdaemon.conf")
@@ -36,7 +43,11 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a holder key generated on the card, touch on to decrypt"):
         machine.wait_until_succeeds("gpg --card-status", timeout=60)
-        machine.succeed("python3 -I ${../openpgp-vpcd/provision.py}")
+        status = machine.succeed("gpg --card-status --with-colons")
+        # not a YubiKey: the applet's serial is the PIV one in hex
+        assert "vendor:000f:Nitrokey:" in status, status
+        assert "serial:C0FFEE01:" in status, status
+        machine.succeed("python3 -I ${./provision.py}")
         fpr = machine.succeed(
             "gpg --with-colons --list-keys | awk -F: '/^fpr/{print $10; exit}'"
         ).strip()
@@ -44,35 +55,55 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the factory 3DES management key is replaced by AES-256"):
         release_card()
-        machine.succeed("python3 -I ${./piv.py} set-key")
+        machine.succeed(f"python3 -I ${./set-key.py} {key}")
 
-    with subtest("trust-ops-card cannot select this PIV applet yet"):
-        out = machine.fail(f"piv-probe {serial} {key} 2>&1")
-        assert f'NoSuchCard("{serial}")' in out, out
+    machine.succeed(f"bash ${./ceremony.sh} /root/holder.asc {fpr} {work}")
+    pin = machine.succeed(f"sha256sum {ceremony}/tier0.json").split()[0]
 
-    with subtest("the share objects ca init writes, seven CAs' worth"):
-        machine.succeed(f"bash ${../openpgp-vpcd/ceremony.sh} /root/holder.asc {fpr} /root/t0")
-        written = machine.succeed("ls /root/t0/cards/T0-1/objects/*").split()
-        assert len(written) == 5, written
-        # prod transport and admin: copies of the stage objects, as a dev build
-        # refuses prod
-        objects = written + [written[2], written[4]]
+    def tier0(command, secrets):
+        return (
+            f"TRUST_OPS_SIMULATED_ROOT_OK=1 {secrets} python3 -I ${./answer.py}"
+            f" trust-ops-tier0 ca {command} --env dev --ceremony-dir {ceremony}"
+            f" --manifest-sha256 {pin} --degraded --actor ci 2>&1"
+        )
 
-    with subtest("one certificate object each: anyone reads, the key writes"):
+    with subtest("ca init stages the shares on the card"):
+        for ca in ["root", "transport"]:
+            out = machine.succeed(tier0(f"init --ca {ca}", f"MGMT_KEY={key}"))
+            assert "PIV management key of card 3237998081" in out, out
+
+    csr = f"{ceremony}/ca/dev-transport/ca.csr.pem"
+    ticket = {
+        "id": "dev-transport-1", "ca": "root", "env": "dev", "profile": "sub-ca",
+        "subject_cn": "example dev-transport CA", "ttl_days": 90,
+        "for_ca": "dev-transport",
+        "csr_sha256": machine.succeed(f"sha256sum {csr}").split()[0],
+    }
+    machine.succeed(f"echo '{json.dumps(ticket)}' > {work}/ticket.json")
+    sign = f"sign --ca root --csr {csr} --ticket {work}/ticket.json"
+    installed = f"{ceremony}/ca/dev-transport/ca.crt.pem"
+
+    with subtest("a wrong PIN signs nothing"):
+        out = machine.fail(tier0(sign, "PIN=000000"))
+        assert "OpenPGP PIN of card 3237998081" in out, out
+        machine.fail(f"test -e {installed}")
+
+    with subtest("a card short of a PIN try is refused before the PIN"):
+        out = machine.fail(tier0(sign, "PIN=123456"))
+        assert "2 PIN tries left" in out, out
+        assert "OpenPGP PIN of card" not in out, out
+
+    with subtest("the right PIN, used once, restores the tries"):
         release_card()
-        machine.log(machine.succeed("python3 -I ${./piv.py} limits"))
-        machine.log(machine.succeed(f"python3 -I ${./piv.py} write {' '.join(objects)}"))
-        machine.succeed("mkdir /root/back")
-        machine.succeed("python3 -I ${./piv.py} read /root/back 7")
-        for i, path in enumerate(objects):
-            machine.succeed(f"cmp {path} /root/back/{i}")
+        machine.succeed(
+            f"echo x | gpg --batch --trust-model always -r {fpr} --encrypt"
+            " | gpg --batch --pinentry-mode loopback --passphrase 123456 --decrypt"
+        )
+        release_card()
 
-    with subtest("every share decrypts on the OpenPGP applet of the same card"):
-        for i in range(len(objects)):
-            machine.succeed(
-                f"tail -n +2 /root/back/{i} | gpg --batch --pinentry-mode loopback"
-                f" --passphrase 123456 --decrypt > /root/back/{i}.plain"
-            )
-            machine.succeed(f"head -c4 /root/back/{i}.plain | grep -qx TPS1")
+    with subtest("ca sign decrypts the root share on the card"):
+        out = machine.succeed(tier0(sign, "PIN=123456"))
+        assert "OpenPGP PIN of card 3237998081" in out, out
+        machine.succeed(f"openssl verify -CAfile {ceremony}/ca/root/ca.crt.pem {installed}")
   '';
 }

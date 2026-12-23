@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Test-only: Nitrokey's OpenPGP and PIV applets on one virtual card behind
-# `vpcd`, and probes that read it with `trust-ops-card`. Not part of any host or
-# release.
+# `vpcd`. Building it runs `cargo test`: `trust-ops-card` against the applets.
+# Not part of any host or release.
 {
   lib,
   rustPlatform,
@@ -14,7 +14,7 @@ rustPlatform.buildRustPackage {
   pname = "virtual-card";
   version = "0.1.0";
 
-  # the probe uses the card crate of the trust-ops workspace
+  # the tests use the card crate of the trust-ops workspace
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
