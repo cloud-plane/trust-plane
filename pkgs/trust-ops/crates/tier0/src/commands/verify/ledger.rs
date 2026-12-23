@@ -1,80 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The audit files of a ceremony directory (design 12.3): each hash chain
-//! intact, the files forming one chain, and what they say was made matching
-//! what the tree holds, both ways.
+//! What the audit says was made (design 12.3), matched against what the tree
+//! holds, both ways; and the part of that which `ca sign` asks before it uses
+//! anything of the tree ([`vouch`]).
 //!
 //! A chain cannot show that its own end was cut off, so the head of the newest
-//! run is compared with the one the witnesses recorded (`--audit-head`).
+//! run is compared with the one the witnesses recorded (`--audit-head`). Nor
+//! is the chain signed: whoever can rewrite every file can rewrite it, and
+//! only that recorded head tells them apart.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
-use trust_ops_core::audit::{self, Sha256Hex};
+use trust_ops_core::audit::Sha256Hex;
+use trust_ops_core::roster::tier0::CaKind;
 
-use super::{Findings, der, files, read};
-use crate::ca::record::BUILD;
+use super::{Findings, der, read};
+use crate::ca::record::{BUILD, CaRecordFile};
+use crate::commands::audit_log::{Runs, read_runs};
+use crate::commands::entries::{CaMade, CaSigned};
 use crate::commands::session::{AUDIT_DIR, MANIFEST_FILE};
 
-/// A `ca init` that succeeded.
-struct Made {
-    /// Its place among all entries of all runs.
-    at: usize,
-    /// sha256 of the CA's public key.
-    public_key_sha256: String,
-}
-
-/// A `ca sign` that succeeded.
-struct Signed {
-    /// Its place among all entries of all runs.
-    at: usize,
-    /// The CA that signed.
-    by: String,
-    /// The ticket id, which names `issued/<id>/`.
-    ticket: String,
-    /// sha256 of the certificate.
-    certificate_sha256: String,
-    /// The CA whose certificate this is, for a sub-CA's.
-    for_ca: Option<String>,
-}
-
-/// What the runs say was made, in order.
+/// What the runs say was made, in order. Positions count all entries of all
+/// runs.
 #[derive(Default)]
 pub(super) struct Ledger {
     /// The newest `ca init` of each CA, by label.
-    made: BTreeMap<String, Made>,
-    /// Every issuance.
-    signed: Vec<Signed>,
+    made: BTreeMap<String, (usize, CaMade)>,
+    /// Every issuance, with the label of its signer.
+    signed: Vec<(usize, String, CaSigned)>,
 }
 
 impl Ledger {
-    /// Take one audit entry.
-    fn take(&mut self, at: usize, entry: &Value) {
-        if entry["outcome"] != "ok" {
-            return;
-        }
-        let text = |key: &str| entry["detail"][key].as_str().map(str::to_owned);
-        let target = entry["target"].as_str().unwrap_or("").to_owned();
-        match entry["action"].as_str() {
-            Some("ca_init") => {
-                let public_key_sha256 = text("public_key_sha256").unwrap_or_default();
-                self.made.insert(
-                    target,
-                    Made {
-                        at,
-                        public_key_sha256,
-                    },
-                );
+    /// Read every successful `ca init` and `ca sign` of `runs`.
+    fn of(runs: &Runs, problems: &mut Vec<String>) -> Self {
+        let mut ledger = Self::default();
+        let entries = runs
+            .runs
+            .iter()
+            .flat_map(|r| r.entries.iter().map(move |e| (r, e)));
+        for (at, (run, entry)) in entries.enumerate() {
+            if entry["outcome"] != "ok" {
+                continue;
             }
-            Some("ca_sign") => self.signed.push(Signed {
-                at,
-                by: target,
-                ticket: text("ticket").unwrap_or_default(),
-                certificate_sha256: text("certificate_sha256").unwrap_or_default(),
-                for_ca: text("for_ca"),
-            }),
-            _ => {}
+            let label = entry["target"].as_str().unwrap_or("").to_owned();
+            let read = match entry["action"].as_str() {
+                Some("ca_init") => CaMade::read(entry).map(|made| {
+                    ledger.made.insert(label, (at, made));
+                }),
+                Some("ca_sign") => CaSigned::read(entry).map(|signed| {
+                    ledger.signed.push((at, label, signed));
+                }),
+                _ => continue,
+            };
+            if read.is_none() {
+                problems.push(format!(
+                    "{}.jsonl: a ca entry lacks what it should say",
+                    run.stem
+                ));
+            }
         }
+        ledger
     }
 
     /// Whether the log says the CA was made.
@@ -82,18 +67,41 @@ impl Ledger {
         self.made.contains_key(label)
     }
 
+    /// Whether the log says `ticket` signed something.
+    fn used(&self, ticket: &str) -> bool {
+        self.signed.iter().any(|(_, _, s)| s.ticket == ticket)
+    }
+
     /// Whether something later in the log accounts for an issuance no longer in
-    /// the tree: its signer or its subject made anew, the subject's certificate
-    /// signed again, or the ticket used again.
-    fn superseded(&self, s: &Signed) -> bool {
-        let remade = |label: &str| self.made.get(label).is_some_and(|m| m.at > s.at);
-        remade(&s.by)
-            || s.for_ca.as_deref().is_some_and(remade)
-            || self.signed.iter().any(|later| {
-                later.at > s.at
-                    && (later.ticket == s.ticket
-                        || (s.for_ca.is_some() && later.for_ca == s.for_ca))
-            })
+    /// the tree: its signer or its subject made anew, or the subject's
+    /// certificate signed again.
+    fn superseded(&self, at: usize, by: &str, signed: &CaSigned) -> bool {
+        let remade = |label: &str| self.made.get(label).is_some_and(|(m, _)| *m > at);
+        remade(by)
+            || signed.for_ca.as_deref().is_some_and(remade)
+            || (signed.for_ca.is_some()
+                && self
+                    .signed
+                    .iter()
+                    .any(|(later, _, s)| *later > at && s.for_ca == signed.for_ca))
+    }
+
+    /// One ticket, one certificate: a second use of an id would hide the first.
+    fn reused_tickets(&self) -> Vec<String> {
+        let mut first: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (_, _, s) in &self.signed {
+            let before = first
+                .entry(&s.ticket)
+                .or_insert(s.certificate_sha256.as_str());
+            if *before != s.certificate_sha256 {
+                out.push(format!(
+                    "ticket {} signed two certificates: {AUDIT_DIR}/ records both",
+                    s.ticket
+                ));
+            }
+        }
+        out
     }
 
     /// The tree holds what the log made, and nothing else.
@@ -104,7 +112,7 @@ impl Ledger {
         issued: &[String],
         f: &mut Findings,
     ) {
-        for (label, made) in &self.made {
+        for (label, (_, made)) in &self.made {
             if !cas.contains(label) {
                 f.error(format!(
                     "ca/{label}/ is missing: {AUDIT_DIR}/ says it was made (key sha256 {})",
@@ -113,7 +121,9 @@ impl Ledger {
             }
         }
         for label in cas {
-            self.check_ca(dir, label, f);
+            for problem in self.check_ca(dir, label) {
+                f.error(problem);
+            }
         }
         for id in issued {
             // an unreadable certificate is already reported
@@ -124,144 +134,166 @@ impl Ledger {
             if !self
                 .signed
                 .iter()
-                .any(|s| &s.ticket == id && s.certificate_sha256 == digest.as_str())
+                .any(|(_, _, s)| &s.ticket == id && s.certificate_sha256 == digest.as_str())
             {
                 f.error(format!(
                     "issued/{id}/: no successful ca sign in {AUDIT_DIR}/ made this certificate"
                 ));
             }
         }
-        for s in &self.signed {
-            if !issued.contains(&s.ticket) && !self.superseded(s) {
+        for (at, by, s) in &self.signed {
+            if !issued.contains(&s.ticket) && !self.superseded(*at, by, s) {
                 f.error(format!(
-                    "issued/{}/ is missing: {AUDIT_DIR}/ says {} signed it",
-                    s.ticket, s.by
+                    "issued/{}/ is missing: {AUDIT_DIR}/ says {by} signed it",
+                    s.ticket
                 ));
             }
         }
     }
 
-    /// One CA of the tree: its key, and a sub-CA's certificate.
-    fn check_ca(&self, dir: &Path, label: &str, f: &mut Findings) {
-        let Some(record) = read(dir, &format!("ca/{label}/ca-record.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            return;
+    /// One CA of the tree: its record, its key and its certificate are what a
+    /// run made.
+    fn check_ca(&self, dir: &Path, label: &str) -> Vec<String> {
+        let rel = format!("ca/{label}/ca-record.json");
+        let Ok(text) = read(dir, &rel) else {
+            return vec![format!("{rel}: missing or unreadable")];
         };
-        let made = self.made.get(label).is_some_and(|m| {
-            record["public_key_sha256"].as_str() == Some(m.public_key_sha256.as_str())
-        });
-        if !made {
-            f.error(format!(
+        let Some((_, made)) = self.made.get(label).filter(|(_, m)| {
+            CaRecordFile::parse(&text).is_ok_and(|r| r.public_key_sha256 == m.public_key_sha256)
+        }) else {
+            return vec![format!(
                 "ca/{label}/: no successful ca init in {AUDIT_DIR}/ made this key"
-            ));
-        }
-        // the root signs its own certificate, in `ca init`
-        if label == "root" {
-            return;
+            )];
+        };
+        let mut out = Vec::new();
+        if Sha256Hex::of(text.as_bytes()).as_str() != made.record_sha256 {
+            out.push(format!("{rel}: not the record ca init wrote"));
         }
         let rel = format!("ca/{label}/ca.crt.pem");
         let Ok(cert) = der(dir, &rel, "CERTIFICATE") else {
-            return;
+            return out;
         };
         let digest = Sha256Hex::of(&cert);
-        if !self
-            .signed
-            .iter()
-            .any(|s| s.for_ca.as_deref() == Some(label) && s.certificate_sha256 == digest.as_str())
-        {
-            f.error(format!(
-                "{rel}: no successful ca sign in {AUDIT_DIR}/ made it"
+        // the root signs its own certificate, in `ca init`
+        let logged = if label == "root" {
+            made.certificate_sha256.as_deref() == Some(digest.as_str())
+        } else {
+            self.signed.iter().any(|(_, _, s)| {
+                s.for_ca.as_deref() == Some(label) && s.certificate_sha256 == digest.as_str()
+            })
+        };
+        if !logged {
+            out.push(format!(
+                "{rel}: no successful {} in {AUDIT_DIR}/ made it",
+                if label == "root" {
+                    "ca init"
+                } else {
+                    "ca sign"
+                }
+            ));
+        }
+        out
+    }
+}
+
+/// What is wrong with the runs themselves: their chains, and their build.
+fn run_problems(runs: &Runs) -> Vec<String> {
+    let mut out: Vec<String> = runs
+        .problems
+        .iter()
+        .map(|p| format!("{AUDIT_DIR}/{p}"))
+        .collect();
+    for run in &runs.runs {
+        let dev = run
+            .entries
+            .first()
+            .and_then(|e| e["detail"]["dev_build"].as_bool())
+            .unwrap_or(false);
+        if dev != (BUILD == "dev") {
+            out.push(format!(
+                "{AUDIT_DIR}/{}.jsonl was written by a {} build",
+                run.stem,
+                if dev { "dev" } else { "prod" }
             ));
         }
     }
+    out
 }
 
-/// One run's file, verified.
-struct Run {
-    /// Time of its header.
-    ts: u64,
-    /// File name without `.jsonl`.
-    stem: String,
-    /// Hash of its last entry.
-    head: String,
-    /// Its entries, the header first.
-    entries: Vec<Value>,
-}
-
-/// Each chain intact, the runs linked in time order, and the newest ending in
-/// `head`. Returns what the runs say was made.
-pub(super) fn audit_runs(dir: &Path, head: Option<&str>, f: &mut Findings) -> Ledger {
-    let mut runs: Vec<Run> = Vec::new();
-    for name in files(dir, AUDIT_DIR) {
-        let Some(stem) = name.strip_suffix(".jsonl") else {
-            continue;
-        };
-        let rel = format!("{AUDIT_DIR}/{name}");
-        let report = match audit::verify(&dir.join(&rel), None) {
-            Ok(r) => r,
-            Err(e) => {
-                f.error(format!("{rel}: {e}"));
-                continue;
-            }
-        };
-        let Ok(text) = read(dir, &rel) else { continue };
-        let entries: Vec<Value> = text
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
-        runs.push(Run {
-            ts: entries.first().and_then(|e| e["ts"].as_u64()).unwrap_or(0),
-            stem: stem.to_owned(),
-            head: report.head,
-            entries,
-        });
+/// Before `ca sign` uses the tree: the audit is one unbroken chain, a logged
+/// run made each of `cas` (the record, the key and the certificate as they
+/// are now), and `ticket` has signed nothing.
+///
+/// It asks about the CAs this signature rests on, not the whole tree, so that
+/// an old issuance the manifest no longer allows cannot stop the signature
+/// that would replace it.
+pub(crate) fn vouch(
+    dir: &Path,
+    cas: &[CaKind],
+    ticket: &str,
+    head: Option<&str>,
+) -> Result<(), String> {
+    let runs = read_runs(&dir.join(AUDIT_DIR));
+    let mut problems = run_problems(&runs);
+    // the newest run is the one asking; its header names the run before it
+    if let Some(want) = head {
+        let have = runs
+            .tip()
+            .and_then(|r| r.header("prev_run_head"))
+            .unwrap_or("nothing");
+        if !have.eq_ignore_ascii_case(want) {
+            problems.push(format!(
+                "the run before this one ends in {have}, not the recorded head {want}"
+            ));
+        }
     }
-    runs.sort_by(|a, b| (a.ts, &a.stem).cmp(&(b.ts, &b.stem)));
-    f.runs = runs.len();
-    links(&runs, f);
-    newest(dir, runs.last(), head, f);
+    let ledger = Ledger::of(&runs, &mut problems);
+    for ca in cas {
+        problems.extend(ledger.check_ca(dir, &ca.label()));
+    }
+    if ledger.used(ticket) {
+        problems.push(format!(
+            "ticket {ticket} already signed a certificate; a ticket signs once"
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the ceremony directory does not agree with its audit: {}",
+            problems.join("; ")
+        ))
+    }
+}
 
-    let mut ledger = Ledger::default();
-    for (at, entry) in runs.iter().flat_map(|r| &r.entries).enumerate() {
-        ledger.take(at, entry);
+/// Each chain intact, the runs linked, and the newest ending in `head`.
+/// Returns what the runs say was made.
+pub(super) fn audit_runs(dir: &Path, head: Option<&str>, f: &mut Findings) -> Ledger {
+    let runs = read_runs(&dir.join(AUDIT_DIR));
+    f.runs = runs.runs.len();
+    for problem in run_problems(&runs) {
+        f.error(problem);
+    }
+    for run in runs.runs.iter().filter(|r| r.unfinished) {
+        f.notes.push(format!(
+            "{AUDIT_DIR}/{}.jsonl ends in an unfinished line: a run was interrupted",
+            run.stem
+        ));
+    }
+    newest(dir, &runs, head, f);
+    let mut problems = Vec::new();
+    let ledger = Ledger::of(&runs, &mut problems);
+    problems.extend(ledger.reused_tickets());
+    for problem in problems {
+        f.error(problem);
     }
     ledger
 }
 
-/// Each run names the one before it, and every run is of this build.
-fn links(runs: &[Run], f: &mut Findings) {
-    let mut before: Option<&Run> = None;
-    for run in runs {
-        let detail = run.entries.first().map_or(&Value::Null, |e| &e["detail"]);
-        let prev = detail["prev_run"].as_str().unwrap_or("");
-        let prev_head = detail["prev_run_head"].as_str().unwrap_or("");
-        let stem = &run.stem;
-        match before {
-            None if prev != "none" => f.error(format!(
-                "{AUDIT_DIR}/{stem}.jsonl follows {prev}, which is not in the tree: an earlier run was removed"
-            )),
-            Some(b) if prev != b.stem || prev_head != b.head => f.error(format!(
-                "{AUDIT_DIR}/{stem}.jsonl does not follow {}: a run between them was removed or altered",
-                b.stem
-            )),
-            _ => {}
-        }
-        let dev = detail["dev_build"].as_bool().unwrap_or(false);
-        if dev != (BUILD == "dev") {
-            f.error(format!(
-                "{AUDIT_DIR}/{stem}.jsonl was written by a {} build",
-                if dev { "dev" } else { "prod" }
-            ));
-        }
-        before = Some(run);
-    }
-}
-
 /// The newest run: its end against the recorded head, and its manifest against
 /// the one in the tree.
-fn newest(dir: &Path, run: Option<&Run>, head: Option<&str>, f: &mut Findings) {
+fn newest(dir: &Path, runs: &Runs, head: Option<&str>, f: &mut Findings) {
+    let run = runs.tip();
     f.head = run.map(|r| r.head.clone());
     match head {
         Some(want)
@@ -283,11 +315,7 @@ fn newest(dir: &Path, run: Option<&Run>, head: Option<&str>, f: &mut Findings) {
         )),
     }
     let Some(run) = run else { return };
-    let want = run
-        .entries
-        .first()
-        .and_then(|e| e["detail"]["tier0_sha256"].as_str())
-        .unwrap_or("");
+    let want = run.header("tier0_sha256").unwrap_or("");
     let have = std::fs::read_to_string(dir.join(MANIFEST_FILE))
         .map(|t| Sha256Hex::of(t.as_bytes()))
         .ok();

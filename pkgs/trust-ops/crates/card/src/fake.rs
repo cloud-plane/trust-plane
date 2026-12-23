@@ -28,6 +28,8 @@ pub struct FakePiv {
     openpgp: bool,
     uif: Option<u8>,
     pw_status: Vec<u8>,
+    /// The decryption key's fingerprint, all zero for no key.
+    decryption_fpr: [u8; 20],
     /// The slot 9a key, its PIN and the PIN state.
     auth: Option<AuthKey>,
 }
@@ -57,6 +59,7 @@ impl FakePiv {
             openpgp: false,
             uif: Some(0),
             pw_status: vec![1, 127, 127, 127, 3, 0, 3],
+            decryption_fpr: [0; 20],
             auth: None,
         }
     }
@@ -105,6 +108,11 @@ impl FakePiv {
     pub fn set_openpgp(&mut self, uif: u8, pin_retries: u8) {
         self.uif = Some(uif);
         self.pw_status[4] = pin_retries;
+    }
+
+    /// The fingerprint the applet reports for its decryption key.
+    pub fn set_decryption_fingerprint(&mut self, fingerprint: [u8; 20]) {
+        self.decryption_fpr = fingerprint;
     }
 
     /// An applet that has no user-interaction flag object.
@@ -174,6 +182,14 @@ impl FakePiv {
                     None => vec![0x6A, 0x88],
                 },
                 (0x00, 0xC4) => self.reply(self.pw_status.clone()),
+                (0x00, 0x6E) => {
+                    let mut fingerprints = vec![0u8; 60];
+                    fingerprints[20..40].copy_from_slice(&self.decryption_fpr);
+                    // 6E { 73 { C5 <60 bytes> } }
+                    let mut data = vec![0x6E, 0x40, 0x73, 0x3E, 0xC5, 0x3C];
+                    data.extend(fingerprints);
+                    self.reply(data)
+                }
                 _ => vec![0x6A, 0x88],
             },
             0xF8 => self.reply(self.serial.to_be_bytes().to_vec()),

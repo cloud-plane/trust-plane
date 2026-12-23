@@ -32,6 +32,18 @@ pub enum Error {
     /// Another program holds the card (a running `scdaemon`, a second tool).
     #[error("pc/sc: the card is held by another program")]
     Busy,
+    /// The card looked for is not in any free reader, and some readers are
+    /// held by another program.
+    #[error(
+        "pc/sc: card {serial} not found, and another program holds {readers} (stop \
+         gpg-agent/scdaemon or any other card user, then retry)"
+    )]
+    Held {
+        /// The serial looked for.
+        serial: String,
+        /// The held readers' names.
+        readers: String,
+    },
     /// No inserted card has this serial.
     #[error("no inserted card has serial {0}")]
     NoSuchCard(String),

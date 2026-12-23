@@ -35,28 +35,26 @@ def nothing_issued(lab, ticket_id):
     assert not (lab.ceremony / "issued" / ticket_id).exists(), f"{ticket_id} was issued"
 
 
-def root_signs(lab, name="again", run_env=None, csr=None, record=None, ca_cert=None, **fields):
+def root_signs(lab, name="again", run_env=None, csr=None, **fields):
     """The arguments of another signing of the transport CA's request by the root."""
     csr = csr or lab.transport_csr
-    paths = {k: v for k, v in (("record", record), ("ca_cert", ca_cert)) if v}
     # the transport CA has its certificate already, which is refused first
     (lab.ceremony / "ca/dev-transport/ca.crt.pem").unlink(missing_ok=True)
-    return lab.sign_args("root", csr, lab.ticket(name, csr, **fields), env=run_env, **paths)
+    return lab.sign_args("root", csr, lab.ticket(name, csr, **fields), env=run_env)
 
 
-def transport_signs(lab, name="node-2", csr=None, env="dev", record=None, **fields):
+def transport_signs(lab, name="node-2", csr=None, env="dev", **fields):
     csr = csr or request(lab.home, name, "bao-1")
-    paths = {"record": record} if record else {}
-    return lab.sign_args("transport", csr, lab.node_ticket(name, csr, **fields), env=env, **paths)
+    return lab.sign_args("transport", csr, lab.node_ticket(name, csr, **fields), env=env)
 
 
-def forged_record(lab, label, **changes):
-    record = json.loads((lab.ceremony / "ca" / label / "ca-record.json").read_text())
+def forge_record(lab, label, **changes):
+    """Change the record in the tree, as someone who can write it would."""
+    path = lab.ceremony / "ca" / label / "ca-record.json"
+    record = json.loads(path.read_text())
     for field, value in changes.items():
         record[field] = value
-    path = lab.home / "forged-record.json"
     path.write_text(json.dumps(record))
-    return path
 
 
 # what the ceremony left behind
@@ -101,7 +99,6 @@ def throwaway_gpg():
 def the_wrapped_shares_are_for_their_holders_only(lab):
     for name in CUSTODIANS:
         share = lab.home / "shares/root" / f"{name}.share.pgp"
-        assert share.stat().st_mode & 0o777 == 0o600, "custody material is private"
         person = json.loads((lab.state / "public" / f"{name}.json").read_text())
         with throwaway_gpg() as gpg:
             keys = subprocess.run(
@@ -255,16 +252,16 @@ def verify_finds_what_was_changed_or_removed(lab):
 
     cases = [
         (damage, node),
-        (newline, "not the request the ticket names"),
+        (newline, "not the one the ticket names"),
         (alter("ca/root/ca-record.json", '"threshold": 2', '"threshold": 1'), "threshold"),
-        (drop_a_run, "removed or altered"),
+        (drop_a_run, "not the run before it"),
         (edit_a_line, "audit/"),
         *[
             (alter(f"{node}/ticket.json", '"ca": "dev-transport"', f'"ca": "{s}"'), "not a CA of this tree that verified")
             for s in ("../ca/dev-transport", "dev-nowhere")
         ],
         *[(reissue(f, v), node) for f, v in (("ttl_days", 30), ("san", ["evil.example.test"]), ("profile", "operator"))],
-        (cut_chain, "the root is not third"),
+        (cut_chain, "not exactly the certificate, its signer and the root"),
         (lambda tree: (tree / "ca/root/ca.crt.pem").unlink(), "ca/root/ca.crt.pem is missing"),
     ]
     saved = lab.home / "saved-tree"
@@ -280,14 +277,30 @@ def verify_finds_what_was_changed_or_removed(lab):
 
 
 def a_record_that_disagrees_with_the_roster_is_refused(lab):
-    holders = json.loads((lab.ceremony / "ca/root/ca-record.json").read_text())["holders"]
-    swapped = [holders[0] | {"name": "t0-2"}, *holders[1:]]
-    for changes, says in (
-        ({"threshold": 1}, "threshold"),
-        ({"ca": "dev-transport"}, "not root"),
-        ({"holders": swapped}, "differs from the roster"),
+    # the manifest moves on and the record no longer says what it asks for
+    for change, says in (
+        (lambda m: m["root"].update(threshold=3), "threshold"),
+        (lambda m: m["root"]["holders"].reverse(), "differs from the roster"),
     ):
-        refused(lab, root_signs(lab, record=forged_record(lab, "root", **changes)), says)
+        saved = (lab.ceremony / "tier0.json").read_text()
+        lab.edit_manifest(change)
+        refused(lab, root_signs(lab), says)
+        (lab.ceremony / "tier0.json").write_text(saved)
+    nothing_issued(lab, "again")
+
+
+def a_record_the_tree_was_given_is_refused(lab):
+    args = root_signs(lab)
+    path = lab.ceremony / "ca/root/ca-record.json"
+    record = path.read_text()
+    holders = json.loads(record)["holders"]
+    swapped = [holders[0] | {"name": "t0-2"}, *holders[1:]]
+    for changes in ({"threshold": 1}, {"ca": "dev-transport"}, {"holders": swapped}):
+        forge_record(lab, "root", **changes)
+        refused(lab, args, "not the record ca init wrote")
+        path.write_text(record)
+    forge_record(lab, "root", public_key_sha256="0" * 64)
+    refused(lab, args, "made this key")
     nothing_issued(lab, "again")
 
 
@@ -329,21 +342,23 @@ def a_request_without_proof_of_possession_or_the_tickets_names_is_refused(lab):
 
 
 def the_certificate_must_be_the_signing_cas_own(lab):
-    transport = lab.issued("base")
-    refused(lab, root_signs(lab, ca_cert=transport), "not CN=trust-lab Root CA")
+    args = root_signs(lab)
+    root = lab.ceremony / "ca/root/ca.crt.pem"
     openssl(
         "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-384", "-nodes", "-sha384", "-days", "1",
         "-subj", "/C=DE/O=Example Corp/OU=Platform Security/CN=trust-lab Root CA (DEV)",
         "-addext", "basicConstraints=critical,CA:TRUE,pathlen:2", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
         "-keyout", "other.key", "-out", "other.crt", cwd=lab.home,
     )  # fmt: skip
-    refused(lab, root_signs(lab, ca_cert=lab.home / "other.crt"), "not for the recorded CA key")
+    for other in (lab.issued("base"), lab.home / "other.crt"):
+        root.write_bytes(other.read_bytes())
+        refused(lab, args, "no successful ca init in audit/ made it")
     nothing_issued(lab, "again")
 
 
 def a_ticket_signs_once(lab):
     before = lab.issued("base").read_bytes()
-    refused(lab, root_signs(lab, name="base"), "already exists")
+    refused(lab, root_signs(lab, name="base"), "already signed")
     assert lab.issued("base").read_bytes() == before
 
 
@@ -354,12 +369,13 @@ def a_ca_keeps_the_certificate_it_has(lab):
 
 
 def a_transport_record_is_valid_in_its_own_env_only(lab):
+    stage = lab.ceremony / "ca/stage-transport"
+    shutil.copytree(lab.ceremony / "ca/dev-transport", stage)
     csr = request(lab.home, "s", "bao-1")
-    args = lab.sign_args("transport", csr, lab.node_ticket("s", csr, env="stage"), env="stage",
-                         record=lab.ceremony / "ca/dev-transport/ca-record.json", ca_cert=lab.issued("base"))  # fmt: skip
-    refused(lab, args, "the record is for dev-transport, not stage-transport")
-    record = forged_record(lab, "dev-transport", env="stage")
-    refused(lab, transport_signs(lab, record=record), "the record is for env stage, not dev")
+    args = lab.sign_args("transport", csr, lab.node_ticket("s", csr, env="stage"), env="stage")
+    refused(lab, args, "ca/stage-transport/: no successful ca init")
+    forge_record(lab, "dev-transport", env="stage")
+    refused(lab, transport_signs(lab), "not the record ca init wrote")
     nothing_issued(lab, "node-2")
     nothing_issued(lab, "s")
 
@@ -443,9 +459,9 @@ def a_manifest_without_transport_names_gets_no_transport_ca(lab):
 
 def ca_init_refuses_what_the_manifest_does_not_allow(lab):
     fresh = lab.fresh()
-    refused(lab, ["ca", "init", "--ca", "admin", "--env", "stage"], "no admin CA", ceremony=fresh)
+    refused(lab, ["ca", "init", "--ca", "admin", "--env", "stage"], "defines no stage-admin CA", ceremony=fresh)
     refused(lab, ["ca", "init", "--ca", "transport"], "--env is required", ceremony=fresh)
-    refused(lab, ["ca", "init", "--ca", "root"], "--actor is required", ceremony=fresh, actor=None)
+    refused(lab, ["ca", "init", "--ca", "root"], "--actor <ACTOR>", ceremony=fresh, actor=None)
     layered = lab.fresh(lambda m: m["envs"]["dev"]["transport"].update(passphrase_layer=True))
     refused(lab, ["ca", "init", "--ca", "transport", "--env", "dev"], "passphrase_layer", ceremony=layered)
     for directory in (fresh, layered):
@@ -489,6 +505,7 @@ CHECKS = [
     verify_holds_the_tree_to_its_audit,
     verify_finds_what_was_changed_or_removed,
     a_record_that_disagrees_with_the_roster_is_refused,
+    a_record_the_tree_was_given_is_refused,
     a_ticket_that_does_not_match_the_request_or_the_signer_is_refused,
     a_request_without_proof_of_possession_or_the_tickets_names_is_refused,
     the_certificate_must_be_the_signing_cas_own,

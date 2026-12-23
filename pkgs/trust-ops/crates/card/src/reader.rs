@@ -97,16 +97,12 @@ fn while_busy<T>(
 /// # Errors
 /// [`Error::NoSuchCard`] when no inserted card has that serial.
 pub fn find_by_serial(serial: &str) -> Result<(Reader, Piv<Box<dyn Transport>>), Error> {
-    // `look` reports a held reader as `Pcsc`, naming it
     while_busy(
         BUSY_WAIT,
         || look_for(serial),
-        |e| matches!(e, Error::Pcsc(m) if m.contains(HELD)),
+        |e| matches!(e, Error::Held { .. }),
     )
 }
-
-/// Part of the message for a reader another program holds.
-const HELD: &str = "another program holds";
 
 fn look_for(serial: &str) -> Result<(Reader, Piv<Box<dyn Transport>>), Error> {
     let mut busy = Vec::new();
@@ -129,11 +125,10 @@ fn look_for(serial: &str) -> Result<(Reader, Piv<Box<dyn Transport>>), Error> {
     if busy.is_empty() {
         Err(Error::NoSuchCard(serial.to_owned()))
     } else {
-        Err(Error::Pcsc(format!(
-            "card {serial} not found, and {HELD} {} (stop gpg-agent/scdaemon \
-             or any other card user, then retry)",
-            busy.join(", ")
-        )))
+        Err(Error::Held {
+            serial: serial.to_owned(),
+            readers: busy.join(", "),
+        })
     }
 }
 

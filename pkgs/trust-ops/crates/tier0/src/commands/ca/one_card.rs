@@ -161,8 +161,6 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
 
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    // wrapped shares go outside the ceremony directory, which is for committing
-    let shares = tempfile::tempdir().unwrap();
     let doc = json!({
         "root_of_trust": "example",
         "ca_names": {"organization": "Example Corp", "unit": "Platform Security", "country": "DE"},
@@ -223,13 +221,8 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     // ca init: the root, then the transport CA; each key is made, split 1 of 1,
     // wrapped to the holder and written to its own object of the card (an
     // object that holds something is replaced; it was saved above)
-    let kept = s(shares.path());
     for (ca, env) in [("root", None), ("transport", Some("dev"))] {
-        let a = argv(
-            "ca-init",
-            env,
-            &["--ca", ca, "--replace", "--share-dir", kept],
-        );
+        let a = argv("ca-init", env, &["--ca", ca, "--replace"]);
         let cli = InitCli::try_parse_from(a).unwrap();
         init::execute(&cli.args, &Fake::good(), &mut cards(), now).unwrap();
     }
@@ -264,10 +257,25 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         .to_string(),
     )
     .unwrap();
+    // what a custodian would have brought apart from the tree
+    let approved = |p: &Path| {
+        Sha256Hex::of(&std::fs::read(p).unwrap())
+            .as_str()
+            .to_owned()
+    };
     let a = argv(
         "ca-sign",
         None,
-        &["--ca", "root", "--csr", s(&t_csr), "--ticket", s(&t_ticket)],
+        &[
+            "--ca",
+            "root",
+            "--csr",
+            s(&t_csr),
+            "--ticket",
+            s(&t_ticket),
+            "--ticket-sha256",
+            &approved(&t_ticket),
+        ],
     );
     let cli = SignCli::try_parse_from(a).unwrap();
     sign::execute(&cli.args, &Fake::good(), &mut cards(), now).unwrap();
@@ -307,6 +315,8 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
             s(&csr_path),
             "--ticket",
             s(&ticket),
+            "--ticket-sha256",
+            &approved(&ticket),
         ],
     );
     let cli = SignCli::try_parse_from(a).unwrap();

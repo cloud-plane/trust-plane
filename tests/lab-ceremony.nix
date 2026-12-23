@@ -72,7 +72,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest("ca sign: any three of the four"):
         officer("card remove")
-        out = tier0(f"ca sign --ca root --csr {csr} --ticket {work}/ticket.json --actor officer")
+        approved = machine.succeed(f"sha256sum {work}/ticket.json").split()[0]
+        out = tier0(f"ca sign --ca root --csr {csr} --ticket {work}/ticket.json"
+                    f" --ticket-sha256 {approved} --actor officer")
+        assert "You are about to authorise" in out, out
         assert out.count("OpenPGP PIN of card") == 3, out
         officer(f"openssl verify -CAfile {ceremony}/ca/root/ca.crt.pem"
                 f" {ceremony}/ca/dev-transport/ca.crt.pem")

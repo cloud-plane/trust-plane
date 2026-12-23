@@ -79,7 +79,8 @@ def base(tool):
     lab.manifest()
     # the first holder's card asks for a touch that cannot be switched off
     touch(lab, "t0-1", "permanent")
-    expect(init(lab, "root", None, "--share-dir", lab.home / "shares", hook=False), True)
+    expect(init(lab, "root", None, hook=False), True)
+    keep_wrapped_shares(lab)
     expect(init(lab, "transport", "dev"), True)
     ticket = lab.ticket("base", lab.transport_csr)
     expect(lab.run(*lab.sign_args("root", lab.transport_csr, ticket), hook=False), True)
@@ -90,11 +91,24 @@ def base(tool):
     return lab
 
 
-def signs_transport(lab, name, **paths):
+def keep_wrapped_shares(lab):
+    """Copies of the root's wrapped shares off the cards, for the checks that
+    need no card. Read in a ceremony directory of their own, so that the saved
+    one records the ceremony alone."""
+    aside = lab.fresh()
+    (lab.home / "shares/root").mkdir(parents=True)
+    for name in CUSTODIANS:
+        out = lab.home / f"{name}.object"
+        expect(card(lab, "read", name, OBJECT["root"], "--out", out, ceremony=aside), True)
+        # the object is the share's tag line, then the share
+        (lab.home / f"shares/root/{name}.share.pgp").write_bytes(out.read_bytes().split(b"\n", 1)[1])
+
+
+def signs_transport(lab, name):
     """Sign the transport CA's request again, as if it had no certificate."""
     (lab.ceremony / "ca/dev-transport/ca.crt.pem").unlink(missing_ok=True)
     ticket = lab.ticket(name, lab.transport_csr)
-    return lab.run(*lab.sign_args("root", lab.transport_csr, ticket, **paths))
+    return lab.run(*lab.sign_args("root", lab.transport_csr, ticket))
 
 
 def card(lab, verb, name, obj=None, *extra, **options):
@@ -157,20 +171,11 @@ def foreign_data_on_a_card_stops_the_ceremony_until_it_has_its_own_flag(lab):
 
 
 def a_failed_gpg_or_an_rsa_holder_leaves_no_card_written(lab):
-    fake = lab.home / "bin"
-    fake.mkdir()
-    (fake / "gpg").write_text("#!/bin/sh\necho 'gpg: broken' >&2\nexit 2\n")
-    (fake / "gpg").chmod(0o755)
-    fresh = lab.fresh()
-    broken = ["env", f"PATH={fake}:{os.environ['PATH']}"]
-    # a packaged tool's wrapper puts its own gpg first on PATH: go past it
-    wrapper = Path(lab.tool).resolve()
-    unwrapped = wrapper.with_name(f".{wrapper.name}-wrapped")
-    packaged, lab.tool = lab.tool, str(unwrapped if unwrapped.exists() else wrapper)
-    expect(init(lab, "transport", "stage", ceremony=fresh, wrap=broken), False)
+    garbled = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nbroken\n-----END PGP PUBLIC KEY BLOCK-----\n"
+    fresh = lab.fresh(lambda m: m["custodians"][2].update(public_key_armor=garbled))
+    expect(init(lab, "transport", "stage", ceremony=fresh), False, "t0-3")
     log = "".join(p.read_text() for p in (fresh / "audit").glob("*.jsonl"))
     assert '"action":"ca_init"' in log and '"outcome":"failed"' in log, "the failure is audited"
-    lab.tool = packaged
 
     home = lab.home / "rsa"
     home.mkdir(mode=0o700)
@@ -234,9 +239,9 @@ def any_two_holders_can_sign(lab):
 
 def a_weak_card_outside_the_quorum_is_never_touched(lab):
     touch(lab, "t0-3", "off")
-    shutil.rmtree(lab.ceremony / "audit")
+    before = set((lab.ceremony / "audit").glob("*.jsonl"))
     expect(signs_transport(lab, "outside"), True)
-    log = lab.logs()
+    log = "".join(p.read_text() for p in set((lab.ceremony / "audit").glob("*.jsonl")) - before)
     assert log.count('"action":"card_read"') == 2 and SERIAL["t0-3"] not in log, log
 
 
@@ -263,12 +268,11 @@ def a_tampered_share_is_refused(lab):
     assert not lab.issued("tampered").exists()
 
 
-def a_record_of_another_generation_than_the_cards_is_refused(lab):
-    record = json.loads((lab.ceremony / "ca/root/ca-record.json").read_text())
-    forged = lab.home / "forged.json"
-    forged.write_text(json.dumps(record | {"set_id": "11" * 16}))
-    expect(signs_transport(lab, "forged", record=forged), False, "another generation")
-    assert not lab.issued("forged").exists()
+def a_record_changed_after_ca_init_is_refused(lab):
+    path = lab.ceremony / "ca/root/ca-record.json"
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps(record | {"set_id": "11" * 16}))
+    expect(signs_transport(lab, "forged"), False, "not the record ca init wrote")
 
 
 # card commands
@@ -462,7 +466,8 @@ def the_transport_ca_certifies_the_nodes_and_nothing_else(lab):
             expect(lab.run(*args), True)
             openssl("verify", "-CAfile", root, "-untrusted", transport, lab.issued(name))
         else:
-            expect(lab.run(*args), False, "NameConstraint")
+            # refused before any card is asked for
+            expect(lab.offline(*args), False, "does not permit the name")
             assert not (lab.ceremony / "issued" / name).exists(), san
     assert subject(lab.issued("listed")) == "CN=bao-1"
 
@@ -481,7 +486,7 @@ SCENARIOS = [
     a_weak_card_in_the_quorum_stops_the_signing,
     a_wrong_pin_stops_the_signing,
     a_tampered_share_is_refused,
-    a_record_of_another_generation_than_the_cards_is_refused,
+    a_record_changed_after_ca_init_is_refused,
     a_file_is_written_attested_and_read_back,
     data_on_a_card_is_replaced_and_cleared_only_when_told,
     list_tells_what_each_object_holds,

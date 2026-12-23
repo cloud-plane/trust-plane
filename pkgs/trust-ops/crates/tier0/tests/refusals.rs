@@ -186,7 +186,7 @@ fn a_wrong_pin_or_an_overlap_stops_before_the_cards_are_touched() {
 #[test]
 fn the_audit_options_are_required_and_prod_is_refused_in_a_dev_build() {
     let c = Ceremony::new(false);
-    refused(&c.command(&INIT).output().unwrap(), "--actor is required");
+    refused(&c.command(&INIT).output().unwrap(), "--actor <ACTOR>");
     let o = c.run(&["ca", "init", "--ca", "root", "--env", "prod"]);
     refused(&o, "a dev build refuses prod");
     c.assert_nothing_written();

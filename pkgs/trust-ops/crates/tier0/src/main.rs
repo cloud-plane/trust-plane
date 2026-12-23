@@ -2,6 +2,19 @@
 //! Offline Tier 0 CLI. A thin adapter over the core (design 12.1). It links no
 //! HTTP, TLS or SSH client: the tier boundary is files only. Every command
 //! lives in its own module under `commands/`; this file parses and dispatches.
+//!
+//! The modules, from the outside in:
+//!
+//! - `commands`: one module per command. `commands::session` is how every
+//!   command starts (pin, gate, host check, audit header).
+//! - `ca`: the CA key, shares, certificates and records. `ca::policy` is the
+//!   whole of what may be signed, shared by `ca sign` and `verify`.
+//! - `card`: the share cards, hardware or in memory.
+//! - `gpg`: the only subprocess, wrapping and on-card decryption of shares.
+//! - `hostcheck`: what the ceremony host must be.
+//!
+//! What the tool relies on, the measures it takes and what it does not protect
+//! against are in `docs/development/tier0-audit.md`.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 // Every item is documented, private ones too: the code is read to be audited.

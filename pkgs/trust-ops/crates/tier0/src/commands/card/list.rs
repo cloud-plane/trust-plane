@@ -18,12 +18,12 @@ use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
 use trust_ops_core::audit::{Action, Detail, Outcome};
-use trust_ops_core::roster::tier0::{CaKind, CardPolicy, Tier0Manifest};
+use trust_ops_core::roster::tier0::{CardPolicy, Tier0Manifest};
 
 use super::common::{CardArgs, card_set, open_card};
 use crate::ca::object::Held;
 use crate::card::{Card, CardError, CardSet, CardState, enforce};
-use crate::commands::ca::env_name;
+use crate::commands::ca::policy_for;
 use crate::commands::session::Scope;
 use crate::hostcheck::{HostProbe, LinuxProbe};
 
@@ -52,42 +52,18 @@ struct Expected {
 /// The objects the manifest expects on the card of `holder`: one per CA the
 /// holder serves.
 fn expected(t0: &Tier0Manifest, holder: &str) -> Vec<Expected> {
-    let mut found = Vec::new();
-    let mut add = |label: String,
-                   kind: CaKind,
-                   rec: &trust_ops_core::roster::tier0::CaRecord,
-                   policy: CardPolicy| {
-        if let Some(h) = rec.holders.iter().find(|h| h.name == holder) {
-            found.push(Expected {
-                label,
-                object: h.piv_object_for(kind).to_owned(),
+    t0.cas()
+        .into_iter()
+        .filter_map(|(ca, record)| {
+            let h = record.holders.iter().find(|h| h.name == holder)?;
+            let policy = policy_for(t0, ca).ok()?;
+            Some(Expected {
+                label: ca.label(),
+                object: h.piv_object_for(ca).to_owned(),
                 policy,
-            });
-        }
-    };
-    add("root".into(), CaKind::Root, &t0.root, t0.root_policy());
-    for (env, cas) in &t0.envs {
-        let Some(policy) = t0.env_policy(*env) else {
-            continue;
-        };
-        if let Some(rec) = &cas.transport {
-            add(
-                format!("{}-transport", env_name(*env)),
-                CaKind::Transport(*env),
-                rec,
-                policy,
-            );
-        }
-        if let Some(rec) = &cas.admin {
-            add(
-                format!("{}-admin", env_name(*env)),
-                CaKind::Admin(*env),
-                rec,
-                policy,
-            );
-        }
-    }
-    found
+            })
+        })
+        .collect()
 }
 
 /// What an object holds, for one line.

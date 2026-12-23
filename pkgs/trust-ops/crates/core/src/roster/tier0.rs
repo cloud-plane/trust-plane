@@ -41,6 +41,42 @@ pub enum CaKind {
 }
 
 impl CaKind {
+    /// The CA's label: `root`, `dev-transport`, `prod-admin`, ... It names
+    /// the CA's directory, its share's tag, its audit entries and its
+    /// certificate's common name.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Root => "root".to_owned(),
+            Self::Transport(env) => format!("{}-transport", env.name()),
+            Self::Admin(env) => format!("{}-admin", env.name()),
+        }
+    }
+
+    /// The CA with `label`, the inverse of [`Self::label`].
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        if label == "root" {
+            return Some(Self::Root);
+        }
+        let (env, kind) = label.split_once('-')?;
+        let env = env.parse().ok()?;
+        match kind {
+            "transport" => Some(Self::Transport(env)),
+            "admin" => Some(Self::Admin(env)),
+            _ => None,
+        }
+    }
+
+    /// The env the CA belongs to; the root belongs to none.
+    #[must_use]
+    pub fn env(self) -> Option<Env> {
+        match self {
+            Self::Root => None,
+            Self::Transport(env) | Self::Admin(env) => Some(env),
+        }
+    }
+
     /// The PIV data object that carries this CA's share on **every** holder's
     /// card. It depends on the CA alone, so a card holds one object per CA the
     /// holder serves (a holder of few CAs leaves the rest empty), two CAs never
@@ -335,6 +371,29 @@ impl Tier0Manifest {
             .map(|cas| cas.card_policy.unwrap_or_default())
     }
 
+    /// The roster entry of `ca`, if the document defines that CA.
+    #[must_use]
+    pub fn ca(&self, ca: CaKind) -> Option<&CaRecord> {
+        match ca {
+            CaKind::Root => Some(&self.root),
+            CaKind::Transport(env) => self.env(env)?.transport.as_ref(),
+            CaKind::Admin(env) => self.env(env)?.admin.as_ref(),
+        }
+    }
+
+    /// Every CA the document defines, root first.
+    #[must_use]
+    pub fn cas(&self) -> Vec<(CaKind, &CaRecord)> {
+        let envs = self.envs.keys().flat_map(|&env| {
+            [CaKind::Transport(env), CaKind::Admin(env)]
+                .into_iter()
+                .filter_map(|ca| Some((ca, self.ca(ca)?)))
+        });
+        std::iter::once((CaKind::Root, &self.root))
+            .chain(envs)
+            .collect()
+    }
+
     /// Every CA record with its label, root first.
     fn records(&self) -> Vec<(String, CaKind, &CaRecord)> {
         let mut out = vec![("root".to_owned(), CaKind::Root, &self.root)];
@@ -401,7 +460,8 @@ pub fn is_root_name(name: &str) -> bool {
 }
 
 /// A lower-case DNS name: no wildcard, no empty label, not an address.
-fn is_dns_name(name: &str) -> bool {
+#[must_use]
+pub fn is_dns_name(name: &str) -> bool {
     name.len() <= 253
         && name.parse::<std::net::IpAddr>().is_err()
         && name.split('.').all(|l| {

@@ -33,6 +33,18 @@ pub enum Env {
     Dev,
 }
 
+impl Env {
+    /// `prod`, `stage` or `dev`, as the documents and the CA labels spell it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prod => "prod",
+            Self::Stage => "stage",
+            Self::Dev => "dev",
+        }
+    }
+}
+
 impl std::str::FromStr for Env {
     type Err = String;
 
@@ -112,7 +124,8 @@ pub(crate) fn normalise_fingerprint(s: &str) -> Option<String> {
 /// among them the certificates) and `5fffxx` (Yubico's). The retired
 /// certificate objects `5fc10d`..`5fc120` are allowed: some cards have no
 /// other (design 12.1).
-fn valid_piv_object(s: &str) -> bool {
+#[must_use]
+pub fn valid_piv_object(s: &str) -> bool {
     s.len() == 6
         && s.bytes().all(|b| b.is_ascii_hexdigit())
         && s[..2].eq_ignore_ascii_case("5f")

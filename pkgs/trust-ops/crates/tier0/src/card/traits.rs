@@ -45,6 +45,14 @@ pub trait ObjectStore {
 
 /// Decryption with the card's own OpenPGP key. The key never leaves the card.
 pub trait ShareDecryptor {
+    /// Check, without any PIN, that the card's decryption key is the one the
+    /// holder's `key` is wrapped to: a share written for another key could
+    /// never be read back.
+    ///
+    /// # Errors
+    /// [`CardError::Decrypt`] when the card holds another key or none.
+    fn check_key(&self, key: HolderKey<'_>) -> Result<(), CardError>;
+
     /// Decrypt an OpenPGP message with the card's on-card key. The PIN is the
     /// card backend's business: the hardware backend asks for it.
     ///

@@ -11,8 +11,9 @@ use clap::Parser;
 use serde_json::json;
 use trust_ops_core::audit::Sha256Hex;
 
+use super::common::Which;
 use super::init::tests::{Setup, keys, setup_with};
-use super::{Which, init, sign};
+use super::{init, sign};
 use crate::card::testing::MemCards;
 use crate::commands::verify::{self, Findings};
 use crate::gpg::testing::TestKey;
@@ -30,6 +31,9 @@ struct SignCli {
 struct Ceremony {
     s: Setup,
     cards: MemCards,
+    /// Further options of the next `ca sign`; a `--ticket-sha256` here
+    /// replaces the hash of the ticket as written.
+    extra: Vec<String>,
 }
 
 impl Ceremony {
@@ -44,7 +48,11 @@ impl Ceremony {
             .into_iter()
             .zip(keys.iter().map(|k| k.secret_armor.clone()))
             .collect();
-        let mut c = Self { s, cards };
+        let mut c = Self {
+            s,
+            cards,
+            extra: Vec::new(),
+        };
         c.init(Which::Root);
         c.init(Which::Transport);
         c
@@ -71,7 +79,8 @@ impl Ceremony {
         let dir = self.dir();
         let file = dir.join(format!("{}.ticket.json", ticket["id"].as_str().unwrap()));
         fs::write(&file, ticket.to_string()).unwrap();
-        let pin = self.s.args.session.manifest_sha256.clone().unwrap();
+        let pin = self.s.args.session.manifest_sha256.clone();
+        let approved = Sha256Hex::of(&fs::read(&file).unwrap());
         let mut argv = vec![
             "ca-sign",
             "--ceremony-dir",
@@ -87,6 +96,10 @@ impl Ceremony {
             "--ticket",
             file.to_str().unwrap(),
         ];
+        if !self.extra.iter().any(|a| a == "--ticket-sha256") {
+            argv.extend(["--ticket-sha256", approved.as_str()]);
+        }
+        argv.extend(self.extra.iter().map(String::as_str));
         if ca != "root" {
             argv.extend(["--env", "dev"]);
         }
@@ -118,8 +131,7 @@ impl Ceremony {
         doc["envs"]["dev"]["transport_names"] = json!({"dns_names": names});
         let text = doc.to_string();
         fs::write(&path, &text).unwrap();
-        self.s.args.session.manifest_sha256 =
-            Some(Sha256Hex::of(text.as_bytes()).as_str().to_owned());
+        self.s.args.session.manifest_sha256 = Sha256Hex::of(text.as_bytes()).as_str().to_owned();
     }
 
     fn try_sign_node(&mut self, id: &str, san: &str) -> Result<(), String> {
@@ -142,8 +154,8 @@ impl Ceremony {
     }
 
     fn verify(&self, head: Option<&str>) -> Findings {
-        let pin = self.s.args.session.manifest_sha256.as_deref();
-        verify::verify(&self.dir(), pin, false, head)
+        let pin = self.s.args.session.manifest_sha256.clone();
+        verify::verify(&self.dir(), Some(&pin), false, head)
     }
 
     /// The audit files, oldest first.
@@ -265,6 +277,7 @@ fn a_ca_not_made_yet_is_a_note() {
     let mut c = Ceremony {
         s,
         cards: MemCards::with(&serials),
+        extra: Vec::new(),
     };
     c.init(Which::Root);
     let f = c.verify(None);
@@ -339,7 +352,7 @@ fn ca_sign_refuses_a_name_its_ca_does_not_permit() {
     let mut c = Ceremony::new(&keys());
     c.sign_transport_ca("transport-ca");
     let e = c.try_sign_node("node-1", "evil.example.test").unwrap_err();
-    assert!(e.contains("NameConstraint"), "{e}");
+    assert!(e.contains("does not permit the name"), "{e}");
     assert!(!c.dir().join("issued/node-1").exists());
     let run = fs::read_to_string(c.runs().pop().unwrap()).unwrap();
     assert!(run.contains(r#""outcome":"failed""#), "{run}");
@@ -353,4 +366,73 @@ fn a_chain_file_with_more_than_its_chain_is_refused() {
     let leaf = fs::read_to_string(c.dir().join("issued/node-1/cert.crt.pem")).unwrap();
     fs::write(&path, format!("{chain}{leaf}")).unwrap();
     refused(&c.verify(None), "issued/node-1/chain.pem");
+}
+
+// what `ca sign` asks before any card is touched
+
+/// The cards fetched so far.
+fn fetched(c: &Ceremony) -> usize {
+    c.cards.fetched.len()
+}
+
+/// Someone who can write the tree swaps in a key of their own, with a record
+/// and a request to match, and waits for the root to sign it.
+#[test]
+fn ca_sign_refuses_a_request_swapped_into_the_tree() {
+    let mut c = Ceremony::new(&keys());
+    let home = c.dir().join("ca/dev-transport");
+    let key = crate::ca::key::CaKey::generate().unwrap();
+    let pem = crate::ca::x509::pem(
+        "CERTIFICATE REQUEST",
+        &crate::ca::x509::csr(
+            &key,
+            &trust_ops_core::roster::tier0::NO_CA_NAMES,
+            "example dev-transport CA",
+        )
+        .unwrap(),
+    );
+    fs::write(home.join("ca.csr.pem"), pem).unwrap();
+    let record = home.join("ca-record.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    doc["public_key_sha256"] = json!(Sha256Hex::of(key.public_point()).as_str());
+    fs::write(&record, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+    let before = fetched(&c);
+    let csr = home.join("ca.csr.pem");
+    let hash = Sha256Hex::of(&fs::read(&csr).unwrap());
+    let err = c
+        .try_sign(
+            "root",
+            &csr,
+            json!({"id": "swapped", "ca": "root", "env": "dev", "csr_sha256": hash.as_str(),
+                   "profile": "sub-ca", "subject_cn": "example dev-transport CA",
+                   "for_ca": "dev-transport", "san": [], "ttl_days": 30}),
+        )
+        .unwrap_err();
+    assert!(err.contains("made this key"), "{err}");
+    assert_eq!(fetched(&c), before, "no card was asked for");
+}
+
+#[test]
+fn a_ticket_signs_once_even_after_its_output_is_removed() {
+    let mut c = signed(&keys());
+    fs::remove_dir_all(c.dir().join("issued/node-1")).unwrap();
+    let before = fetched(&c);
+    let err = c.try_sign_node("node-1", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("already signed"), "{err}");
+    assert_eq!(fetched(&c), before);
+}
+
+#[test]
+fn ca_sign_takes_only_the_approved_ticket_and_the_recorded_head() {
+    let mut c = signed(&keys());
+    let before = fetched(&c);
+    c.extra = vec!["--ticket-sha256".into(), "0".repeat(64)];
+    let err = c.try_sign_node("node-2", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("not the approved"), "{err}");
+    c.extra = vec!["--audit-head".into(), "0".repeat(64)];
+    let err = c.try_sign_node("node-3", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("not the recorded head"), "{err}");
+    assert_eq!(fetched(&c), before);
 }

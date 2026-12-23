@@ -10,7 +10,8 @@ use trust_ops_core::secret::Secret;
 use crate::gpg::Gpg;
 
 use super::{
-    Card, CardError, CardInfo, CardSet, CardState, CardTouch, ObjectStore, ShareDecryptor, Wanted,
+    Card, CardError, CardInfo, CardSet, CardState, CardTouch, HolderKey, ObjectStore,
+    ShareDecryptor, Wanted,
 };
 
 /// `serial -> object -> bytes`, shared so a test can inspect it.
@@ -32,6 +33,8 @@ pub struct MemCards {
     /// `serial -> armored secret key` (passphrase `pw`) of the cards that can
     /// decrypt.
     pub secrets: BTreeMap<String, String>,
+    /// Serials whose decryption key is not the roster's.
+    pub wrong_keys: Vec<String>,
 }
 
 impl MemCards {
@@ -52,6 +55,7 @@ impl MemCards {
             fetched: Vec::new(),
             brought: Vec::new(),
             secrets: BTreeMap::new(),
+            wrong_keys: Vec::new(),
         }
     }
 }
@@ -62,6 +66,7 @@ struct MemCard {
     fail: bool,
     state: CardState,
     secret: Option<String>,
+    wrong_key: bool,
 }
 
 impl CardSet for MemCards {
@@ -75,6 +80,7 @@ impl CardSet for MemCards {
             fail: self.fail_writes_on.as_deref() == Some(serial),
             state: self.state,
             secret: self.secrets.get(serial).cloned(),
+            wrong_key: self.wrong_keys.iter().any(|s| s == serial),
         }))
     }
 
@@ -155,6 +161,16 @@ impl ObjectStore for MemCard {
 }
 
 impl ShareDecryptor for MemCard {
+    fn check_key(&self, _: HolderKey<'_>) -> Result<(), CardError> {
+        if self.wrong_key {
+            return Err(CardError::Decrypt {
+                serial: self.serial.clone(),
+                message: "the card holds another decryption key".into(),
+            });
+        }
+        Ok(())
+    }
+
     fn decrypt(&self, ciphertext: &[u8]) -> Result<Secret, CardError> {
         let failed = |message: String| CardError::Decrypt {
             serial: self.serial.clone(),

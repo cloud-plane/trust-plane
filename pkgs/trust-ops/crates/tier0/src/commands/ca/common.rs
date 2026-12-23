@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What `ca init` and `ca sign` share: which CA a run is about, its roster
-//! entry, its holders resolved against the custodian pool, and the creation of
-//! output files that never overwrite.
+//! What `ca init`, `ca sign` and the `card` commands share: which CA a run is
+//! about, what is asked of a card before it is written to or sent a PIN, and
+//! the creation of output files that never overwrite.
 
+use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use clap::{Args as ClapArgs, ValueEnum};
 use trust_ops_core::roster::Env;
-use trust_ops_core::roster::tier0::{CaKind, CaRecord, CardPolicy, Tier0Manifest};
+use trust_ops_core::roster::tier0::{CaKind, CardPolicy, Tier0Manifest};
 
-/// Which CA a run is about.
+use crate::ca::policy::Holder;
+use crate::commands::session::Scope;
+
+/// Which CA a run is about, as `--ca` names it. With the env it is a
+/// [`CaKind`], and everything past the command line works with that.
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq, Debug)]
 pub enum Which {
     /// The global root.
@@ -22,75 +27,34 @@ pub enum Which {
     Admin,
 }
 
-/// `dev`, `stage`, `prod`.
-pub fn env_name(env: Env) -> String {
-    format!("{env:?}").to_ascii_lowercase()
-}
+impl Which {
+    /// The CA of the roster this names in `env`.
+    pub fn ca(self, env: Env) -> CaKind {
+        match self {
+            Self::Root => CaKind::Root,
+            Self::Transport => CaKind::Transport(env),
+            Self::Admin => CaKind::Admin(env),
+        }
+    }
 
-/// The common name of the root CA certificate. A dev build marks it "(DEV)",
-/// and `ca sign` accepts exactly the name its own build makes, so a root made
-/// by a dev build, with its lowered floor and software or degraded cards,
-/// is refused by the shipped binary and cannot pass as a prod root.
-pub fn root_cn(root_of_trust: &str) -> String {
-    if cfg!(feature = "dev") {
-        format!("{root_of_trust} Root CA (DEV)")
-    } else {
-        format!("{root_of_trust} Root CA")
+    /// What a run on this CA acts on: the root is global, so it counts as
+    /// prod for every gate.
+    pub fn scope(self) -> Scope<'static> {
+        match self {
+            Self::Root => Scope::Root,
+            Self::Transport | Self::Admin => Scope::Env,
+        }
     }
 }
 
-/// Which CA of the roster `which` names in `env`.
-pub fn kind_of(env: Env, which: Which) -> CaKind {
-    match which {
-        Which::Root => CaKind::Root,
-        Which::Transport => CaKind::Transport(env),
-        Which::Admin => CaKind::Admin(env),
-    }
-}
-
-/// What a run on `which` acts on: the root is global, so it counts as prod
-/// for every gate.
-pub fn scope_of(which: Which) -> crate::commands::session::Scope<'static> {
-    use crate::commands::session::Scope;
-    match which {
-        Which::Root => Scope::Root,
-        Which::Transport | Which::Admin => Scope::Env,
-    }
-}
-
-/// The CA's label and roster entry for `env`.
-pub fn select(t0: &Tier0Manifest, env: Env, which: Which) -> Result<(String, CaRecord), String> {
-    // the root belongs to no env, so a manifest without a dev env still has one
-    if which == Which::Root {
-        return Ok(("root".into(), t0.root.clone()));
-    }
-    let name = env_name(env);
-    let envcas = t0
-        .env(env)
-        .ok_or_else(|| format!("the manifest defines no {name} env"))?;
-    match which {
-        Which::Root => unreachable!("returned above"),
-        Which::Transport => envcas
-            .transport
-            .clone()
-            .map(|r| (format!("{name}-transport"), r))
-            .ok_or_else(|| format!("{name} has no transport CA in the roster")),
-        Which::Admin => envcas
-            .admin
-            .clone()
-            .map(|r| (format!("{name}-admin"), r))
-            .ok_or_else(|| format!("{name} has no admin CA in the roster")),
-    }
-}
-
-/// The card policy the manifest sets for this CA: the root has its own, an
-/// env's transport and admin CAs share their env's.
-pub fn policy_for(t0: &Tier0Manifest, env: Env, which: Which) -> Result<CardPolicy, String> {
-    match which {
-        Which::Root => Ok(t0.root_policy()),
-        Which::Transport | Which::Admin => t0
+/// The card policy the manifest sets for `ca`: the root has its own, an env's
+/// transport and admin CAs share their env's.
+pub fn policy_for(t0: &Tier0Manifest, ca: CaKind) -> Result<CardPolicy, String> {
+    match ca.env() {
+        None => Ok(t0.root_policy()),
+        Some(env) => t0
             .env_policy(env)
-            .ok_or_else(|| format!("the manifest defines no {} env", env_name(env))),
+            .ok_or_else(|| format!("the manifest defines no {} env", env.name())),
     }
 }
 
@@ -105,19 +69,25 @@ pub fn check_card(
     Ok(state)
 }
 
-/// What a card's object holds now: `None` when it was never written or is
-/// empty. A write replaces it, so every command that writes asks first.
+/// What a card's object holds now, byte for byte: `None` when it was never
+/// written or is empty. A write replaces it, so every command that writes asks
+/// first.
+pub fn contents(card: &dyn crate::card::Card, object: &str) -> Result<Option<Vec<u8>>, String> {
+    use crate::card::CardError;
+    match card.read_object(object) {
+        Ok(b) if b.is_empty() => Ok(None),
+        Ok(b) => Ok(Some(b)),
+        Err(CardError::NoObject { .. }) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// [`contents`], described.
 pub fn occupied(
     card: &dyn crate::card::Card,
     object: &str,
 ) -> Result<Option<crate::ca::object::Held>, String> {
-    use crate::card::CardError;
-    match card.read_object(object) {
-        Ok(b) if b.is_empty() => Ok(None),
-        Ok(b) => Ok(Some(crate::ca::object::Held::of(&b))),
-        Err(CardError::NoObject { .. }) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    Ok(contents(card, object)?.map(|b| crate::ca::object::Held::of(&b)))
 }
 
 /// Tell the operator which phase of the ceremony is starting. One line on
@@ -166,85 +136,42 @@ impl ReplaceArgs {
     }
 }
 
-/// A holder name becomes a file name.
-pub fn file_safe(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-}
-
-/// Create `path`, which must not exist, with `mode`.
+/// Create `path`, which must not exist, with `mode`, and have it on disk (the
+/// file and its name) before returning.
 pub fn create_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(mode)
         .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(failed)?;
     f.write_all(bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .and_then(|()| f.sync_all())
+        .map_err(failed)?;
+    match path.parent() {
+        Some(dir) => File::open(dir).and_then(|d| d.sync_all()).map_err(failed),
+        None => Ok(()),
+    }
 }
 
-/// A holder resolved against the custodian pool.
-pub struct Resolved<'a> {
-    /// Custodian name.
-    pub name: &'a str,
-    /// OpenPGP fingerprint.
-    pub fingerprint: &'a str,
-    /// Armored public key.
-    pub armor: &'a str,
-    /// Card serial.
-    pub serial: &'a str,
-    /// PIV object holding this CA's share (derived from the CA, unless the
-    /// roster overrides it).
-    pub piv_object: &'a str,
-}
-
-impl<'a> Resolved<'a> {
+impl<'a> Holder<'a> {
     /// This holder's card, as a step asks for it.
     pub fn wanted(&self) -> crate::card::Wanted<'a> {
         crate::card::Wanted {
             holder: self.name,
             serial: self.serial,
-            key: Some(crate::card::HolderKey {
-                fingerprint: self.fingerprint,
-                armor: self.armor,
-            }),
+            key: Some(self.key()),
         }
     }
-}
 
-/// The holders of `rec`, in roster order.
-pub fn resolve<'a>(
-    t0: &'a Tier0Manifest,
-    rec: &'a CaRecord,
-    kind: CaKind,
-) -> Result<Vec<Resolved<'a>>, String> {
-    rec.holders
-        .iter()
-        .map(|h| {
-            let c = t0
-                .custodians
-                .iter()
-                .find(|c| c.name == h.name)
-                .ok_or_else(|| format!("holder {} is not a custodian", h.name))?;
-            if !file_safe(&h.name) {
-                return Err(format!(
-                    "holder name {:?} cannot be used as a file name",
-                    h.name
-                ));
-            }
-            Ok(Resolved {
-                name: &h.name,
-                fingerprint: &c.fingerprint,
-                armor: &c.public_key_armor,
-                serial: &c.card_serial,
-                piv_object: h.piv_object_for(kind),
-            })
-        })
-        .collect()
+    /// The key the holder's share is wrapped to.
+    pub fn key(&self) -> crate::card::HolderKey<'a> {
+        crate::card::HolderKey {
+            fingerprint: self.fingerprint,
+            armor: self.armor,
+        }
+    }
 }
 
 /// How long to wait for the operator to insert or remove a card. A fleet of
@@ -261,17 +188,4 @@ pub fn hardware() -> crate::card::hw::HwCards {
         std::rc::Rc::new(crate::card::hw::TtyPrompt),
     )
     .waiting(WAIT)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_names_from_holder_names_are_restricted() {
-        assert!(file_safe("t0-1"));
-        for bad in ["", ".hidden", "a/b", "..", "a b", "a\\b"] {
-            assert!(!file_safe(bad), "{bad:?}");
-        }
-    }
 }

@@ -4,15 +4,20 @@
 //! Order matters: the provenance checks and the host gate come before anything
 //! is trusted, the audit header records exactly what was loaded, and the
 //! validation verdict is computed from the pinned document and the exports.
-//! `roster validate` and the `ca` commands share it, so they cannot drift.
+//! `roster validate` and the `ca` and `card` commands share it, so they cannot
+//! drift. Which build may act on what is [`gate`]'s table.
+
+pub mod gate;
 
 use std::path::{Path, PathBuf};
 
 use clap::{Args as ClapArgs, ValueHint};
 use trust_ops_core::audit::{Action, AuditLog, Detail, Outcome, Sha256Hex};
 use trust_ops_core::roster::cross::{self, Tier1Export};
-use trust_ops_core::roster::tier0::{self, CaKind, Tier0Manifest};
+use trust_ops_core::roster::tier0::{self, Tier0Manifest};
 use trust_ops_core::roster::{self, Env, Report};
+
+pub use gate::Scope;
 
 use super::audit_log;
 use crate::hostcheck::{self, HostProbe};
@@ -50,22 +55,28 @@ pub struct SessionArgs {
     #[arg(long)]
     pub env: Option<Env>,
     /// sha256 the operators pinned for `tier0.json` (compare it with the signed
-    /// commit). Required.
+    /// commit).
     #[arg(long)]
-    pub manifest_sha256: Option<String>,
-    /// Bypass a failing host check, and the inputs a ceremony needs. Only a
-    /// dev build has the option; the shipped binary cannot be told to.
+    pub manifest_sha256: String,
+    /// Bypass a failing host check. Only a dev build has the option; the
+    /// shipped binary cannot be told to.
     #[cfg_attr(feature = "dev", arg(long))]
     #[cfg_attr(not(feature = "dev"), arg(skip))]
     pub degraded: bool,
-    /// Name recorded as the actor. A run that has one writes its audit file;
-    /// required.
+    /// Name recorded as the actor of this run's audit file.
     #[arg(long)]
-    pub actor: Option<String>,
+    pub actor: String,
     /// Run without Tier 1 operator exports: for a ceremony before any operator
     /// exists. Recorded in the audit log, and refused when `tier1/` holds some.
     #[arg(long)]
     pub no_tier1_exports: bool,
+    /// Go on although this host's clock is behind the newest audit run. Check
+    /// the date first; the choice is recorded.
+    #[arg(long)]
+    pub accept_clock_step: bool,
+    /// The test hook of [`gate`], for tests that call commands in-process.
+    #[arg(skip)]
+    pub simulated_root: bool,
 }
 
 /// An input file as loaded.
@@ -76,6 +87,26 @@ pub struct Input {
     pub text: String,
     /// Its hash.
     pub sha256: Sha256Hex,
+}
+
+/// Why a session could not be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// A command other than a root ceremony ran without `--env`.
+    #[error("--env is required (only a root CA ceremony runs without one: it signs every env)")]
+    EnvRequired,
+    /// The build or a flag may not act on what was asked ([`gate`]).
+    #[error("{0}")]
+    Gate(String),
+    /// The ceremony directory or an input in it is wrong.
+    #[error("{0}")]
+    Input(String),
+    /// The host check refused.
+    #[error("{0}")]
+    Host(String),
+    /// The audit file could not be written.
+    #[error("{0}")]
+    Audit(String),
 }
 
 /// Read a text input and hash it.
@@ -90,62 +121,37 @@ pub fn load(path: &Path) -> Result<Input, String> {
     })
 }
 
-/// What a command acts on, which decides how strict its gates are.
-///
-/// `--env` selects the CAs of a run, but the root is global: it signs every
-/// env's transport CA, prod included. So a run that touches the root counts as
-/// prod for every gate (a dev build and `--degraded` are refused), whatever `--env` says.
-#[derive(Debug, Clone, Copy)]
-pub enum Scope<'a> {
-    /// Nothing beyond `--env`.
-    Env,
-    /// The root CA.
-    Root,
-    /// A read that exports nothing secret (`card list`, `card attest`: tags and
-    /// hashes). Gated by `--env` alone, so a dev `--degraded` run may inspect a
-    /// root holder's card; anything that writes, clears, exports or decrypts is
-    /// an [`Self::Object`] scope and stays gated as prod.
-    Inspect,
-    /// One PIV object of one card: the root's if it is where a root holder's
-    /// share lives.
-    Object {
-        /// The card's serial.
-        serial: &'a str,
-        /// The PIV object.
-        object: &'a str,
-    },
-}
-
-impl Scope<'_> {
-    /// The env the gates are applied for.
-    #[must_use]
-    pub fn effective_env(self, t0: &Tier0Manifest, env: Env) -> Env {
-        let root = match self {
-            Self::Env => false,
-            Self::Root => true,
-            Self::Inspect => false,
-            Self::Object { serial, object } => t0.root.holders.iter().any(|h| {
-                h.piv_object_for(CaKind::Root).eq_ignore_ascii_case(object)
-                    && t0
-                        .custodians
-                        .iter()
-                        .any(|c| c.name == h.name && c.card_serial == serial)
-            }),
-        };
-        if root { Env::Prod } else { env }
+/// Read `tier0.json` of `dir`, check it against `pin` when there is one, and
+/// parse it. Every command reads the manifest through this.
+pub fn load_manifest(dir: &Path, pin: Option<&str>) -> Result<(Input, Tier0Manifest), String> {
+    let manifest = load(&dir.join(MANIFEST_FILE))?;
+    if let Some(pin) = pin {
+        roster::verify_pin(manifest.text.as_bytes(), pin)
+            .map_err(|e| format!("{}: {e}", manifest.path.display()))?;
     }
+    let t0 = tier0::parse(&manifest.text)
+        .map_err(|e| format!("{} does not parse: {e}", manifest.path.display()))?;
+    Ok((manifest, t0))
 }
 
-/// The dev build's own test hook: with this set, a run on the root is gated as
-/// its `--env` says, so the tests and the lab can run root ceremonies on
-/// virtual cards. It exists only in a dev build, which is never shipped; the
-/// shipped binary has no such path. The unit tests, which call the commands
-/// in-process with a stub host, run the root as their `--env` says; the
-/// refusal itself is tested through the binary.
-#[must_use]
-pub fn root_hatch() -> bool {
-    cfg!(test)
-        || (cfg!(feature = "dev") && std::env::var_os("TRUST_OPS_SIMULATED_ROOT_OK").is_some())
+/// A running ceremony: the trusted inputs and the open audit log.
+pub struct Session {
+    /// The pinned Tier 0 document.
+    pub t0: Tier0Manifest,
+    /// Whether the host gate was bypassed.
+    pub degraded: bool,
+    /// The audit file of this run.
+    pub log: AuditLog,
+    /// Where that file is.
+    pub log_path: PathBuf,
+    /// Name recorded as the actor.
+    pub actor: String,
+    /// The validation verdict of the document and the exports.
+    pub report: Report,
+    /// The ceremony directory, which audit targets are relative to.
+    pub dir: PathBuf,
+    /// The env whose rules the host check applies ([`gate`]).
+    gate: Env,
 }
 
 impl SessionArgs {
@@ -156,25 +162,7 @@ impl SessionArgs {
     pub fn env(&self) -> Env {
         self.env.unwrap_or(Env::Dev)
     }
-}
 
-/// A running ceremony: the trusted inputs and the open audit log.
-pub struct Session {
-    /// The pinned Tier 0 document.
-    pub t0: Tier0Manifest,
-    /// Whether the host gate was bypassed.
-    pub degraded: bool,
-    /// The audit log and its path, if one was requested.
-    pub log: Option<(AuditLog, PathBuf)>,
-    /// Name recorded as the actor.
-    pub actor: String,
-    /// The validation verdict of the document and the exports.
-    pub report: Report,
-    /// The ceremony directory, which audit targets are relative to.
-    pub dir: PathBuf,
-}
-
-impl SessionArgs {
     /// Whether this run bypasses the host check. Only a dev build can: the
     /// field is not an option in the shipped binary, and this ignores it
     /// there whatever a caller put in it.
@@ -185,13 +173,6 @@ impl SessionArgs {
     /// The Tier 0 document.
     pub fn manifest_path(&self) -> PathBuf {
         self.ceremony_dir.join(MANIFEST_FILE)
-    }
-
-    /// Where this run's audit file goes: only a run with an actor is audited.
-    fn audit_dir(&self) -> Option<PathBuf> {
-        self.actor
-            .as_ref()
-            .map(|_| self.ceremony_dir.join(AUDIT_DIR))
     }
 
     /// The Tier 1 exports, in name order. The directory holds exports and
@@ -255,7 +236,7 @@ impl SessionArgs {
     }
 
     /// Refuse a run that leaves out what a ceremony needs. A dev build's
-    /// `--degraded` run may leave them out.
+    /// `--degraded` run may leave the Tier 1 exports out.
     fn require_inputs(&self) -> Result<(), String> {
         if !self.ceremony_dir.is_dir() {
             return Err(format!(
@@ -266,26 +247,15 @@ impl SessionArgs {
         if self.no_tier1_exports && !self.tier1_paths()?.is_empty() {
             return Err(SKIPPED_EXPORTS_THERE.into());
         }
-        if self.degraded() {
-            return Ok(());
-        }
-        if self.manifest_sha256.is_none() {
-            return Err(
-                "--manifest-sha256 is required (compare the hash with the signed commit)".into(),
-            );
-        }
-        if !self.no_tier1_exports && self.tier1_paths()?.is_empty() {
+        if !self.degraded() && !self.no_tier1_exports && self.tier1_paths()?.is_empty() {
             return Err(self.missing_exports());
-        }
-        if self.actor.is_none() {
-            return Err("--actor is required (every ceremony is audited)".into());
         }
         Ok(())
     }
 
     /// Open the session: provenance, host gate, parsing, audit header and the
     /// validation verdict. `operation` names the audit file.
-    pub fn open(&self, operation: &str, probe: &dyn HostProbe) -> Result<Session, String> {
+    pub fn open(&self, operation: &str, probe: &dyn HostProbe) -> Result<Session, SessionError> {
         self.open_scoped(operation, probe, Scope::Env)
     }
 
@@ -295,110 +265,69 @@ impl SessionArgs {
         operation: &str,
         probe: &dyn HostProbe,
         scope: Scope<'_>,
-    ) -> Result<Session, String> {
-        if self.env.is_none() && !matches!(scope, Scope::Root) {
-            return Err(
-                "--env is required (only a root CA ceremony runs without one: it signs every env)"
-                    .into(),
-            );
+    ) -> Result<Session, SessionError> {
+        if self.env.is_none() && scope != Scope::Root {
+            return Err(SessionError::EnvRequired);
         }
-        self.refuse_unfit_build()?;
-        self.require_inputs()?;
+        // the dev build refuses prod before anything is read
+        if cfg!(feature = "dev") && self.env == Some(Env::Prod) {
+            return Err(SessionError::Gate("a dev build refuses prod".into()));
+        }
+        self.require_inputs().map_err(SessionError::Input)?;
 
-        let manifest = load(&self.manifest_path())?;
-        if let Some(pin) = &self.manifest_sha256 {
-            roster::verify_pin(manifest.text.as_bytes(), pin)
-                .map_err(|e| format!("{}: {e}", manifest.path.display()))?;
-        }
-        let t0: Tier0Manifest = tier0::parse(&manifest.text)
-            .map_err(|e| format!("{} does not parse: {e}", manifest.path.display()))?;
-        let (gate, hatch) = self.gate_for(&t0, scope)?;
+        let (manifest, t0) = load_manifest(&self.ceremony_dir, Some(&self.manifest_sha256))
+            .map_err(SessionError::Input)?;
+        let run = gate::Run {
+            dev_build: cfg!(feature = "dev"),
+            degraded: self.degraded(),
+            env: self.env,
+            simulated_root: self.simulated_root
+                || std::env::var_os("TRUST_OPS_SIMULATED_ROOT_OK").is_some(),
+        };
+        let gate = gate::admit_scope(run, &t0, scope).map_err(SessionError::Gate)?;
         let host = hostcheck::run(probe);
-        let admission = hostcheck::admit(
-            &host,
-            Some(if hatch { self.env() } else { gate }),
-            self.degraded(),
-        )?;
+        let admission =
+            hostcheck::admit(&host, Some(gate), self.degraded()).map_err(SessionError::Host)?;
         for c in host.failures() {
             warn!("host {}: {}", c.name, c.detail);
         }
         if let Some(env) = self.env {
             if t0.env(env).is_none() {
-                return Err(format!("the manifest defines no {env:?} env"));
+                return Err(SessionError::Input(format!(
+                    "the manifest defines no {} env",
+                    env.name()
+                )));
             }
         }
-        let exports = self.load_exports()?;
+        let exports = self.load_exports().map_err(SessionError::Input)?;
 
-        let actor = self.actor.clone().unwrap_or_else(|| "unknown".into());
-        let mut log = match self.audit_dir() {
-            Some(dir) => Some(self.start_log(
-                &t0,
-                &manifest,
-                &exports,
-                &host,
-                admission.degraded,
-                &dir,
-                &actor,
-                operation,
-            )?),
-            None => None,
-        };
-        if let Some((log, _)) = log.as_mut() {
-            record_inputs(
-                log,
-                &actor,
-                &self.ceremony_dir,
-                &manifest,
-                &exports,
-                admission.degraded,
-            )?;
-        }
-
-        let report = validate_all(&t0, exports);
-        Ok(Session {
+        let header = self
+            .header(&manifest, &exports, &host, admission.degraded)
+            .map_err(SessionError::Audit)?;
+        let (log, log_path) = audit_log::start(
+            &self.ceremony_dir.join(AUDIT_DIR),
+            &self.actor,
+            &t0.root_of_trust,
+            operation,
+            header,
+            self.accept_clock_step,
+        )
+        .map_err(SessionError::Audit)?;
+        let report = validate_all(&t0, exports.iter().map(|(_, e)| e.clone()).collect());
+        let mut session = Session {
             t0,
             degraded: admission.degraded,
             log,
-            actor,
+            log_path,
+            actor: self.actor.clone(),
             report,
             dir: self.ceremony_dir.clone(),
-        })
-    }
-
-    /// Refuse prod in a dev build. A dev build has a lowered threshold floor,
-    /// the `--degraded` bypass, so it must not produce a
-    /// verdict, a share or a certificate for prod, on any command.
-    fn refuse_unfit_build(&self) -> Result<(), String> {
-        if cfg!(feature = "dev") && self.env == Some(Env::Prod) {
-            return Err("a dev build refuses prod".into());
-        }
-        Ok(())
-    }
-
-    /// The env the gates run for, and whether the test hatch lifts the root's
-    /// extra refusals. The gates run for the env the scope counts as: the root
-    /// signs every env, so it counts as prod whatever `--env` says, and a dev
-    /// build (or `--degraded`) cannot act on its cards; a dev build may run
-    /// the root's ceremonies, whose certificate is marked "(DEV)".
-    fn gate_for(&self, t0: &Tier0Manifest, scope: Scope<'_>) -> Result<(Env, bool), String> {
-        let gate = scope.effective_env(t0, self.env());
-        let rooted = gate != self.env();
-        // A dev build may run the root's own ceremonies (`ca init`, `ca sign`):
-        // its root certificate carries a "(DEV)" mark in the name, which the
-        // shipped `ca sign` refuses, so it cannot pass as a prod root. Cards
-        // and shares of the root stay behind the prod gate.
-        let dev_root = cfg!(feature = "dev") && matches!(scope, Scope::Root);
-        let hatch = rooted && (root_hatch() || dev_root);
-        if rooted && !hatch {
-            let why = "it signs every env, so it always counts as prod";
-            if self.degraded() {
-                return Err(format!("--degraded is refused for the root CA: {why}"));
-            }
-            if cfg!(feature = "dev") {
-                return Err(format!("a dev build refuses the root CA: {why}"));
-            }
-        }
-        Ok((gate, hatch))
+            gate,
+        };
+        session
+            .record_inputs(&manifest, &exports)
+            .map_err(SessionError::Audit)?;
+        Ok(session)
     }
 
     /// Load and parse the Tier 1 operator exports.
@@ -413,32 +342,19 @@ impl SessionArgs {
         Ok(exports)
     }
 
-    /// Open the audit file and write its header, if an audit directory was given.
-    #[allow(clippy::too_many_arguments)]
-    fn start_log(
+    /// The facts of this run that head its audit file.
+    fn header(
         &self,
-        t0: &Tier0Manifest,
         manifest: &Input,
         exports: &[(Input, Tier1Export)],
         host: &hostcheck::HostReport,
         degraded: bool,
-        dir: &Path,
-        actor: &str,
-        operation: &str,
-    ) -> Result<(AuditLog, PathBuf), String> {
+    ) -> Result<Detail, String> {
         let failed: Vec<&str> = host.failures().map(|c| c.name).collect();
         let mut header = Detail::new()
             .text("tool_version", env!("CARGO_PKG_VERSION"))
             .and_then(|d| d.text("tier", "0"))
-            .and_then(|d| {
-                d.text(
-                    "env",
-                    &self.env.map_or_else(
-                        || "none".to_owned(),
-                        |e| format!("{e:?}").to_ascii_lowercase(),
-                    ),
-                )
-            })
+            .and_then(|d| d.text("env", self.env.map_or("none", Env::name)))
             .and_then(|d| d.flag("degraded", degraded))
             .and_then(|d| d.flag("dev_build", cfg!(feature = "dev")))
             .and_then(|d| {
@@ -458,7 +374,7 @@ impl SessionArgs {
                 .sha256(&format!("tier1_export_{i}_sha256"), &input.sha256)
                 .map_err(|e| e.to_string())?;
         }
-        audit_log::start(dir, actor, &t0.root_of_trust, operation, header)
+        Ok(header)
     }
 }
 
@@ -482,7 +398,7 @@ impl Session {
         audit_target(&self.dir, path)
     }
 
-    /// Append an entry to the audit log, if there is one.
+    /// Append an entry to the audit log.
     pub fn record(
         &mut self,
         action: Action,
@@ -490,11 +406,25 @@ impl Session {
         outcome: Outcome,
         detail: Detail,
     ) -> Result<(), String> {
-        if let Some((log, _)) = self.log.as_mut() {
-            log.append(&self.actor, action, target, outcome, None, Some(detail))
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        self.log
+            .append(&self.actor, action, target, outcome, None, Some(detail))
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Record that the file at `path`, of `role`, was read or written.
+    pub fn record_file(
+        &mut self,
+        role: &str,
+        path: &Path,
+        sha256: &Sha256Hex,
+    ) -> Result<(), String> {
+        let detail = Detail::new()
+            .text("role", role)
+            .and_then(|d| d.sha256("sha256", sha256))
+            .map_err(|e| e.to_string())?;
+        let target = self.target(path);
+        self.record(Action::FileTransfer, &target, Outcome::Ok, detail)
     }
 
     /// Log a refusal that happened after the session opened, so the audit file
@@ -503,6 +433,7 @@ impl Session {
     pub fn refuse(&mut self, action: Action, target: &str, reason: &str) -> String {
         let logged = Detail::new()
             .text("reason", &reason.replace('\n', " "))
+            .or_else(|_| Detail::new().text("reason", "see the screen"))
             .map_err(|e| e.to_string())
             .and_then(|d| self.record(action, target, Outcome::Failed, d));
         match logged {
@@ -510,219 +441,69 @@ impl Session {
             Err(e) => format!("{reason} (and the refusal could not be logged: {e})"),
         }
     }
+
+    /// Refuse a run whose roster did not validate.
+    pub fn require_valid_roster(&mut self, action: Action, target: &str) -> Result<(), String> {
+        if self.report.ok() {
+            return Ok(());
+        }
+        for e in &self.report.errors {
+            error!("{}: {}", e.code, e.message);
+        }
+        Err(self.refuse(
+            action,
+            target,
+            "the roster is invalid; run `roster validate`",
+        ))
+    }
+
+    /// Run `work` for the CA `target`, and record why it was refused.
+    pub fn audited<T>(
+        &mut self,
+        action: Action,
+        target: &str,
+        work: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.require_valid_roster(action, target)?;
+        work(self).map_err(|e| self.refuse(action, target, &e))
+    }
+
+    /// Run the host check again, just before a CA key comes to exist in
+    /// memory: collecting cards can take long enough for the host to change.
+    pub fn recheck_host(&self, probe: &dyn HostProbe) -> Result<(), String> {
+        let host = hostcheck::run(probe);
+        hostcheck::admit(&host, Some(self.gate), self.degraded).map(drop)
+    }
+
+    /// Record what was loaded (the manifest, the exports) in the audit log.
+    fn record_inputs(
+        &mut self,
+        manifest: &Input,
+        exports: &[(Input, Tier1Export)],
+    ) -> Result<(), String> {
+        self.record_file("tier0-manifest", &manifest.path, &manifest.sha256)?;
+        for (input, _) in exports {
+            self.record_file("tier1-operators", &input.path, &input.sha256)?;
+        }
+        if self.degraded {
+            let detail = Detail::new()
+                .flag("degraded", true)
+                .map_err(|e| e.to_string())?;
+            self.record(Action::Degraded, "host-check", Outcome::Ok, detail)?;
+        }
+        Ok(())
+    }
 }
 
 /// The verdict on the document alone, plus the cross-check against the Tier 1
 /// exports (disjointness of the operators).
-fn validate_all(t0: &Tier0Manifest, exports: Vec<(Input, Tier1Export)>) -> Report {
+fn validate_all(t0: &Tier0Manifest, exports: Vec<Tier1Export>) -> Report {
     let mut report = tier0::validate(t0);
-    let only: Vec<Tier1Export> = exports.into_iter().map(|(_, e)| e).collect();
-    let crossed = cross::check(t0, &only);
+    let crossed = cross::check(t0, &exports);
     report.errors.extend(crossed.errors);
     report.warnings.extend(crossed.warnings);
     report
 }
 
-/// Record what was loaded (the manifest, the exports) in the audit log.
-fn record_inputs(
-    log: &mut AuditLog,
-    actor: &str,
-    dir: &Path,
-    manifest: &Input,
-    exports: &[(Input, Tier1Export)],
-    degraded: bool,
-) -> Result<(), String> {
-    let mut files = vec![("tier0-manifest", manifest)];
-    files.extend(exports.iter().map(|(i, _)| ("tier1-operators", i)));
-    for (role, input) in files {
-        let detail = Detail::new()
-            .text("role", role)
-            .and_then(|d| d.sha256("sha256", &input.sha256))
-            .map_err(|e| e.to_string())?;
-        log.append(
-            actor,
-            Action::FileTransfer,
-            &audit_target(dir, &input.path),
-            Outcome::Ok,
-            None,
-            Some(detail),
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    if degraded {
-        log.append(
-            actor,
-            Action::Degraded,
-            "host-check",
-            Outcome::Ok,
-            None,
-            Some(
-                Detail::new()
-                    .flag("degraded", true)
-                    .map_err(|e| e.to_string())?,
-            ),
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-#[cfg(all(test, feature = "dev"))]
-mod dev_build_tests {
-    use super::*;
-    use crate::hostcheck::testing::Fake;
-
-    /// Every command opens a session, so the refusal here covers them all.
-    #[test]
-    fn the_dev_build_refuses_prod_in_every_command() {
-        let args = SessionArgs {
-            ceremony_dir: "/nonexistent".into(),
-            env: Some(Env::Prod),
-            manifest_sha256: None,
-            degraded: true,
-            actor: None,
-            no_tier1_exports: false,
-        };
-        let err = args.open("test", &Fake::good()).err().unwrap();
-        assert!(err.contains("refuses prod"), "{err}");
-    }
-}
-
 #[cfg(test)]
-mod scope_tests {
-    use super::*;
-
-    fn t0() -> Tier0Manifest {
-        let person = |i: u32| {
-            serde_json::json!({
-                "name": format!("t0-{i}"), "fingerprint": format!("{:040X}", i),
-                "public_key_armor": "x", "card_serial": format!("T0-{i}")
-            })
-        };
-        let holders = |names: &[&str]| -> Vec<serde_json::Value> {
-            names
-                .iter()
-                .map(|n| serde_json::json!({"name": n}))
-                .collect()
-        };
-        let mut moved = holders(&["t0-2"]);
-        moved[0]["piv_object"] = "5f0042".into();
-        let doc = serde_json::json!({
-            "root_of_trust": "x", "custodians": [person(1), person(2), person(3)],
-            "root": {"threshold": 1, "holders": [holders(&["t0-1"])[0].clone(), moved[0].clone()]},
-            "envs": {"dev": {"transport": {"threshold": 1, "holders": holders(&["t0-3"])}}}
-        });
-        tier0::parse(&doc.to_string()).unwrap()
-    }
-
-    #[test]
-    fn the_root_and_only_the_roots_objects_count_as_prod() {
-        let t0 = t0();
-        assert_eq!(Scope::Env.effective_env(&t0, Env::Dev), Env::Dev);
-        assert_eq!(Scope::Root.effective_env(&t0, Env::Dev), Env::Prod);
-        let at = |serial, object| Scope::Object { serial, object }.effective_env(&t0, Env::Dev);
-        assert_eq!(at("T0-1", "5fc10d"), Env::Prod, "the derived root object");
-        assert_eq!(at("T0-1", "5FC10D"), Env::Prod, "case does not matter");
-        assert_eq!(at("T0-2", "5f0042"), Env::Prod, "an override");
-        assert_eq!(at("T0-2", "5fc10d"), Env::Dev, "the override moved it");
-        assert_eq!(at("T0-3", "5fc10d"), Env::Dev, "not a root holder");
-        assert_eq!(at("T0-1", "5fc10e"), Env::Dev, "another CA's object");
-        assert_eq!(at("OTHER", "5fc10d"), Env::Dev, "another card");
-        assert_eq!(
-            Scope::Inspect.effective_env(&t0, Env::Dev),
-            Env::Dev,
-            "an inspection of a root holder's card follows --env"
-        );
-    }
-}
-
-#[cfg(test)]
-mod layout_tests {
-    use super::*;
-
-    fn args(dir: &Path) -> SessionArgs {
-        SessionArgs {
-            ceremony_dir: dir.to_path_buf(),
-            env: Some(Env::Dev),
-            manifest_sha256: Some("0".repeat(64)),
-            degraded: false,
-            actor: Some("tester".into()),
-            no_tier1_exports: false,
-        }
-    }
-
-    #[test]
-    fn the_inputs_are_found_by_their_place_in_the_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(TIER1_DIR)).unwrap();
-        for n in ["b.json", "a.json"] {
-            std::fs::write(dir.path().join(TIER1_DIR).join(n), "{}").unwrap();
-        }
-        let a = args(dir.path());
-        assert_eq!(a.manifest_path(), dir.path().join("tier0.json"));
-        assert_eq!(a.audit_dir(), Some(dir.path().join("audit")));
-        let names: Vec<_> = a
-            .tier1_paths()
-            .unwrap()
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["a.json", "b.json"], "in name order");
-        let mut no_actor = args(dir.path());
-        no_actor.actor = None;
-        assert_eq!(no_actor.audit_dir(), None, "no actor, no audit file");
-    }
-
-    #[test]
-    fn a_stray_entry_among_the_exports_is_refused() {
-        for stray in ["notes.txt", "sub", "export.json.bak"] {
-            let dir = tempfile::tempdir().unwrap();
-            let t1 = dir.path().join(TIER1_DIR);
-            std::fs::create_dir(&t1).unwrap();
-            std::fs::write(t1.join("a.json"), "{}").unwrap();
-            if stray == "sub" {
-                std::fs::create_dir(t1.join(stray)).unwrap();
-            } else {
-                std::fs::write(t1.join(stray), "x").unwrap();
-            }
-            let err = args(dir.path()).tier1_paths().unwrap_err();
-            assert!(err.contains("holds exports only"), "{stray}: {err}");
-        }
-    }
-
-    #[test]
-    fn an_export_left_beside_the_manifest_is_named_in_the_refusal() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(MANIFEST_FILE), "{}").unwrap();
-        std::fs::write(dir.path().join("export.json"), "{}").unwrap();
-        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
-        let err = args(dir.path()).require_inputs().unwrap_err();
-        assert!(err.contains("no Tier 1 exports"), "{err}");
-        assert!(err.contains("tier1/"), "says where they go: {err}");
-        assert!(err.contains("export.json"), "names the stray file: {err}");
-        assert!(!err.contains("notes.txt"), "only *.json is named: {err}");
-    }
-
-    #[test]
-    fn a_missing_directory_or_missing_exports_are_refused() {
-        let err = args(Path::new("/nonexistent/ceremony"))
-            .require_inputs()
-            .unwrap_err();
-        assert!(err.contains("is not a directory"), "{err}");
-        let dir = tempfile::tempdir().unwrap();
-        let err = args(dir.path()).require_inputs().unwrap_err();
-        assert!(err.contains("no Tier 1 exports"), "{err}");
-        std::fs::create_dir(dir.path().join(TIER1_DIR)).unwrap();
-        std::fs::write(dir.path().join(TIER1_DIR).join("a.json"), "{}").unwrap();
-        assert!(args(dir.path()).require_inputs().is_ok());
-        let mut a = args(dir.path());
-        a.actor = None;
-        assert!(a.require_inputs().unwrap_err().contains("--actor"));
-        a.manifest_sha256 = None;
-        assert!(
-            a.require_inputs()
-                .unwrap_err()
-                .contains("--manifest-sha256")
-        );
-    }
-}
+mod tests;

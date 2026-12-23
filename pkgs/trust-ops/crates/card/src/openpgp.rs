@@ -14,6 +14,12 @@ use crate::{Error, Transport};
 const AID: [u8; 6] = [0xD2, 0x76, 0x00, 0x01, 0x24, 0x01];
 /// User-interaction flag of the decryption key.
 const UIF_DECRYPTION: u16 = 0x00D7;
+/// Application related data, which carries the key fingerprints.
+const APPLICATION_DATA: u16 = 0x006E;
+/// The constructed object inside it that holds them.
+const DISCRETIONARY: u16 = 0x0073;
+/// Three 20-byte fingerprints: signature, decryption, authentication.
+const FINGERPRINTS: u16 = 0x00C5;
 /// PW status bytes: validity, three maximum lengths, three retry counters.
 const PW_STATUS: u16 = 0x00C4;
 
@@ -54,6 +60,23 @@ impl<T: Transport> OpenPgp<T> {
         }
     }
 
+    /// The fingerprint of the decryption key, in upper-case hex, or `None`
+    /// when the card has none.
+    ///
+    /// # Errors
+    /// [`Error::Protocol`] for application data without the fingerprints.
+    pub fn decryption_fingerprint(&mut self) -> Result<Option<String>, Error> {
+        let data = self.data(APPLICATION_DATA)?;
+        let all = find(&data, FINGERPRINTS, 0)
+            .filter(|v| v.len() == 60)
+            .ok_or_else(|| Error::Protocol("no key fingerprints on the card".into()))?;
+        let key = &all[20..40];
+        Ok(key
+            .iter()
+            .any(|&b| b != 0)
+            .then(|| key.iter().map(|b| format!("{b:02X}")).collect()))
+    }
+
     /// PIN tries left for the user PIN; 0 means it is blocked.
     ///
     /// # Errors
@@ -68,6 +91,41 @@ impl<T: Transport> OpenPgp<T> {
         }
         Ok(v[4])
     }
+}
+
+/// The value of `tag` in the BER-TLV list `data`, also inside the
+/// application data and discretionary templates.
+fn find(data: &[u8], tag: u16, depth: u8) -> Option<&[u8]> {
+    let mut rest = data;
+    while let Some((&first, after)) = rest.split_first() {
+        let (this, after) = if first & 0x1F == 0x1F {
+            let (&second, after) = after.split_first()?;
+            (u16::from_be_bytes([first, second]), after)
+        } else {
+            (u16::from(first), after)
+        };
+        let (&len, after) = after.split_first()?;
+        let (len, after) = match len {
+            0..=127 => (usize::from(len), after),
+            0x81 => (usize::from(*after.first()?), after.get(1..)?),
+            0x82 => (
+                usize::from(u16::from_be_bytes([*after.first()?, *after.get(1)?])),
+                after.get(2..)?,
+            ),
+            _ => return None,
+        };
+        let value = after.get(..len)?;
+        if this == tag {
+            return Some(value);
+        }
+        if depth < 2 && (this == APPLICATION_DATA || this == DISCRETIONARY) {
+            if let Some(found) = find(value, tag, depth + 1) {
+                return Some(found);
+            }
+        }
+        rest = after.get(len..)?;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -91,6 +149,19 @@ mod tests {
             assert_eq!(pgp.pin_retries().unwrap(), 3 - (mode % 3));
         }
         assert_eq!(card(0, 0).pin_retries().unwrap(), 0, "blocked");
+    }
+
+    #[test]
+    fn the_decryption_fingerprint_is_found_in_the_application_data() {
+        let mut fake = FakePiv::new(1, &[0; 24]);
+        fake.set_openpgp(1, 3);
+        let mut pgp = OpenPgp::select(fake).unwrap();
+        assert_eq!(pgp.decryption_fingerprint().unwrap(), None, "no key");
+        let mut fake = FakePiv::new(1, &[0; 24]);
+        fake.set_openpgp(1, 3);
+        fake.set_decryption_fingerprint([0xAB; 20]);
+        let mut pgp = OpenPgp::select(fake).unwrap();
+        assert_eq!(pgp.decryption_fingerprint().unwrap(), Some("AB".repeat(20)));
     }
 
     #[test]

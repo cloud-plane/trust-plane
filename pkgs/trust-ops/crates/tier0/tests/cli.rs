@@ -189,14 +189,14 @@ fn the_pin_the_exports_the_actor_and_the_directory_are_required() {
     let o = run(&b, &["--actor", "ci"]);
     assert!(!o.status.success());
     assert!(
-        stderr(&o).contains("manifest-sha256 is required"),
+        stderr(&o).contains("--manifest-sha256 <MANIFEST_SHA256>"),
         "{}",
         stderr(&o)
     );
 
     let o = run(&b, &["--manifest-sha256", &b.pin]);
     assert!(!o.status.success());
-    assert!(stderr(&o).contains("--actor is required"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("--actor <ACTOR>"), "{}", stderr(&o));
 
     let b = Bench::new();
     fs::remove_file(&b.export).unwrap();
@@ -256,7 +256,7 @@ fn a_dev_build_refuses_prod_and_degraded_is_refused_for_prod_and_a_missing_env()
 
     let o = b.validate("stage", &["--degraded"]);
     assert!(!o.status.success());
-    assert!(stderr(&o).contains("no Stage env"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("no stage env"), "{}", stderr(&o));
 
     assert!(!b.audit_dir().exists() && !b.audit_dir().exists());
 

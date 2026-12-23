@@ -192,11 +192,9 @@ class Lab:
                     san=["bao-1.example.test", "10.0.0.1"], ttl_days=90)  # fmt: skip
         return self.ticket(name, csr, **node | fields)
 
-    def sign_args(self, ca, csr, ticket, env=None, **paths):
+    def sign_args(self, ca, csr, ticket, env=None):
         args = ["ca", "sign", "--ca", ca, "--csr", csr, "--ticket", ticket]
         args += ["--env", env] if env else []
-        for option, path in paths.items():
-            args += [f"--{option.replace('_', '-')}", path]
         return args
 
     @property

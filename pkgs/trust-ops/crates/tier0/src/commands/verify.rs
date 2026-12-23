@@ -15,6 +15,7 @@
 //!   file against both;
 //! - the audit files: each hash chain intact, and the files forming one chain
 //!   through the runs' headers, so a removed run shows;
+//! - no ticket id used for two certificates;
 //! - the audit against the tree, both ways: every CA and certificate was made
 //!   by a logged run, and everything a run made is still there unless a later
 //!   one replaced it;
@@ -32,16 +33,15 @@ use std::process::ExitCode;
 use clap::Args as ClapArgs;
 use trust_ops_core::audit::Sha256Hex;
 use trust_ops_core::roster::cross;
-use trust_ops_core::roster::tier0::{self, Tier0Manifest};
-use trust_ops_core::roster::{self, Env};
+use trust_ops_core::roster::tier0::{self, CaKind, Tier0Manifest};
 
-use super::ca::{Ticket, env_name, file_safe};
-use super::ca::{Which, check_ca_cert, check_record, kind_of, select};
-use super::ca::{profiles_of, ticket_constraints};
-use super::session::{MANIFEST_FILE, SKIPPED_EXPORTS_THERE, TIER1_DIR};
+use super::session::{MANIFEST_FILE, SKIPPED_EXPORTS_THERE, TIER1_DIR, load_manifest};
 use crate::ca::path;
+use crate::ca::policy::{self, Ticket, check_ca_cert, check_record, file_safe};
 use crate::ca::record::{BUILD, CaRecordFile};
-use crate::ca::x509::{self, Profile};
+use crate::ca::x509;
+
+pub(crate) use ledger::vouch;
 
 /// Arguments.
 #[derive(ClapArgs)]
@@ -135,28 +135,13 @@ pub(crate) fn verify(
     let ledger = ledger::audit_runs(dir, head, &mut f);
     let (made, ids) = (subdirs(dir, "ca"), subdirs(dir, "issued"));
     ledger.cross_check(dir, &made, &ids, &mut f);
-    for label in labels(&t0) {
+    for (ca, _) in t0.cas() {
+        let label = ca.label();
         if !made.contains(&label) && !ledger.made(&label) {
             f.notes.push(format!("{label} is not made yet"));
         }
     }
     f
-}
-
-/// The labels of every CA the manifest defines.
-fn labels(t0: &Tier0Manifest) -> Vec<String> {
-    let mut out = vec!["root".to_owned()];
-    for (env, cas) in &t0.envs {
-        for (rec, which) in [
-            (&cas.transport, Which::Transport),
-            (&cas.admin, Which::Admin),
-        ] {
-            if rec.is_some() {
-                out.extend(select(t0, *env, which).ok().map(|(l, _)| l));
-            }
-        }
-    }
-    out
 }
 
 /// Read a text file of the tree, naming it relative to the tree on failure.
@@ -185,28 +170,17 @@ fn manifest(
     no_exports: bool,
     f: &mut Findings,
 ) -> Option<Tier0Manifest> {
-    let text = match read(dir, MANIFEST_FILE) {
-        Ok(t) => t,
+    if pin.is_none() {
+        f.notes.push(format!(
+            "no --manifest-sha256: {MANIFEST_FILE} is checked against itself, not against the signed pin"
+        ));
+    }
+    // a wrong pin is an error, and the rest is still worth checking
+    let t0 = match load_manifest(dir, pin) {
+        Ok((_, t0)) => t0,
         Err(e) => {
             f.error(e);
-            return None;
-        }
-    };
-    match pin {
-        Some(pin) => {
-            if let Err(e) = roster::verify_pin(text.as_bytes(), pin) {
-                f.error(format!("{MANIFEST_FILE}: {e}"));
-            }
-        }
-        None => f.notes.push(format!(
-            "no --manifest-sha256: {MANIFEST_FILE} is checked against itself, not against the signed pin"
-        )),
-    }
-    let t0 = match tier0::parse(&text) {
-        Ok(t) => t,
-        Err(e) => {
-            f.error(format!("{MANIFEST_FILE} does not parse: {e}"));
-            return None;
+            load_manifest(dir, None).ok()?.1
         }
     };
     let mut report = tier0::validate(&t0);
@@ -294,38 +268,17 @@ fn ca(
     let record = CaRecordFile::parse(&read(dir, &rel("ca-record.json"))?)
         .map_err(|e| format!("{}: {e}", rel("ca-record.json")))?;
     f.records += 1;
-    // which CA of the manifest it is
-    let (which, env) = if label == "root" {
-        (Which::Root, Env::Dev)
-    } else {
-        let env = record.env.parse::<Env>().map_err(|_| {
-            format!(
-                "{}: env {:?} is not an env",
-                rel("ca-record.json"),
-                record.env
-            )
-        })?;
-        let which = [Which::Transport, Which::Admin]
-            .into_iter()
-            .find(|w| select(t0, env, *w).is_ok_and(|(l, _)| l == label))
-            .ok_or_else(|| format!("ca/{label}/ is not a CA of the manifest"))?;
-        (which, env)
-    };
-    let (_, rec) = select(t0, env, which)?;
-    let env_str = if label == "root" {
-        "root".to_owned()
-    } else {
-        env_name(env)
-    };
-    check_record(&record, t0, &rec, label, &env_str, kind_of(env, which))
-        .map_err(|e| format!("{}: {e}", rel("ca-record.json")))?;
+    let ca = CaKind::from_label(label)
+        .filter(|ca| t0.ca(*ca).is_some())
+        .ok_or_else(|| format!("ca/{label}/ is not a CA of the manifest"))?;
+    check_record(&record, t0, ca).map_err(|e| format!("{}: {e}", rel("ca-record.json")))?;
 
     // the certificate, if the CA has one, and the request, if it is still pending
     let cert_rel = rel("ca.crt.pem");
     let mut passed = None;
     if dir.join(&cert_rel).exists() {
         let cert = der(dir, &cert_rel, "CERTIFICATE")?;
-        let issuer = check_ca_cert(&cert, &t0.ca_names, &t0.root_of_trust, label)
+        let issuer = check_ca_cert(&cert, &t0.ca_names, &t0.root_of_trust, ca)
             .map_err(|e| format!("{cert_rel}: {e}"))?;
         if Sha256Hex::of(&issuer.point).as_str() != record.public_key_sha256 {
             return Err(format!("{cert_rel}: not for the key the record names"));
@@ -382,49 +335,13 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
     if !file_safe(id) {
         return Err(format!("issued/{id}/ is not a ticket id"));
     }
-    let ticket_text = read(dir, &rel("ticket.json"))?;
-    let ticket: Ticket =
-        serde_json::from_str(&ticket_text).map_err(|e| format!("{}: {e}", rel("ticket.json")))?;
+    let ticket = Ticket::parse(&read(dir, &rel("ticket.json"))?)
+        .map_err(|e| format!("{}: {e}", rel("ticket.json")))?;
     if ticket.id != id {
         return Err(format!(
             "{}: names ticket {:?}, not {id}",
             rel("ticket.json"),
             ticket.id
-        ));
-    }
-    let profile = Profile::parse(&ticket.profile)
-        .ok_or_else(|| format!("{}: unknown profile", rel("ticket.json")))?;
-
-    // the request is the one the ticket names, as given
-    let csr_text = read(dir, &rel("request.csr.pem"))?;
-    if !ticket
-        .csr_sha256
-        .eq_ignore_ascii_case(Sha256Hex::of(csr_text.as_bytes()).as_str())
-    {
-        return Err(format!(
-            "{}: not the request the ticket names (csr_sha256)",
-            rel("request.csr.pem")
-        ));
-    }
-    let csr = x509::parse_csr(&der(dir, &rel("request.csr.pem"), "CERTIFICATE REQUEST")?)
-        .map_err(|e| format!("{}: {e}", rel("request.csr.pem")))?;
-
-    // the certificate: for that key, with that subject, signed by the signer
-    let cert = der(dir, &rel("cert.crt.pem"), "CERTIFICATE")?;
-    let info = x509::parse_cert_info(&cert).map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
-    if info.point != csr.point {
-        return Err(format!(
-            "{}: not for the key of the request",
-            rel("cert.crt.pem")
-        ));
-    }
-    let subject =
-        x509::subject_for(profile, &t0.ca_names, &ticket.subject_cn).map_err(|e| e.to_string())?;
-    if info.subject != subject {
-        return Err(format!(
-            "{}: its subject is {}, the ticket's is {subject}",
-            rel("cert.crt.pem"),
-            info.subject
         ));
     }
     // the signer is a CA this run verified, found by label in that set, so a
@@ -436,6 +353,31 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
             ticket.ca
         )
     })?;
+    let signer_ca = CaKind::from_label(&ticket.ca)
+        .ok_or_else(|| format!("{}: {:?} is not a CA", rel("ticket.json"), ticket.ca))?;
+    // what the ticket may have had signed, as `ca sign` decides it
+    let csr_text = read(dir, &rel("request.csr.pem"))?;
+    let plan = policy::plan(t0, signer_ca, None, &ticket, &csr_text)
+        .map_err(|e| format!("issued/{id}/: {e}"))?;
+
+    // the certificate: for that key, with that subject, signed by the signer
+    let cert = der(dir, &rel("cert.crt.pem"), "CERTIFICATE")?;
+    let info = x509::parse_cert_info(&cert).map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
+    if info.point != plan.csr.point {
+        return Err(format!(
+            "{}: not for the key of the request",
+            rel("cert.crt.pem")
+        ));
+    }
+    let subject = x509::subject_for(plan.spec.profile(), &t0.ca_names, &ticket.subject_cn)
+        .map_err(|e| e.to_string())?;
+    if info.subject != subject {
+        return Err(format!(
+            "{}: its subject is {}, the ticket's is {subject}",
+            rel("cert.crt.pem"),
+            info.subject
+        ));
+    }
     let signer = x509::parse_cert_info(signer_der)
         .map_err(|e| format!("ca/{}/ca.crt.pem: {e}", ticket.ca))?;
     x509::verify_signed_by(&cert, &signer.point)
@@ -447,47 +389,10 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
             ticket.ca
         ));
     }
+    x509::check_issued(&cert, &plan.spec, &signer.key_id, plan.ttl_days)
+        .map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
 
-    // what the ticket authorised is what the certificate is: the signer's own
-    // profile, the ticket's names and lifetime, the profile's extensions
-    let allowed = match ticket.ca.as_str() {
-        "root" => Which::Root,
-        l if l.ends_with("-transport") => Which::Transport,
-        l if l.ends_with("-admin") => Which::Admin,
-        _ => {
-            return Err(format!(
-                "{}: {:?} is not a CA",
-                rel("ticket.json"),
-                ticket.ca
-            ));
-        }
-    };
-    let allowed = profiles_of(allowed);
-    if !allowed.contains(&profile) {
-        return Err(format!(
-            "{}: a {} ticket, but {} signs {} certificates only",
-            rel("ticket.json"),
-            profile.name(),
-            ticket.ca,
-            allowed
-                .iter()
-                .map(|p| p.name())
-                .collect::<Vec<_>>()
-                .join(" and ")
-        ));
-    }
-    let constraints = ticket_constraints(t0, &ticket.env, profile, &ticket)
-        .map_err(|e| format!("{}: {e}", rel("ticket.json")))?;
-    x509::check_issued(
-        &cert,
-        profile,
-        &ticket.san,
-        constraints.as_ref(),
-        ticket.ttl_days,
-    )
-    .map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
-
-    let root = if ticket.ca == "root" {
+    let root = if signer_ca == CaKind::Root {
         None
     } else {
         Some(verified.get("root").ok_or_else(|| {
@@ -499,41 +404,31 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
     };
     // what a TLS peer would ask of it
     if let Some(root) = root {
-        path::validate_leaf(&cert, signer_der, root, profile)
+        path::validate_leaf(&cert, signer_der, root, plan.spec.profile())
             .map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
     }
 
     // the chain file: the certificate, then the signer, then the root
-    let chain = std::fs::read_to_string(dir.join(rel("chain.pem")))
-        .map_err(|e| format!("{}: {e}", rel("chain.pem")))?;
+    let chain = read(dir, &rel("chain.pem"))?;
     let parts = x509::pem_blocks("CERTIFICATE", &chain)
         .map_err(|e| format!("{}: {e}", rel("chain.pem")))?;
-    if parts.first() != Some(&cert) {
+    let want: Vec<&Vec<u8>> = [Some(&cert), Some(signer_der), root]
+        .into_iter()
+        .flatten()
+        .collect();
+    if parts.iter().collect::<Vec<_>>() != want {
         return Err(format!(
-            "{}: does not start with the certificate",
+            "{}: is not exactly the certificate, its signer and the root",
             rel("chain.pem")
         ));
-    }
-    if parts.get(1) != Some(signer_der) {
-        return Err(format!(
-            "{}: the signer's certificate is not second",
-            rel("chain.pem")
-        ));
-    }
-    if let Some(root) = root {
-        if parts.get(2) != Some(root) {
-            return Err(format!("{}: the root is not third", rel("chain.pem")));
-        }
-    }
-    if parts.len() != 2 + usize::from(root.is_some()) {
-        return Err(format!("{}: holds more than its chain", rel("chain.pem")));
     }
 
     // a CA certificate is also the CA's own
-    if let Some(for_ca) = &ticket.for_ca {
-        if verified.get(for_ca) != Some(&cert) {
+    if let Some(for_ca) = plan.for_ca {
+        let label = for_ca.label();
+        if verified.get(&label) != Some(&cert) {
             return Err(format!(
-                "ca/{for_ca}/ca.crt.pem is not the certificate issued/{id}/ made for it"
+                "ca/{label}/ca.crt.pem is not the certificate issued/{id}/ made for it"
             ));
         }
     }
