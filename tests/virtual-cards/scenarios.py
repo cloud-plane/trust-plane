@@ -457,9 +457,13 @@ def the_transport_ca_certifies_the_nodes_and_nothing_else(lab):
     ):
         csr = request(lab.home, name, "bao-1")
         ticket = lab.node_ticket(name, csr, san=san)
-        expect(lab.run(*lab.sign_args("transport", csr, ticket, env="dev")), True)
-        done = openssl("verify", "-CAfile", root, "-untrusted", transport, lab.issued(name), check=False)
-        assert (done.returncode == 0) == allowed, san
+        args = lab.sign_args("transport", csr, ticket, env="dev")
+        if allowed:
+            expect(lab.run(*args), True)
+            openssl("verify", "-CAfile", root, "-untrusted", transport, lab.issued(name))
+        else:
+            expect(lab.run(*args), False, "NameConstraint")
+            assert not (lab.ceremony / "issued" / name).exists(), san
     assert subject(lab.issued("listed")) == "CN=bao-1"
 
 

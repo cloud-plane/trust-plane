@@ -245,6 +245,10 @@ A `sub-ca` certificate (the root signing a transport or admin CA) is also
 installed as `DIR/ca/<for_ca>/ca.crt.pem`, which must not exist yet. The CA
 needs its certificate there before it can sign.
 
+A node or operator certificate is path-validated before it is written. A ticket
+naming a host or address outside its CA's name constraints ends in an error
+(`NameConstraintViolation`), after the cards, and leaves no `issued/<ticket id>/`.
+
 It carries critical name constraints (design 4.1). A transport CA may certify
 the names and ranges of `envs.<env>.transport_names` only. An admin CA signs
 operator certificates, which carry no network name, so it may certify none:
@@ -335,7 +339,11 @@ It checks that the pieces agree:
 - every `issued/<id>/`: the request against the hash in the ticket, the
   certificate against the request's key and the ticket's subject, its signature,
   the profile its signer may issue, the ticket's names and lifetime, the
-  profile's extensions, and the chain file (certificate, signer, root);
+  profile's extensions, and the chain file (certificate, signer, root, and
+  nothing else);
+- every node and operator certificate as a TLS peer would check it (RFC 5280
+  path validation by `rustls-webpki`, as of the start of its validity): within
+  its CA's name constraints and path lengths, with a usable extended key usage;
 - the audit files: each hash chain intact, and the runs linked through each
   header's `prev_run` and `prev_run_head`, so a removed or altered run shows;
 - the audit against the tree, both ways: every CA, sub-CA certificate and

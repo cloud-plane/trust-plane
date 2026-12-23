@@ -31,6 +31,7 @@ use super::common::{
 };
 use crate::ca::key::CaKey;
 use crate::ca::object;
+use crate::ca::path;
 use crate::ca::record::CaRecordFile;
 use crate::ca::share;
 use crate::ca::x509::{self, IssueParams, Profile};
@@ -1025,6 +1026,13 @@ fn quorum_and_issue(
     }
     let der = issue_certificate(&key, vetted, &loaded.ticket, &session.t0.ca_names, now_secs)?;
     drop(key);
+    // nothing is written that a TLS peer would refuse
+    if let Some(root) = &vetted.root_pem {
+        let root = x509::pem_decode("CERTIFICATE", root).map_err(|e| e.to_string())?;
+        let signer =
+            x509::pem_decode("CERTIFICATE", &loaded.cert.text).map_err(|e| e.to_string())?;
+        path::validate_leaf(&der, &signer, &root, vetted.profile)?;
+    }
     publish(session, label, loaded, vetted, &der)
 }
 

@@ -63,6 +63,10 @@ impl Ceremony {
 
     /// Sign `csr` (a path in the tree) under `ticket`.
     fn sign(&mut self, ca: &str, csr: &Path, ticket: serde_json::Value) {
+        self.try_sign(ca, csr, ticket).unwrap();
+    }
+
+    fn try_sign(&mut self, ca: &str, csr: &Path, ticket: serde_json::Value) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(2));
         let dir = self.dir();
         let file = dir.join(format!("{}.ticket.json", ticket["id"].as_str().unwrap()));
@@ -87,7 +91,7 @@ impl Ceremony {
             argv.extend(["--env", "dev"]);
         }
         let cli = SignCli::try_parse_from(argv).unwrap();
-        sign::execute(&cli.args, &Fake::good(), &mut self.cards, NOW).unwrap();
+        sign::execute(&cli.args, &Fake::good(), &mut self.cards, NOW)
     }
 
     fn sign_transport_ca(&mut self, id: &str) {
@@ -103,6 +107,22 @@ impl Ceremony {
     }
 
     fn sign_node(&mut self, id: &str) {
+        self.try_sign_node(id, "bao-1.example.test").unwrap();
+    }
+
+    /// Change what the manifest lets the transport CA certify, and pin it anew.
+    fn set_transport_names(&mut self, names: &[&str]) {
+        let path = self.dir().join("tier0.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        doc["envs"]["dev"]["transport_names"] = json!({"dns_names": names});
+        let text = doc.to_string();
+        fs::write(&path, &text).unwrap();
+        self.s.args.session.manifest_sha256 =
+            Some(Sha256Hex::of(text.as_bytes()).as_str().to_owned());
+    }
+
+    fn try_sign_node(&mut self, id: &str, san: &str) -> Result<(), String> {
         let key = crate::ca::key::CaKey::generate().unwrap();
         let pem = crate::ca::x509::pem(
             "CERTIFICATE REQUEST",
@@ -111,14 +131,14 @@ impl Ceremony {
         );
         let csr = self.dir().join(format!("{id}.csr.pem"));
         fs::write(&csr, &pem).unwrap();
-        self.sign(
+        self.try_sign(
             "transport",
             &csr,
             json!({"id": id, "ca": "dev-transport", "env": "dev",
                    "csr_sha256": Sha256Hex::of(pem.as_bytes()).as_str(),
                    "profile": "node", "subject_cn": "bao-1",
-                   "san": ["bao-1.example.test"], "ttl_days": 30}),
-        );
+                   "san": [san], "ttl_days": 30}),
+        )
     }
 
     fn verify(&self, head: Option<&str>) -> Findings {
@@ -296,4 +316,41 @@ fn a_replaced_ca_takes_its_old_issuances_with_it() {
     };
     c.init(Which::Transport);
     accepted(&c.verify(Some(&c.head())));
+}
+
+// path validation
+
+/// Each certificate is what its ticket says, and the transport CA now in the
+/// tree does not permit one of them: a TLS peer would refuse it.
+#[test]
+fn a_node_outside_its_cas_name_constraints_is_refused() {
+    let mut c = Ceremony::new(&keys());
+    c.set_transport_names(&["bao-1.example.test", "other.example.test"]);
+    c.sign_transport_ca("transport-wide");
+    c.try_sign_node("node-1", "other.example.test").unwrap();
+    c.set_transport_names(&["bao-1.example.test"]);
+    fs::remove_file(c.dir().join("ca/dev-transport/ca.crt.pem")).unwrap();
+    c.sign_transport_ca("transport-narrow");
+    refused(&c.verify(None), "NameConstraint");
+}
+
+#[test]
+fn ca_sign_refuses_a_name_its_ca_does_not_permit() {
+    let mut c = Ceremony::new(&keys());
+    c.sign_transport_ca("transport-ca");
+    let e = c.try_sign_node("node-1", "evil.example.test").unwrap_err();
+    assert!(e.contains("NameConstraint"), "{e}");
+    assert!(!c.dir().join("issued/node-1").exists());
+    let run = fs::read_to_string(c.runs().pop().unwrap()).unwrap();
+    assert!(run.contains(r#""outcome":"failed""#), "{run}");
+}
+
+#[test]
+fn a_chain_file_with_more_than_its_chain_is_refused() {
+    let c = signed(&keys());
+    let path = c.dir().join("issued/node-1/chain.pem");
+    let chain = fs::read_to_string(&path).unwrap();
+    let leaf = fs::read_to_string(c.dir().join("issued/node-1/cert.crt.pem")).unwrap();
+    fs::write(&path, format!("{chain}{leaf}")).unwrap();
+    refused(&c.verify(None), "issued/node-1/chain.pem");
 }

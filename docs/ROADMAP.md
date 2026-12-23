@@ -46,7 +46,7 @@
   the pinned manifest, Tier 1 exports and audit header; `env check`; degraded
   mode, refused for prod; `ca init` and `ca sign` over smartcards: AWS-LC
   key, shares wrapped by `gpg`, root self-signed, transport and admin CSRs,
-  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card, against its audit both ways and against a recorded audit head), quorum reconstruction with generation and key checks,
+  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card, against its audit both ways and against a recorded audit head; node and operator certificates are path-validated at `ca sign` and in `verify`), quorum reconstruction with generation and key checks,
   certificates built from a ticket and a profile, audited), the PC/SC card crate
   (`trust-ops-card`: PIV objects and the management-key handshake, tested
   against an in-memory card and on a real YubiKey), decryption on the card

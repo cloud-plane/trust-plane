@@ -339,7 +339,8 @@ roster and against its certificate and request, every CA certificate against the
 name the roster gives it and the root's signature, every issuance (request
 against ticket hash, certificate against request key and subject, signature,
 the signer's profile, the ticket's names and lifetime, the profile's extensions,
-chain file to the root), and the audit files' chains and their linkage. It holds
+chain file to the root), path validation of every node and operator
+certificate, and the audit files' chains and their linkage. It holds
 the tree to the audit both ways: each CA, sub-CA certificate and issuance was
 made by a logged run, and nothing a run made is gone unless a later run replaced
 it. A chain cannot show that its end was cut off, so `verify` prints the head of
@@ -385,8 +386,11 @@ of shares go through `gpg` (below). The `ssh` of the host is not used (design
 **Crypto choices.** CA keys, signing and CSR signature checks use AWS-LC
 (`aws-lc-rs`: FIPS 140-3 validated, fuzzed, partly formally verified), not
 pure-Rust curve crates, which have no comparable public audit. X.509 and
-PKCS#10 DER structures come from the `x509-cert` and `der` types, and the
-output is checked against `openssl` in a Nix interop check. Shares are wrapped
+PKCS#10 DER structures come from the `x509-cert` and `der` types, PEM is read
+by `rustls-pki-types`, and node and operator certificates are path-validated by
+`rustls-webpki` (no CA certificate: it validates end entities only) both before
+`ca sign` writes them and in `verify`. Neither brings in TLS. The output is
+checked against `openssl` in a Nix interop check. Shares are wrapped
 by `gpg`, the most scrutinised OpenPGP implementation, run as a subprocess with
 a cleared environment, a fresh 0700 `GNUPGHOME` removed on every exit, no
 dirmngr or key lookup, the plaintext on stdin and the ciphertext on stdout, and

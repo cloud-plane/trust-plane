@@ -39,6 +39,7 @@ use super::ca::{Ticket, env_name, file_safe};
 use super::ca::{Which, check_ca_cert, check_record, kind_of, select};
 use super::ca::{profiles_of, ticket_constraints};
 use super::session::{MANIFEST_FILE, SKIPPED_EXPORTS_THERE, TIER1_DIR};
+use crate::ca::path;
 use crate::ca::record::{BUILD, CaRecordFile};
 use crate::ca::x509::{self, Profile};
 
@@ -486,34 +487,46 @@ fn one_issued(dir: &Path, t0: &Tier0Manifest, verified: &Verified, id: &str) -> 
     )
     .map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
 
+    let root = if ticket.ca == "root" {
+        None
+    } else {
+        Some(verified.get("root").ok_or_else(|| {
+            format!(
+                "{}: the root did not verify, so nothing closes it",
+                rel("chain.pem")
+            )
+        })?)
+    };
+    // what a TLS peer would ask of it
+    if let Some(root) = root {
+        path::validate_leaf(&cert, signer_der, root, profile)
+            .map_err(|e| format!("{}: {e}", rel("cert.crt.pem")))?;
+    }
+
     // the chain file: the certificate, then the signer, then the root
     let chain = std::fs::read_to_string(dir.join(rel("chain.pem")))
         .map_err(|e| format!("{}: {e}", rel("chain.pem")))?;
-    let mut parts = chain.split_inclusive("-----END CERTIFICATE-----\n");
-    let decode =
-        |p: Option<&str>| p.and_then(|p| x509::pem_decode("CERTIFICATE", p.trim_start()).ok());
-    if decode(parts.next()).as_deref() != Some(cert.as_slice()) {
+    let parts = x509::pem_blocks("CERTIFICATE", &chain)
+        .map_err(|e| format!("{}: {e}", rel("chain.pem")))?;
+    if parts.first() != Some(&cert) {
         return Err(format!(
             "{}: does not start with the certificate",
             rel("chain.pem")
         ));
     }
-    if decode(parts.next()).as_deref() != Some(signer_der.as_slice()) {
+    if parts.get(1) != Some(signer_der) {
         return Err(format!(
             "{}: the signer's certificate is not second",
             rel("chain.pem")
         ));
     }
-    if ticket.ca != "root" {
-        let root = verified.get("root").ok_or_else(|| {
-            format!(
-                "{}: the root did not verify, so nothing closes it",
-                rel("chain.pem")
-            )
-        })?;
-        if decode(parts.next()).as_deref() != Some(root.as_slice()) {
+    if let Some(root) = root {
+        if parts.get(2) != Some(root) {
             return Err(format!("{}: the root is not third", rel("chain.pem")));
         }
+    }
+    if parts.len() != 2 + usize::from(root.is_some()) {
+        return Err(format!("{}: holds more than its chain", rel("chain.pem")));
     }
 
     // a CA certificate is also the CA's own
