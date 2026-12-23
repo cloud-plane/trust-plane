@@ -67,7 +67,7 @@ PINs, most relevant for a low-threshold CA. It is a per-key roster setting
   matter.
 - This is a documented exception to "nothing is ever written down" (design 4.1)
   when the passphrase is kept on paper; it is useless without M cards.
-- A re-share moves ciphertext shares and leaves the passphrase unchanged;
+- A re-share splits the ciphertext again and leaves the passphrase unchanged;
   rotating the passphrase needs a full reconstruction and a new split.
 
 ## Other offline CAs: transport and (optionally) admin
@@ -135,12 +135,13 @@ material, never an artifact blob. Two people present for every write to custody.
    encryption subkey). Plaintext shares exist only in RAM, per recipient, and
    are wiped after wrapping (design 12.4 rules apply to the ceremony master:
    mlocked buffers, zeroized on drop, stdin only).
-6. Stage to cards: write each ciphertext to the holder's PIV data object
-   (`card write`, design 12.2; Yubico-writable range, unique object ID per
-   operator, management key + PIN for the write). Attest the object hash at
-   write.
-7. Read back: re-attest every object (`card attest`), record the hashes in the
-   transcript and the key-free manifest. Never a share value.
+6. Stage to cards: `ca init` writes each ciphertext, behind a line naming the CA
+   and the generation, to the holder's PIV data object (a retired certificate
+   object by default; the roster may name another). The write needs the card's
+   management key.
+7. Read back: `ca init` reads each object back, compares it and records its hash
+   in `ca/<label>/ca-record.json`. Copy the hashes to the transcript. Never a
+   share value.
 8. Zeroize: RAM buffers wiped, tool exits (design 12.4).
 9. Custody hand-off: cards into tamper-evident bags, logged, to geographically
    separate sites (design 7.6). PINs stay with their holders, stored separately
@@ -174,23 +175,30 @@ and the name constraints of what gets signed: design 4.1):
 ## Ceremony: re-share (card refresh, not a rekey)
 
 Triggers: a dead or lost card **above** threshold; a card near end of firmware
-support (A22); object-level surprises the A17–A20 verification anticipated. PIV
-objects have **no delete** — overwrite is the only removal:
+support (A22); object-level surprises the A17–A20 verification anticipated; a
+custodian joining, or **leaving or demoted** (within 30 days, design 7.6).
 
-1. Reconstruct nothing: the surviving holders decrypt the affected share(s)
-   on-card (PIN), and the share is written to the replacement card's object with
-   a fresh attestation; read back and re-attest.
-2. Overwrite the old object on the dead/dying card's slot if the card is still
-   reachable; if not, the record notes the object is unreachable and roster
-   custody moves on.
-3. Update the roster (new `pivObject`/fingerprint if the replacement carries new
-   key material — a swapped card usually means a new OpenPGP subkey, so the
-   share must be re-wrapped to the new roster key, not merely copied).
+`trust-ops-tier0` has no re-share command yet. Until it has one, the only way to
+give a replacement card a share is `ca init`, which makes a **new CA key** (for
+the root, a rollover). The ceremony is meant to run like this:
 
-A custodian **leaving or demoted** triggers a re-split within 30 days (design
-7.6): reconstruct from M old shares, split fresh randomness over the new roster,
-wrap and stage as above. Re-share moves a share; re-split regenerates the share
-set. Neither is a rekey of the root.
+A replacement card carries a new key, and a share is encrypted to one holder's
+key, so the lost share cannot be moved or recovered from the other holders'
+shares alone. The key is combined and split again:
+
+1. Update the roster (the holder's fingerprint, public key and card serial) and
+   pin it anew. It must be validated and witnessed as the first one was.
+2. A quorum of holders whose roster entry is unchanged decrypt their shares
+   on-card (PIN). Combine them in mlocked RAM and check the key against the CA
+   certificate.
+3. Split with fresh randomness over the updated roster, wrap and stage as above,
+   on **every** holder's card. The new record replaces the old one.
+4. Once per CA the replaced holder had a share of.
+
+PIV objects have **no delete**: writing the new share over the old one is the
+only removal. A lost or dead card keeps its old share, and M shares of the old
+split still give the same key. If a card may have been stolen rather than lost,
+treat it as a compromise suspicion (rollover, below), not as a re-share.
 
 ## Ceremony: rollover
 
