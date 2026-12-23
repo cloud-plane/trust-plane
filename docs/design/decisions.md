@@ -36,7 +36,7 @@ parts of this design.
   next to that holder's OpenPGP decryption key (design 4.1 Option A′,
   design 12.2 `card write|read|attest`, design 12.7): nothing is ever
   written to paper, files or disk, and the recombined key exists only in
-  mlocked ceremony RAM at signing time, re-attested per object. Secrecy
+  ceremony RAM (zeroized, swap off) at signing time, re-attested per object. Secrecy
   does not ride on unverified firmware object gating (A17): an unprotected
   export yields ciphertext only, and decryption needs the holder's card
   and OpenPGP PIN. Loss below threshold is a new root ceremony plus

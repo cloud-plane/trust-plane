@@ -49,7 +49,7 @@ impl CaKey {
         if scalar.len() != SCALAR_LEN {
             return Err(KeyError::Scalar);
         }
-        let der = Secret::new(ec_private_key_der(scalar));
+        let der = ec_private_key_der(scalar);
         let pair =
             EcdsaKeyPair::from_private_key_der(&ECDSA_P384_SHA384_ASN1_SIGNING, der.expose())
                 .map_err(|_| KeyError::Scalar)?;
@@ -84,14 +84,19 @@ impl CaKey {
 
 /// RFC 5915 `ECPrivateKey` with the scalar and the curve, no public key (it is
 /// derived): `SEQUENCE { INTEGER 1, OCTET STRING scalar, [0] OID }`.
-fn ec_private_key_der(scalar: &[u8]) -> Vec<u8> {
-    let mut body = vec![0x02, 0x01, 0x01, 0x04, scalar.len() as u8];
-    body.extend_from_slice(scalar);
-    body.extend_from_slice(&[0xa0, SECP384R1_OID.len() as u8]);
-    body.extend_from_slice(&SECP384R1_OID);
-    let mut der = vec![0x30, body.len() as u8];
-    der.extend_from_slice(&body);
-    der
+///
+/// The buffer holds the CA private key, so it is allocated once at its final
+/// size (a growing `Vec` would leave copies in freed memory) and is wiped on
+/// drop as a [`Secret`].
+fn ec_private_key_der(scalar: &[u8]) -> Secret {
+    // INTEGER 1 (3), OCTET STRING header (2), [0] header (2)
+    let body = 3 + 2 + scalar.len() + 2 + SECP384R1_OID.len();
+    let mut der = Vec::with_capacity(2 + body);
+    der.extend_from_slice(&[0x30, body as u8, 0x02, 0x01, 0x01, 0x04, scalar.len() as u8]);
+    der.extend_from_slice(scalar);
+    der.extend_from_slice(&[0xa0, SECP384R1_OID.len() as u8]);
+    der.extend_from_slice(&SECP384R1_OID);
+    Secret::new(der)
 }
 
 #[cfg(test)]

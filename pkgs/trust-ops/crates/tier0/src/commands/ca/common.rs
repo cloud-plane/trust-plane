@@ -253,11 +253,11 @@ pub fn resolve<'a>(
 /// at the keyboard.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-/// The YubiKeys on this machine (through the `gpg` on `PATH`), with the
+/// The YubiKeys on this machine (through [`crate::gpg::Gpg::system`]), with the
 /// operator prompted at the terminal.
 pub fn hardware() -> crate::card::hw::HwCards {
     crate::card::hw::HwCards::new(
-        crate::gpg::Gpg::new("gpg"),
+        crate::gpg::Gpg::system(),
         std::rc::Rc::new(crate::card::hw::TtyPrompt),
     )
     .waiting(WAIT)

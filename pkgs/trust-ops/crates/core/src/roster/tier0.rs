@@ -364,6 +364,16 @@ pub fn parse(json: &str) -> Result<Tier0Manifest, serde_json::Error> {
 #[must_use]
 pub fn validate(m: &Tier0Manifest) -> Report {
     let mut r = Report::default();
+    if !is_root_name(&m.root_of_trust) {
+        r.err(
+            "E_NAME",
+            format!(
+                "tier 0 root_of_trust {:?}: 1 to {MAX_ROOT_NAME} of A-Z a-z 0-9 . _ -, not \
+                 starting with '.' (it names files and certificates)",
+                m.root_of_trust
+            ),
+        );
+    }
     validate_pool(m, &mut r);
     validate_envs(m, &mut r);
     validate_policies(m, &mut r);
@@ -373,6 +383,21 @@ pub fn validate(m: &Tier0Manifest) -> Report {
     validate_intermediates(m, &mut r);
     validate_transport_names(m, &mut r);
     r
+}
+
+/// The longest `root_of_trust` accepted.
+pub const MAX_ROOT_NAME: usize = 40;
+
+/// Whether `name` can be a `root_of_trust`: it becomes part of audit file
+/// names and of every CA's common name (at most 64 characters).
+#[must_use]
+pub fn is_root_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_ROOT_NAME
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// A lower-case DNS name: no wildcard, no empty label, not an address.
@@ -488,6 +513,13 @@ fn validate_pool(m: &Tier0Manifest, r: &mut Report) {
             r.err(
                 "E_DUP_CUSTODIAN",
                 format!("tier 0: custodian {} defined twice", c.name),
+            );
+        }
+        // written without spaces: it is compared as written with what gpg prints
+        if c.fingerprint.contains(char::is_whitespace) {
+            r.err(
+                "E_FINGERPRINT",
+                format!("tier 0 {}: the fingerprint has spaces in it", c.name),
             );
         }
         if let Some(fp) = check_fingerprint(r, &format!("tier 0 {}", c.name), &c.fingerprint) {

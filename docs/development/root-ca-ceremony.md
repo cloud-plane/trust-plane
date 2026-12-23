@@ -24,7 +24,7 @@ another option; the procedure changes only at "stage shares" and "sign".
 
 | Option           | Share storage                                                                                                                                                              | Recovery above threshold                                                             | Recovery below threshold                             |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| **A′ (default)** | Shamir shares, PGP-wrapped to each holder's roster OpenPGP key, written **only** as PIN-gated PIV data objects (`5f0000`–`5fffff`) on the custodians' dual-applet YubiKeys | Reconstruct in mlocked RAM on the air-gapped signing machine; software-sign from RAM | New root ceremony + dual-trust rollover (design 8.2) |
+| **A′ (default)** | Shamir shares, PGP-wrapped to each holder's roster OpenPGP key, written **only** as PIN-gated PIV data objects (`5f0000`–`5fffff`) on the custodians' dual-applet YubiKeys | Reconstruct in RAM on the air-gapped signing machine; software-sign from RAM | New root ceremony + dual-trust rollover (design 8.2) |
 | A                | The same split on offline media (paper, encrypted files)                                                                                                                   | Same, from media                                                                     | Same                                                 |
 | A″               | Nothing written: a non-exportable touch-always key generated inside one token                                                                                              | — (no shares exist)                                                                  | Full rollover only                                   |
 | B                | Key generated inside a quorum HSM (YubiHSM 2 or similar), kept offline                                                                                                     | Hardware-enforced quorum at execution time                                           | Rollover                                             |
@@ -56,7 +56,7 @@ PINs, most relevant for a low-threshold CA. It is a per-key roster setting
 
 - The passphrase is held by a role separate from the custodians (a pair of
   ceremony officers), at least eight diceware words, one per key. It is entered
-  through the ceremony master's no-echo, mlocked, zeroizing prompt; it is never
+  through the ceremony master's no-echo, zeroizing prompt; it is never
   on argv, in a file or in the transcript. The transcript records the KDF
   parameters only.
 - Reconstruction yields ciphertext only. The AEAD tag is the sole verifier: no
@@ -122,7 +122,7 @@ material, never an artifact blob. Two people present for every write to custody.
    announced, transcript started.
 2. Validate the roster; confirm every custodian's card is present; each PIN is
    entered by its holder only, never recorded, never shared.
-3. Generate the keypair **in mlocked ceremony RAM** on the air-gapped host —
+3. Generate the keypair **in ceremony RAM** on the air-gapped host —
    never inside a token: a PIV key is non-exportable and could not be split
    (design 4.1). ECC P-384, 10-year validity. Self-sign the root certificate;
    record the certificate and its fingerprint in the transcript (the public
@@ -134,7 +134,9 @@ material, never an artifact blob. Two people present for every write to custody.
 5. Wrap: PGP-encrypt each share to its holder's roster Tier 0 key (the
    encryption subkey). Plaintext shares exist only in RAM, per recipient, and
    are wiped after wrapping (design 12.4 rules apply to the ceremony master:
-   mlocked buffers, zeroized on drop, stdin only).
+   zeroizing buffers, stdin only; pages
+   are not `mlock`ed, since the tool forbids `unsafe` code and the host check
+   refuses active swap and core dumps instead).
 6. Stage to cards: `ca init` writes each ciphertext, behind a line naming the CA
    and the generation, to the holder's PIV data object (a retired certificate
    object by default; the roster may name another). The write needs the card's
@@ -161,7 +163,7 @@ and the name constraints of what gets signed: design 4.1):
 2. Quorum verified against the roster (`roster validate`); the M custodians are
    present with their cards.
 3. Per holder: export the wrapped object from the card; decrypt **on-card with
-   the holder's PIN** into an mlocked buffer. The share plaintext never touches
+   the holder's PIN** into a zeroizing buffer. The share plaintext never touches
    disk, argv or shell history.
 4. Recombine in RAM (with the passphrase layer: enter the passphrase, then
    decrypt the recombined ciphertext); verify the recovered key's fingerprint
@@ -189,7 +191,7 @@ shares alone. The key is combined and split again:
 1. Update the roster (the holder's fingerprint, public key and card serial) and
    pin it anew. It must be validated and witnessed as the first one was.
 2. A quorum of holders whose roster entry is unchanged decrypt their shares
-   on-card (PIN). Combine them in mlocked RAM and check the key against the CA
+   on-card (PIN). Combine them in RAM and check the key against the CA
    certificate.
 3. Split with fresh randomness over the updated roster, wrap and stage as above,
    on **every** holder's card. The new record replaces the old one.
@@ -218,7 +220,7 @@ threshold — there is no escrow of last resort:
 - No share, wrapped artifact, or key material on paper, in files, on disk
   images, in git, or on nodes (design 4.1, 12.3) — the cards are the only
   resting place, and even their ciphertext leaves only via on-card decryption
-  into mlocked RAM.
+  into RAM.
 - No reconstruction outside the air-gapped signing machine; no plaintext share
   in argv, history, or logs; no signing without quorum verification and a
   transcript.

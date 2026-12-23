@@ -302,7 +302,7 @@ impl<'a> Init<'a> {
         drop(scalar);
         let mut set_id = [0u8; SET_ID_LEN];
         getrandom::fill(&mut set_id).map_err(|e| e.to_string())?;
-        let gpg = Gpg::new("gpg");
+        let gpg = Gpg::system();
         let mut artifacts: Vec<Vec<u8>> = Vec::new();
         for (h, s) in self.holders.iter().zip(&shares) {
             let header = Header {

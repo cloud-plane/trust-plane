@@ -121,7 +121,7 @@ here). **Tier 1 (`trust-ops`, online):**
   **primary** path for all Tier 0 CA shares (design 4.1 Option A′, design 10):
   `write` imports the ciphertext into the Yubico-writable range and attests the
   object hash; `read` exports the object and decrypts it on-card with the
-  holder's PIN into an mlocked buffer, attesting the plaintext share hash.
+  holder's PIN into a zeroizing buffer, attesting the plaintext share hash.
   `card list` shows what a card holds without exporting anything: for each CA
   the manifest gives the holder, the object by tag and hash (empty, a share of
   this tool and of which CA and generation, or foreign data), the card's touch

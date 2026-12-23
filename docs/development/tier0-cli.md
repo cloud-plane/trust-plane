@@ -219,7 +219,8 @@ the tool refuses one inside it.
 
 ### `ca sign`
 
-Reads a quorum of shares from the cards, reconstructs the CA key in mlocked RAM,
+Reads a quorum of shares from the cards, reconstructs the CA key in RAM (zeroized after use; pages are not locked,
+the host check refuses swap and core dumps instead),
 signs exactly one certificate and zeroizes. Each holder is asked for the PIN,
 and for a touch when the policy says so.
 

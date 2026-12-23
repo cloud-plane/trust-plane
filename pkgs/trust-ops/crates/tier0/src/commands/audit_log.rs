@@ -62,6 +62,13 @@ pub fn start(
         .mode(0o700)
         .create(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
+    // the label becomes part of a file name, and the session opens before the
+    // manifest's validation verdict is acted on
+    if !trust_ops_core::roster::tier0::is_root_name(label) {
+        return Err(format!(
+            "root_of_trust {label:?} cannot name an audit file (see `roster validate`)"
+        ));
+    }
     let header = match previous_run(dir).and_then(|(stem, head)| {
         let sha = trust_ops_core::audit::Sha256Hex::from_hex(&head)?;
         Some((stem, sha))

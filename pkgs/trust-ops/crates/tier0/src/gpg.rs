@@ -8,11 +8,17 @@
 //! lookup, the plaintext on stdin and the ciphertext on stdout, and the holder
 //! key pinned by fingerprint and restricted to Curve25519 or P-384.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use tempfile::TempDir;
+use trust_ops_core::secret::Secret;
+use zeroize::Zeroizing;
+
+/// The most plaintext a decryption may produce. A share is under 200 bytes;
+/// the buffer is allocated once, so no copy is left behind by growing it.
+const MAX_PLAINTEXT: usize = 64 * 1024;
 
 /// Errors from the `gpg` boundary.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -26,6 +32,11 @@ pub enum GpgError {
     /// The holder key does not meet the policy.
     #[error("holder key refused: {0}")]
     Key(String),
+}
+
+/// The error for a `gpg` that exited non-zero.
+fn failed(stderr: &[u8]) -> GpgError {
+    GpgError::Failed(String::from_utf8_lossy(stderr).trim().to_owned())
 }
 
 /// A `gpg` executable.
@@ -61,7 +72,15 @@ struct KeyFacts {
 }
 
 impl Gpg {
-    /// Use the `gpg` at `path` (absolute in production; the Nix package pins it).
+    /// The `gpg` the ceremony uses. The Nix package compiles its absolute
+    /// store path in (`TRUST_OPS_GPG`), so `PATH` cannot substitute another
+    /// program; a build without it looks `gpg` up on `PATH`.
+    #[must_use]
+    pub fn system() -> Self {
+        Self::new(option_env!("TRUST_OPS_GPG").unwrap_or("gpg"))
+    }
+
+    /// Use the `gpg` at `path`.
     #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
@@ -105,8 +124,8 @@ impl Gpg {
         c
     }
 
-    /// Run `gpg` with `args` and `stdin`; its stderr is the error on failure.
-    fn run(&self, home: &Path, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, GpgError> {
+    /// Start `gpg` with `args`, hand it `stdin` and close the pipe.
+    fn start(&self, home: &Path, args: &[&str], stdin: &[u8]) -> Result<Child, GpgError> {
         let mut child = self
             .command(home)
             .args(args)
@@ -127,16 +146,64 @@ impl Gpg {
             Err(e) => return Err(GpgError::Spawn(e.to_string())),
         }
         drop(pipe);
-        let out = child
+        Ok(child)
+    }
+
+    /// Run `gpg` with `args` and `stdin`; its stderr is the error on failure.
+    /// Only for output that is not secret: see [`Self::run_secret`].
+    fn run(&self, home: &Path, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, GpgError> {
+        let out = self
+            .start(home, args, stdin)?
             .wait_with_output()
             .map_err(|e| GpgError::Spawn(e.to_string()))?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
-            Err(GpgError::Failed(
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ))
+            Err(failed(&out.stderr))
         }
+    }
+
+    /// [`Self::run`] for a decryption: standard output is plaintext, so it is
+    /// read straight into one zeroizing buffer of fixed size. Nothing on the
+    /// way grows, and so nothing leaves a copy in freed memory.
+    fn run_secret(&self, home: &Path, args: &[&str], stdin: &[u8]) -> Result<Secret, GpgError> {
+        let mut child = self.start(home, args, stdin)?;
+        // drained on a thread, so a chatty gpg cannot block on a full pipe
+        let mut errors = child.stderr.take();
+        let errors = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(pipe) = errors.as_mut() {
+                let _ = pipe.read_to_end(&mut text);
+            }
+            text
+        });
+        let mut plain = Zeroizing::new(vec![0u8; MAX_PLAINTEXT]);
+        let mut len = 0;
+        let read = match child.stdout.as_mut() {
+            Some(pipe) => loop {
+                match pipe.read(&mut plain[len..]) {
+                    Ok(0) if len < MAX_PLAINTEXT => break Ok(()),
+                    Ok(0) => break Err("gpg wrote more than a share can be".to_owned()),
+                    Ok(n) => len += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(e.to_string()),
+                }
+            },
+            None => Err("no stdout".to_owned()),
+        };
+        if read.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| GpgError::Spawn(e.to_string()))?;
+        let errors = errors.join().unwrap_or_default();
+        read.map_err(GpgError::Spawn)?;
+        if !status.success() {
+            return Err(failed(&errors));
+        }
+        // the same allocation, shortened: wiping a `Vec` covers its capacity
+        let mut out = std::mem::take(&mut *plain);
+        out.truncate(len);
+        Ok(Secret::new(out))
     }
 
     /// Stop any agent started in `home`, so none outlives the directory.
@@ -211,7 +278,7 @@ impl Gpg {
         secret_key_armor: &str,
         passphrase: &str,
         ciphertext: &[u8],
-    ) -> Result<trust_ops_core::secret::Secret, GpgError> {
+    ) -> Result<Secret, GpgError> {
         let home = Self::home()?;
         let result = (|| {
             let pw = home.path().join("pw");
@@ -223,10 +290,10 @@ impl Gpg {
             self.run(home.path(), &import, secret_key_armor.as_bytes())?;
             let mut dec = base.to_vec();
             dec.extend(["--decrypt"]);
-            self.run(home.path(), &dec, ciphertext)
+            self.run_secret(home.path(), &dec, ciphertext)
         })();
         self.finish(home);
-        result.map(trust_ops_core::secret::Secret::new)
+        result
     }
 }
 
@@ -269,9 +336,9 @@ impl Gpg {
         public_key_armor: &str,
         fingerprint: &str,
         card: &CardTarget<'_>,
-        pin: &trust_ops_core::secret::Secret,
+        pin: &Secret,
         ciphertext: &[u8],
-    ) -> Result<trust_ops_core::secret::Secret, GpgError> {
+    ) -> Result<Secret, GpgError> {
         let home = Self::home()?;
         let result = (|| {
             self.use_card(home.path(), card.reader)?;
@@ -309,9 +376,11 @@ impl Gpg {
             let file = home.path().join("share.pgp");
             write_private(&file, ciphertext)?;
             let file_arg = file.display().to_string();
-            let mut line = zeroize::Zeroizing::new(pin.expose().to_vec());
+            // sized up front: pushing past the capacity would copy the PIN
+            let mut line = Zeroizing::new(Vec::with_capacity(pin.len() + 1));
+            line.extend_from_slice(pin.expose());
             line.push(b'\n');
-            self.run(
+            self.run_secret(
                 home.path(),
                 &[
                     "--pinentry-mode",
@@ -327,7 +396,7 @@ impl Gpg {
             )
         })();
         self.finish(home);
-        result.map(trust_ops_core::secret::Secret::new)
+        result
     }
 }
 
