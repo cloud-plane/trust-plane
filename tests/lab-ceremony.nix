@@ -37,12 +37,12 @@ pkgs.testers.runNixOSTest {
 
     pin = machine.succeed(f"sha256sum {ceremony}/tier0.json").split()[0]
 
-    def tier0(command):
+    def tier0(command, then=""):
         run = (
             f"MGMT_KEY={key} PIN=123456 CARD_CMD=card python3 -I ${./piv-vpcd/answer.py}"
             f" trust-ops-tier0 {command} --ceremony-dir {ceremony} --manifest-sha256 {pin} 2>&1"
         )
-        return officer(run)
+        return officer(run + then)
 
     with subtest("the cards survive a power cycle"):
         machine.execute("su - officer -c poweroff", check_return=False)
@@ -72,7 +72,26 @@ pkgs.testers.runNixOSTest {
 
     with subtest("ca sign: any three of the four"):
         officer("card remove")
-        out = tier0(f"ca sign --ca root --csr {csr} --ticket {work}/ticket.json --actor officer")
+        approved = machine.succeed(f"sha256sum {work}/ticket.json").split()[0]
+        sign = (f"ca sign --ca root --csr {csr} --ticket {work}/ticket.json"
+                f" --ticket-sha256 {approved} --actor officer")
+
+        def recorded_head():
+            out = officer(f"trust-ops-tier0 verify --ceremony-dir {ceremony}"
+                          f" --manifest-sha256 {pin}")
+            return out.split("audit head ")[1].split()[0]
+
+        def refused(command, says):
+            out = tier0(command, " || echo REFUSED")
+            assert "REFUSED" in out and says in out, out
+            assert "PIN of card" not in out, out
+
+        stale = recorded_head()
+        refused(sign, "--audit-head is required")
+        # the refused run moved the head
+        refused(f"{sign} --audit-head {stale}", "not the recorded head")
+        out = tier0(f"{sign} --audit-head {recorded_head()}")
+        assert "You are about to authorise" in out, out
         assert out.count("OpenPGP PIN of card") == 3, out
         officer(f"openssl verify -CAfile {ceremony}/ca/root/ca.crt.pem"
                 f" {ceremony}/ca/dev-transport/ca.crt.pem")

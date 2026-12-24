@@ -10,6 +10,9 @@
 # - `ca sign` reads the root share back and decrypts it on the card, the PIN
 #   typed at the prompt; a wrong PIN signs nothing, and the card is then below
 #   the manifest's minimum of PIN tries until the right PIN is used;
+# - two decryptions on the card back to back, without reinserting it (the
+#   crate's hardware test, which otherwise needs a real card);
+# - a `ca sign` killed while it works on the card leaves no daemon holding it;
 # - `openssl` verifies the transport CA certificate against the root.
 #
 # The binary is the dev build, for `--degraded` and a threshold of 1; the cards
@@ -18,6 +21,24 @@
 # real Nitrokey behaves (its PIV keys live in a secure element), and how a
 # YubiKey behaves. `pkgs/virtual-card` tests the card layer alone.
 { pkgs, ... }:
+let
+  # the crate's test binary, for the tests that want a card
+  cardTests =
+    (pkgs.callPackage ../../pkgs/trust-ops {
+      crate = "trust-ops-tier0";
+      dev = true;
+    }).overrideAttrs
+      {
+        postInstall = ''
+          for t in $(find target -type f -executable -path '*/deps/trust_ops_tier0-*'); do
+            if "$t" --list --ignored | grep -q decrypts_on_the_card; then
+              install -D "$t" $out/libexec/card-tests
+            fi
+          done
+          test -x $out/libexec/card-tests
+        '';
+      };
+in
 pkgs.testers.runNixOSTest {
   name = "piv-vpcd";
 
@@ -52,6 +73,18 @@ pkgs.testers.runNixOSTest {
             "gpg --with-colons --list-keys | awk -F: '/^fpr/{print $10; exit}'"
         ).strip()
         machine.succeed(f"gpg --armor --export {fpr} > /root/holder.asc")
+
+    with subtest("two decryptions back to back, the card left in the reader"):
+        release_card()
+        machine.succeed(
+            "TRUST_OPS_HW_GPG=${pkgs.gnupg}/bin/gpg TRUST_OPS_HW_PUBKEY=/root/holder.asc"
+            f" TRUST_OPS_HW_FPR={fpr} TRUST_OPS_HW_SERIAL=3237998081"
+            " TRUST_OPS_HW_READER='Virtual PCD 00 00' TRUST_OPS_HW_PIN=123456"
+            " ${cardTests}/libexec/card-tests --ignored --exact --test-threads=1"
+            " gpg::tests::a_share_wrapped_to_the_holder_decrypts_on_the_card"
+            " | grep '1 passed'"
+        )
+        machine.fail("pgrep -x scdaemon")
 
     with subtest("the factory 3DES management key is replaced by AES-256"):
         release_card()
@@ -105,5 +138,24 @@ pkgs.testers.runNixOSTest {
         out = machine.succeed(tier0(sign, "PIN=123456"))
         assert "OpenPGP PIN of card 3237998081" in out, out
         machine.succeed(f"openssl verify -CAfile {ceremony}/ca/root/ca.crt.pem {installed}")
+
+    with subtest("a killed run leaves no daemon holding the card"):
+        release_card()
+        ticket["id"] = "dev-transport-2"
+        machine.succeed(f"echo '{json.dumps(ticket)}' > {work}/ticket.json")
+        machine.succeed(f"rm {installed}")
+        machine.succeed(f"({tier0(sign, 'PIN=123456')}) >/root/killed.log 2>&1 &")
+        # stopped at work on the card, then killed: it cleans nothing up itself
+        machine.succeed(
+            "timeout 60 sh -c 'until pgrep -x scdaemon >/dev/null; do :; done'"
+            " && pkill -STOP -x trust-ops-tier0 && pgrep -x scdaemon"
+        )
+        machine.succeed("pkill -KILL -x trust-ops-tier0")
+        machine.wait_until_fails("pgrep -x scdaemon", timeout=30)
+        machine.fail(f"test -e {installed}")
+        # the killed run had already taken its ticket, and a ticket signs once
+        ticket["id"] = "dev-transport-3"
+        machine.succeed(f"echo '{json.dumps(ticket)}' > {work}/ticket.json")
+        machine.succeed(tier0(sign, "PIN=123456"))
   '';
 }

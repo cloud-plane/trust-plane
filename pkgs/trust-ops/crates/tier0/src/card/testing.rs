@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use trust_ops_core::secret::Secret;
@@ -10,7 +11,8 @@ use trust_ops_core::secret::Secret;
 use crate::gpg::Gpg;
 
 use super::{
-    Card, CardError, CardInfo, CardSet, CardState, CardTouch, ObjectStore, ShareDecryptor, Wanted,
+    Card, CardError, CardInfo, CardSet, CardState, CardTouch, HolderKey, ObjectStore,
+    ShareDecryptor, Wanted,
 };
 
 /// `serial -> object -> bytes`, shared so a test can inspect it.
@@ -20,6 +22,9 @@ pub type Store = Rc<RefCell<BTreeMap<String, BTreeMap<String, Vec<u8>>>>>;
 pub struct MemCards {
     pub store: Store,
     pub fail_writes_on: Option<String>,
+    /// `(serial, path)`: writing that card also creates a file at `path`, to
+    /// make a later step of the run find its output taken.
+    pub plant_on_write: Option<(String, PathBuf)>,
     /// What every card reports; compliant with a `touch: on` policy.
     pub state: CardState,
     /// One reader: a card must be released before the next is fetched.
@@ -32,6 +37,8 @@ pub struct MemCards {
     /// `serial -> armored secret key` (passphrase `pw`) of the cards that can
     /// decrypt.
     pub secrets: BTreeMap<String, String>,
+    /// Serials whose decryption key is not the roster's.
+    pub wrong_keys: Vec<String>,
 }
 
 impl MemCards {
@@ -43,6 +50,7 @@ impl MemCards {
         Self {
             store,
             fail_writes_on: None,
+            plant_on_write: None,
             state: CardState {
                 touch: CardTouch::On,
                 pin_retries: 3,
@@ -52,6 +60,7 @@ impl MemCards {
             fetched: Vec::new(),
             brought: Vec::new(),
             secrets: BTreeMap::new(),
+            wrong_keys: Vec::new(),
         }
     }
 }
@@ -60,8 +69,10 @@ struct MemCard {
     serial: String,
     store: Store,
     fail: bool,
+    plant: Option<PathBuf>,
     state: CardState,
     secret: Option<String>,
+    wrong_key: bool,
 }
 
 impl CardSet for MemCards {
@@ -73,8 +84,14 @@ impl CardSet for MemCards {
             serial: serial.to_owned(),
             store: self.store.clone(),
             fail: self.fail_writes_on.as_deref() == Some(serial),
+            plant: self
+                .plant_on_write
+                .as_ref()
+                .filter(|(s, _)| s == serial)
+                .map(|(_, p)| p.clone()),
             state: self.state,
             secret: self.secrets.get(serial).cloned(),
+            wrong_key: self.wrong_keys.iter().any(|s| s == serial),
         }))
     }
 
@@ -130,6 +147,10 @@ impl ObjectStore for MemCard {
                 message: "write refused".into(),
             });
         }
+        if let Some(path) = &self.plant {
+            // fails on the second write, when the file is there already
+            let _ = std::fs::write(path, b"planted");
+        }
         let mut store = self.store.borrow_mut();
         let objects = store.entry(self.serial.clone()).or_default();
         // a real card reports an emptied object as absent
@@ -155,6 +176,16 @@ impl ObjectStore for MemCard {
 }
 
 impl ShareDecryptor for MemCard {
+    fn check_key(&self, _: HolderKey<'_>) -> Result<(), CardError> {
+        if self.wrong_key {
+            return Err(CardError::Decrypt {
+                serial: self.serial.clone(),
+                message: "the card holds another decryption key".into(),
+            });
+        }
+        Ok(())
+    }
+
     fn decrypt(&self, ciphertext: &[u8]) -> Result<Secret, CardError> {
         let failed = |message: String| CardError::Decrypt {
             serial: self.serial.clone(),

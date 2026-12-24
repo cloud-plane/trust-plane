@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `trust-ops roster export-operators`: the identity-only export the offline
-//! Tier 0 tool uses for the disjointness check (design 12.5).
+//! Tier 0 tool uses for the disjointness check (design 4.1.3).
 
 use std::path::PathBuf;
 use std::process::ExitCode;

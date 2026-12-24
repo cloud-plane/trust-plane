@@ -50,6 +50,7 @@ SERIALS |= {f"t0-{n}": 0xC0FFEE00 + n for n in range(1, 6)}
 PIN = "123456"
 MANAGEMENT_KEY = "5a" * 32
 VIRTUAL = "Virtual PCD"
+UNPLUG_WAIT = 60  # seconds for a real device to leave
 
 
 def die(message):
@@ -87,8 +88,17 @@ def only_virtual_readers():
     found = readers()
     if not any(r.startswith(VIRTUAL) for r in found):
         die("no virtual reader: install vsmartcard-vpcd and restart pcscd")
-    if real := [r for r in found if not r.startswith(VIRTUAL)]:
-        die(f"unplug the real card or reader first: {', '.join(real)}")
+    # the tool can see a card gone while `pcscd` still lists its reader
+    deadline = time.monotonic() + UNPLUG_WAIT
+    told = False
+    while real := real_readers():
+        if time.monotonic() > deadline:
+            die(f"unplug the real card or reader first: {', '.join(real)}")
+        if not told:
+            # CR: the terminal is raw while `run` is in charge
+            print(f"card: waiting for {', '.join(real)} to be unplugged\r", file=sys.stderr)
+            told = True
+        time.sleep(0.2)
 
 
 # exits 0 once a virtual reader shows a card (argv[1] "1") or none shows one ("0")

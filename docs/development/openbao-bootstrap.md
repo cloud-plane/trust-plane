@@ -10,7 +10,7 @@ ring, turn on auditing and configuration, retire the root token. The design
 lives in 4.2 (cluster), 4.3 (TPM seal policy) and 4.5 (the normative day-0
 step list); the ceremony protocol is pinned to OpenBao 2.7.3 in design 12.7
 and machine-proven by the `bao-init-pgp` check. The Tier 0 root itself is a
-separate ceremony — [Tier 0 root CA ceremony](../root-ca-ceremony/).
+separate ceremony — [Tier 0 root CA ceremony](../design/tier0/runbook.md).
 
 ## Options (deployer-selectable, defaults as designed)
 
@@ -31,11 +31,11 @@ Option A′); U's escrow stays offline media per design 4.5.
 - [ ] Hardware enrolled: each TPM's EK certificate chain verified against the
       receiving inventory and fingerprint-compared (design 4.5 step 1) — a
       rogue machine must never receive U.
-- [ ] Operator-model roots only: the roster validated (design 12.5 — unique
+- [ ] Operator-model roots only: the roster validated (design 4.1.3 — unique
       fingerprints per root, armored encryption-subkey keys) and a test-key
       rehearsal done (below).
 - [ ] Ceremony workstation with the pinned `bao`/`gpg` toolchain; transcript
-      and video recording per design 7.6.
+      and video recording per design 4.1.4.
 
 ## Procedure (baseline: model A, TPM path)
 
@@ -110,7 +110,7 @@ alias token='gpg --decrypt root-token.pgp'
 
 3. The intermediates. Each key is generated inside OpenBao and stays there; the
    request goes to Tier 0, which signs it with a
-   [`bao-intermediate` ticket](../tier0-cli/#the-openbao-intermediates). The
+   [`bao-intermediate` ticket](../design/tier0/cli.md#the-openbao-intermediates). The
    ticket's `subject_cn` is the one `csr` prints. If the root ceremony set
    `ca_names`, repeat them with `--organization`, `--unit` and `--country`:
 
@@ -328,6 +328,6 @@ cold start, tamper-stays-sealed) — [Testing](../testing/).
 - Design 4.2/4.3/4.5 (cluster, seal policy, day-0 steps), 7.7 (audit),
   8.x (recovery), 10 (model D opt-in), 11 (seal models), 12.2/12.3/12.5/12.7
   (tooling, records, roster, protocol).
-- [Tier 0 root CA ceremony](../root-ca-ceremony/),
+- [Tier 0 root CA ceremony](../design/tier0/runbook.md),
   [Operator unseal](../operator-unseal/), [TPM tools](../tpm-tools/),
   [Testing](../testing/).

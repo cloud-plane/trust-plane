@@ -57,6 +57,9 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"{card} status | grep -x 'reader empty'")
         machine.fail(f"{card} insert bob")
 
+    with subtest("a real device just unplugged is waited for"):
+        machine.succeed("python3 -I -B ${sources}/tests/virtual-cards/unplug.py ${sources}/lab/card")
+
     with subtest("ceremony behaviour, each scenario from one saved ceremony"):
         out = machine.succeed(
             "python3 -I ${sources}/tests/virtual-cards/scenarios.py $(command -v trust-ops-tier0) </dev/null 2>&1",

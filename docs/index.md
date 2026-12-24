@@ -76,7 +76,8 @@ that holds the section.
 | ------------------------------------------------ | ---------- | ----------------------------------------------------------------------- |
 | [Trust Model](design/trust-model/)               | 2          | Tiers, perimeters, trust rules, threat model                            |
 | [Architecture](design/architecture/)             | 3          | Overview, cold-start order, placement, network flows                    |
-| [Building the Root of Trust](design/building/)   | 4          | Root CA, OpenBao cluster, TPM policy, lifecycle, day-0 ceremony         |
+| [Tier 0](design/tier0/index.md)                  | 4.1        | Offline root: CAs, custody, ceremonies, tool, runbook                    |
+| [Building the Root of Trust](design/building/)   | 4.2–4.5    | OpenBao cluster, TPM policy, lifecycle, day-0 ceremony                  |
 | [Identity Perimeter](design/identity-perimeter/) | 5          | keystone-rs KEK, Raft DEK, learner fleet                                |
 | [KMS Perimeter](design/kms-perimeter/)           | 6          | KMS OpenBao and KMS service                                             |
 | [Administration](design/administration/)         | 7          | Roles, authentication, break-glass, two-person control, audit, staffing |

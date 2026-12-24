@@ -14,7 +14,7 @@ options_page=$3
 src=$out/src
 
 rm -rf "$out"
-mkdir -p "$src/design" "$src/development/lab"
+mkdir -p "$src/design/tier0" "$src/development/lab"
 cp "$repo/book/book.toml" "$out/book.toml"
 cp "$repo/book/SUMMARY.md" "$src/SUMMARY.md"
 
@@ -23,7 +23,7 @@ strip() { # drop a leading YAML front-matter block
 }
 
 for f in "$repo"/docs/index.md "$repo"/docs/ROADMAP.md \
-  "$repo"/docs/design/*.md "$repo"/docs/development/*.md \
+  "$repo"/docs/design/*.md "$repo"/docs/design/*/*.md "$repo"/docs/development/*.md \
   "$repo"/docs/development/lab/*.md; do
   rel=${f#"$repo"/docs/}
   strip "$f" >"$src/$rel"

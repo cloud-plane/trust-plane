@@ -20,6 +20,7 @@ der = { version = "0.8.3", features = ["alloc", "oid", "derive"] }
 getrandom.workspace = true
 hex.workspace = true
 rpassword = "7"
+rustix.workspace = true
 rustls-pki-types.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true

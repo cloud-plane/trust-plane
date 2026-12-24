@@ -46,7 +46,7 @@ holds CA keys has no network capability at all.
   dispatches, and `main.rs` only parses and dispatches.
 - `trust-ops-tier0` (bin, offline) is a thin clap adapter for the Tier 0 commands,
   built **without** any HTTP, TLS or SSH client code, and run only on the
-  air-gapped ceremony host from the reproducibly built live ISO (design 7.6).
+  air-gapped ceremony host from the reproducibly built live ISO (design 4.1.4).
 - `trust-ops-gui` (future, ratatui or other) is another frontend over the same
   core.
 
@@ -65,7 +65,7 @@ audit logs cross between the tiers on removable media, never over a socket;
 every transfer is recorded by file sha256 in both audit logs (design 12.3).
 Tier 0 refuses to start unless the environment check passes (no network
 interface up, no swap, ceremony ISO hash matches, core dumps and ptrace
-disabled); `--degraded` bypasses it for testing and is described in design 12.6.
+disabled); `--degraded` bypasses it for testing and is described in design 4.1.5.
 
 ### 12.2 Subcommand surface
 
@@ -88,7 +88,7 @@ here). **Tier 1 (`trust-ops`, online):**
 - `bao csr` / `bao import-signed` — generate the `pki-*` intermediate CSRs
   inside OpenBao (`intermediate/generate/internal`) and import the signed
   certificate (`intermediate/set-signed`); the CSR and the certificate travel
-  to and from Tier 0 as files (design 4.1, design 12.10).
+  to and from Tier 0 as files (design 4.1, design 4.1.1).
 - `unseal submit` — the submit side: share into an mlocked buffer, VPN-direct
   HTTPS to the node's API listener, or to the operator listener with the
   operator's mTLS identity when that hardening is enabled (design 12.9),
@@ -102,46 +102,10 @@ here). **Tier 1 (`trust-ops`, online):**
   and re-derive the chained log, upload a finished log to a configured sink,
   validate the roster and the key-free artifact manifest, and export the
   operators' identities (name, fingerprint, card serial; no keys) for the
-  offline disjointness check (design 12.5).
+  offline disjointness check (design 4.1.3).
 
-**Tier 0 (`trust-ops-tier0`, offline):**
-
-- `ca init <root|transport|admin>` — generate the CA keypair in memory (page
-  locking belongs to the host-hardening module; until it lands the host check
-  refuses swap and core dumps), split it per that CA's roster entry, PGP-wrap
-  each share to the holder's **Tier 0** key with `gpg` and stage it with `card
-  write`; the root self-signs, a transport or admin CA emits a CSR for the
-  root; optionally AEAD-encrypt the key
-  first when the ceremony passphrase layer is enabled (design 4.1).
-- `ca sign <name>` — reconstruct only the named CA's key (the root only for the
-  annual CA and intermediate signing), verify the quorum and the artifact hash
-  against the ticket, validate the CSR against the roster and policy, sign in
-  process, zeroize (design 12.10).
-- `card write` / `card read` / `card attest` — PIV data object staging, the
-  **primary** path for all Tier 0 CA shares (design 4.1 Option A′, design 10):
-  `write` imports the ciphertext into the Yubico-writable range and attests the
-  object hash; `read` exports the object and decrypts it on-card with the
-  holder's PIN into an mlocked buffer, attesting the plaintext share hash.
-  `card list` shows what a card holds without exporting anything: for each CA
-  the manifest gives the holder, the object by tag and hash (empty, a share of
-  this tool and of which CA and generation, or foreign data), the card's touch
-  setting and PIN tries against the policy; `--also <object>` looks at one more.
-  `list` and `attest` export nothing, so they are gated by `--env` alone: a dev
-  `--degraded` run may inspect a root holder's card, while `write`, `read`
-  and `clear` on it treat the root as prod.
-  `card clear` empties an object: PIV, and `ykman`, have no delete, so it
-  overwrites with nothing and reads back. It needs `--replace` for a share and
-  `--replace-foreign` for anything else, and audits the hash of what was
-  removed. Retiring a whole card is `ykman piv reset`, which the tool does not do.
-  Verified before the first root ceremony: A17–A20 and A23 — the wrapping
-  carries secrecy, the firmware object gating (A17/A18) hardens instead of
-  guarding, and the on-card OpenPGP key's non-exportability and touch policy
-  (A23, A18) carry the weight.
-- `roster validate` — validate the global Tier 0 custody document against the
-  Tier 1 exports, with the manifest pinned by sha256 and every input hash
-  recorded in the audit header (design 12.5). Implemented.
-- `env check` — the host environment check alone (design 12.6). Implemented.
-- `audit verify` — as above.
+**Tier 0 (`trust-ops-tier0`, offline):** see
+[Tier 0 ceremonies](tier0/ceremonies.md).
 
 ### 12.3 Audit schema (a security property)
 
@@ -159,7 +123,7 @@ against the externally recorded or card-signed head hash (`audit verify
 `error`).
 
 **One file per ceremony**, `<ceremony-id>.jsonl`. Its header records the tool
-version, the host-environment check result (including `DEGRADED`, design 12.6),
+version, the host-environment check result (including `DEGRADED`, design 4.1.5),
 the roster hash and any KDF parameters; every entry for a call over the network
 records the transport, the node and the client-certificate fingerprint. Plain
 hashing proves order and edits but not authorship, so the head hash is signed
@@ -227,136 +191,21 @@ SSH keys already committed per site. It is **two documents**, because the two
 tiers have different scopes and different consumers:
 
 - **Tier 0 custody document** (`tier0.json`, global; read only by
-  `trust-ops-tier0`). There is one root for the whole root of trust, and the
-  transport and optional admin CAs are per env, so one document covers all of
-  them. A `custodians` pool defines each person once
-  `{name, fingerprint, armored OpenPGP encryption-subkey public key,
-  card_serial}`; the wrapping key is a **Tier 0** key, never a key that also
-  wraps a Tier 1 unseal artifact. The `root` and every
-  `envs.<env>.transport` / `envs.<env>.admin` record is
-  `{threshold, passphrase_layer, holders[{name, piv_object?}]}`: CA records
-  reference pool members by name, so the same people can serve several CAs with
-  their own subset and threshold, and the PIV object is per CA (derived from
-  the CA, with an optional per-holder override) because one card carries one
-  object per share. `transport` is required per env, `admin`
-  is optional (design 12.9). A **card policy** `{touch: off|on|fixed,
-  min_pin_retries: 1..3}` states what a share card must be set to: on the
-  `root` record for the root, on `envs.<env>` for that env's CAs (not on the
-  CA records). The root and `prod` must declare one with touch `on` or
-  `fixed`; `dev` and `stage` default to touch `off`, one retry. The OpenPGP
-  applet always asks for the PIN, so the PIN part of the policy is how many
-  tries must remain. The tool refuses a card weaker than the policy before it
-  sends the card a PIN or a share (A18).
+  `trust-ops-tier0`): [custodians and the manifest](tier0/people.md).
 - **Tier 1 manifest** (per env and site; read by `trust-ops`): the OpenBao
   seal's custodian set (M-of-N, design 11.5) and the admins, each
   `{name, role, fingerprint, armored OpenPGP encryption-subkey public key,
   operator_cert_sha256, ssh_pub, card_serial}`, plus the nodes. It has no Tier 0
   section (a leftover one fails to parse).
 
-Fingerprints are **unique** within a set — that is what makes
-artifact-to-operator assignment deterministic given the server's ordered
-fingerprint echo — and `roster validate` rejects duplicates, malformed or
-non-hex entries. For Tier 0 it also rejects: a threshold below 3 for any CA; a
-root threshold below any sub-CA's; a threshold above the holder count; a holder
-that is not in the pool or is listed twice; a PIV object reused for another CA
-on the same card; an env without a transport CA; and it warns on a custodian
-who holds no share and when the surviving cards for a CA minus its threshold
-fall below 1 (the re-share trigger). The whole document is validated whatever
-env a run selects.
+Fingerprints are **unique** within a set, and `roster validate` rejects
+duplicates, malformed or non-hex entries.
 
-**Disjointness across the split.** The offline tool never sees the Tier 1
-manifests, so each site's `roster export-operators` writes a version-1 export
-of `{name, fingerprint, card_serial}` per operator, and `trust-ops-tier0
-roster validate` rejects a person, fingerprint or card serial present in both
-sets; the exports are the `*.json` files of the ceremony directory's `tier1/`
-(nothing else may be in it). A ceremony that precedes every operator passes
-`--no-tier1-exports`; it is audited and refused when exports exist. The other
-way, `trust-ops-tier0 roster export-custodians` writes the custodians'
-identities and the exceptions, committed as `custodians.json` beside the roster,
-and `roster validate`, `roster export-operators` and `ceremony init` apply the
-same rule to it (`--no-custodians` for a site with no Tier 0). That check catches
-a mistake early; operators can edit the file, so the offline one remains the
-control. An explicit `overlap_exceptions` entry with a
-reason (in the Tier 0 document; small teams, design 10 item 7) allows one
-person in both sets and raises an audit warning; a shared fingerprint or card
-is rejected even then, because that person holds **two physical cards, one per
-tier** (a card has one OpenPGP decryption key and the two tiers must not share
-it). A per-CA `passphrase_layer` flag (default false) enables the optional
-ceremony passphrase layer (design 4.1). The runbook's age/PIV binding stays
-available as a secondary anchor, design 12.8.
+**Disjointness across the split.** No person is in both tiers:
+[custodians and the manifest](tier0/people.md).
 
-**CA names.** `root_of_trust` names the trust domain, and a CA certificate's
-subject is `CN=<root_of_trust> Root CA` for the root and
-`CN=<root_of_trust> <env>-transport CA` (or `-admin`) for an env's CAs, so the
-common name cannot be set per CA. An optional `ca_names`
-`{organization, unit, country}` adds the parts of a subject a relying party
-expects: `CN=..., OU=<unit>, O=<organization>, C=<country>`, encoded in the
-order `C`, `O`, `OU`, `CN`. `country` is two upper-case letters, a `unit`
-needs an `organization`, each value is at most 64 characters, and characters
-that would need escaping in a distinguished name are refused. The parts go
-into the root's subject and issuer, the env CAs' requests and the certificates
-the root issues for them; a node's or an operator's subject stays the common
-name alone, and its issuer is the CA's full name. `ca sign` accepts a CA
-certificate only with exactly the subject the pinned document yields, so the
-parts are fixed at the root ceremony: adding or changing them later makes the
-CAs made before refuse to sign, and the CAs are made again.
-
-**The ceremony directory is the repository.** Everything public a ceremony
-leaves is written under `--ceremony-dir`, in one layout, so a downstream
-repository can commit the directory and every member can check it:
-
-```text
-tier0.json  tier1/*.json                the pinned roster and the Tier 1 exports
-ca/<label>/ca-record.json               the public record of a CA split
-ca/root/ca.crt.pem                      the root certificate
-ca/<label>/ca.csr.pem, ca.crt.pem       a sub-CA's request, and its certificate once signed
-issued/<ticket id>/                     cert.crt.pem, ticket.json, request.csr.pem, chain.pem
-audit/<run>.jsonl                       one hash-chained file per run
-```
-
-`ca init` writes `ca/<label>/`, which must not exist. `ca sign` finds the CA's
-record and certificate there, and writes `issued/<ticket id>/`, which must not
-exist (a ticket signs once), with the ticket and request it answered and the
-chain a consumer needs (the certificate, its signer, the root). A sub-CA ticket
-names the CA it is for (`for_ca`): the request in `ca/<for_ca>/` must carry the
-key of that CA's record, and the certificate is also installed there as
-`ca.crt.pem`, which must not exist yet. A wrapped share is **not** part of the
-tree: the cards are the resting place of key material (design 4.1), a copy in
-git history cannot be taken back, and the record already names each share's
-hash. `ca init --share-dir DIR` keeps a copy outside the tree for a ceremony
-that wants one, and refuses a directory inside it. Audit entries name files
-relative to the directory, so a log carries no host path. Each run's header
-names the run before it (`prev_run`) and that run's last hash (`prev_run_head`),
-so the files form one chain and a removed run shows. Records name the build
-that made them (`dev` or `prod`), and a dev tree is never accepted by the
-shipped binary.
-
-`trust-ops-tier0 verify --ceremony-dir DIR [--manifest-sha256 HEX]
-[--audit-head HEX]` checks such a
-tree with no card, no PIN and no host gate, so any member can run it on a clone:
-the roster against its pin and its own validation, every record against the
-roster and against its certificate and request, every CA certificate against the
-name the roster gives it and the root's signature, every issuance (request
-against ticket hash, certificate against request key and subject, signature,
-the signer's profile, the ticket's names and lifetime, the profile's extensions,
-chain file to the root), path validation of every node and operator
-certificate, and the audit files' chains and their linkage. It holds
-the tree to the audit both ways: each CA, sub-CA certificate and issuance was
-made by a logged run, and nothing a run made is gone unless a later run replaced
-it. A chain cannot show that its end was cut off, so `verify` prints the head of
-the newest run for the witnesses to record, and checks it with `--audit-head`.
-It proves the tree agrees with itself and its log; that the ceremony happened as the log says is what
-the witnesses are for.
-
-**Provenance.** A ceremony reads its inputs from one `--ceremony-dir`:
-`tier0.json`, `tier1/*.json` and `audit/`. The shipped Tier 0 binary refuses
-to start without `--manifest-sha256` (the operators compare the printed hash
-with the signed commit), without at least one export and without `--actor`
-(every run with an actor writes its audit file; a dev build alone may run
-`--degraded` without them); the audit
-header records the sha256 of the document and of every export, and each input
-is also recorded as a `file_transfer` entry (design 12.3). The verdict is the
-`roster_validate` entry.
+The Tier 0 ceremony directory, `verify` and the provenance of a ceremony's
+inputs are [Tier 0 ceremonies](tier0/ceremonies.md).
 
 The Tier 1 inventory derivation inlines the armored pubs and, when the operator
 listener is enabled, its details into the JSON manifest the tool consumes:
@@ -383,45 +232,8 @@ in-process over PC/SC, not through `ykman`; the OpenPGP wrapping and decryption
 of shares go through `gpg` (below). The `ssh` of the host is not used (design
 12.9).
 
-**Crypto choices.** CA keys, signing and CSR signature checks use AWS-LC
-(`aws-lc-rs`: FIPS 140-3 validated, fuzzed, partly formally verified), not
-pure-Rust curve crates, which have no comparable public audit. X.509 and
-PKCS#10 DER structures come from the `x509-cert` and `der` types, PEM is read
-by `rustls-pki-types`, and node and operator certificates are path-validated by
-`rustls-webpki` (no CA certificate: it validates end entities only) both before
-`ca sign` writes them and in `verify`. Neither brings in TLS. The output is
-checked against `openssl` in a Nix interop check. Shares are wrapped
-by `gpg`, the most scrutinised OpenPGP implementation, run as a subprocess with
-a cleared environment, a fresh 0700 `GNUPGHOME` removed on every exit, no
-dirmngr or key lookup, the plaintext on stdin and the ciphertext on stdout, and
-the holder key pinned by fingerprint and limited to Curve25519 or P-384
-encryption subkeys. The offline closure check bans network and TLS crates (the
-tier boundary), not crypto crates.
-
-**Host check.** `trust-ops-tier0` probes the Linux host before it trusts any
-input: no network interface up (loopback excluded), no active swap, a zero
-core-dump limit and Yama `ptrace_scope` of at least 2. A fact that cannot be
-determined counts as a failure. The ceremony ISO hash check is not implemented
-yet: the audit header records `iso: unchecked`.
-
-**Degraded mode.** `--degraded` on Tier 0 bypasses the environment check for
-testing only. It is refused when the inventory environment is prod, stamps
-`DEGRADED` in the audit header and in every artifact and certificate the run
-produces (an extension or OU, so verifiers can reject it), and is printed in
-the transcript. CI uses a build-time `dev` feature with virtual cards.
-
-The root belongs to no env, so `ca init --ca root` and `ca sign --ca root`
-take no `--env`; every other command requires it. `ca sign --ca root` then
-takes the env of the CA it signs from the ticket, which the manifest must
-define; given `--env` as well, it must agree with the ticket.
-
-A dev build refuses prod and the root's cards, but may run the root's own
-ceremonies (`ca init --ca root`, `ca sign --ca root`) so a rehearsal needs no
-ceremony host. Its root certificate is named `<root_of_trust> Root CA (DEV)`;
-`ca sign` accepts exactly the name its own build makes, so the shipped binary
-refuses a dev root and a dev build refuses a prod one. A dev root is not
-trusted anywhere a prod root is pinned: it is a different key and a different
-name.
+The Tier 0 binary's crypto choices, host check, degraded mode and dev builds
+are the [Tier 0 ceremony host](tier0/host.md).
 
 ### 12.7 Ceremony protocol, pinned to OpenBao 2.7.x
 
@@ -497,23 +309,8 @@ fallback for models without it; non-exportability of on-card OpenPGP keys
 OpenPGP-primary — including correcting its "age-plugin-yubikey FIDO2"
 description, as that plugin binds a PIV/P-256 key, not FIDO2.
 
-Added with the root-custody decision (design 10): the per-CA split thresholds
-(proposed 8 holders, root 5-of-8, transport and admin 3-of-8 — open item 9 in
-design 10) and the touch-gated signing-token import variant (assumption A21),
-rejected by default in favour of RAM-only signing: importing would let the key
-rest in a token between ceremonies.
-
-CA shares on the custodians' cards (design 4.1 Option A′) are the **selected**
-Tier 0 custody for all three offline CAs: the ceremony tool generates each
-keypair in mlocked RAM, splits it, PGP-wraps each share to the holder's Tier 0
-key, stages the ciphertext on their card and reconstructs only on the
-air-gapped signing machine at each ceremony — the recombined key never rests
-anywhere (design 12.4). Card-held unseal artifacts remain a **contingency**.
-The share cards are verified before the first root ceremony (A17–A20, A23): the
-wrapping carries secrecy, so firmware object gating hardens instead of
-guarding; persistence (A19) and longevity/spares (A22) stay load-bearing. The
-same `card write|read|attest` commands serve CA shares and unseal artifacts;
-only the payload differs.
+The open parts of root custody are with
+[share custody](tier0/custody.md).
 
 ### 12.9 Transport, operator identity and enrolment
 
@@ -633,38 +430,10 @@ at the next deploy; a stolen card in the sealed window is cut off the same way,
 with no CRL. The remaining question, the certificate TTL, is open item 10 in
 design 10.
 
-### 12.10 CA inventory, custody and certificate issuance
+### 12.10 Certificate issuance
 
-**Offline CAs (two, plus one optional):** the root (10 years) and the Bao
-transport CA (1 year, signed by the root). The admin CA (1 year, signed by the
-root) exists only under the admin-CA hardening (design 12.9); the baseline has
-no such key. **Online CAs (three):** `pki-infra`, `pki-operators` and
-`pki-spire` intermediates, keys generated in OpenBao, CSRs signed by the root.
-Signers: the root signs the transport CA, the admin CA (when present) and the
-three intermediates (annual ceremony); the transport CA signs node server and
-client certificates; the admin CA, when present, signs operator certificates
-(otherwise the operators' certificates are self-signed and pinned).
-
-**Custody.** Each offline CA uses Option A′ (design 4.1): its own split,
-thresholds and PIV object per card. Proposed: eight Tier 0 custodians, root
-5-of-8 (about one signing a year, ten-year impact), transport 3-of-8 (occasional
-mid-year sessions for a replaced node) and, when present, admin 3-of-8 (a new
-operator). The
-Tier 0 custodians and the Tier 1 operators are disjoint sets (design 12.5):
-a dead card is then recovered within its own tier (Tier 0 by a re-share, Tier 1
-by `rotate-keys`), and a custodian quorum can forge neither an unseal share nor
-SSH access. The optional ceremony passphrase layer (design 4.1) is recommended
-for the 3-of-8 CAs, where the quorum is the thinnest.
-
-**Signing session.** `ca sign` reconstructs only the CA it needs. Before
-signing it validates the CSR against the roster and policy, **applying name
-constraints, EKUs, TTL and the CA flag itself** and never trusting the
-extensions the CSR requests. The person being enrolled may not be among the
-custodians authorising their own certificate (automatic with disjoint sets).
-Requests are batched into a pending-CSR queue to limit the sessions needed.
-Yearly renewal re-signs the same CA key with a new certificate, so the shares
-are unchanged and certificates issued earlier still chain; the key rotates only
-on compromise or card end of life, through a re-share or dual-trust rollover.
+Offline CAs, their custody and the signing session are the
+[Tier 0 hierarchy](tier0/hierarchy.md). Node certificates are issued as follows.
 
 **Node certificates.** Each node's listener/Raft server key and client key are
 generated in its TPM (design 4.3); `node-cert csr` emits a CSR (SAN = node name,

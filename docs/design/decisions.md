@@ -34,9 +34,9 @@ parts of this design.
   each share PGP-wrapped to the holder's roster Tier 0 OpenPGP key, and only the
   ciphertext lives **on** the custodians' YubiKeys — as a PIV data object
   next to that holder's OpenPGP decryption key (design 4.1 Option A′,
-  design 12.2 `card write|read|attest`, design 12.7): nothing is ever
+  design 4.1.4 `card write|read|attest`, design 12.7): nothing is ever
   written to paper, files or disk, and the recombined key exists only in
-  mlocked ceremony RAM at signing time, re-attested per object. Secrecy
+  ceremony RAM (zeroized, swap off) at signing time, re-attested per object. Secrecy
   does not ride on unverified firmware object gating (A17): an unprotected
   export yields ciphertext only, and decryption needs the holder's card
   and OpenPGP PIN. Loss below threshold is a new root ceremony plus
@@ -49,7 +49,7 @@ parts of this design.
   their pre-ceremony verification set (A19, A22 and A23 gate; A17/A18 harden).
 - The Bao transport CA uses the same Option A′ custody as the root, with its own
   split and threshold (proposed 3-of-8); Tier 0 custodians and Tier 1 operators
-  are disjoint sets, one physical card per tier ([4.1](../building/),
+  are disjoint sets, one physical card per tier ([4.1](tier0/index.md),
   [12.5](../operator-tooling/), [12.10](../operator-tooling/)).
 - Operators reach OpenBao by VPN-direct HTTPS; no SSH tunnelling and no custom
   relay; `bastionSources` (SSH) is split from `apiSources` (API)

@@ -23,6 +23,7 @@ sha2 = "0.10"
 thiserror = "2"
 zeroize = "1"
 tempfile = "3"
+rustix = { version = "1", features = ["fs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

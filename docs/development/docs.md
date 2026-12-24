@@ -35,6 +35,7 @@ tracked files: `git add -N` new files first.
 | `book/serve.sh`         | The live-preview loop behind `docs-serve`                         |
 | `book/lint.sh`          | The checks behind `docs-lint`                                     |
 | `docs/design/`          | Design documents; section numbers are global                      |
+| `docs/design/tier0/`    | One topic in its folder: design, CLI, runbook, audit guide        |
 | `docs/development/`     | This developer guide (no numbered headings; see below)            |
 
 ## Adding or changing a page

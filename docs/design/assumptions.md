@@ -63,7 +63,7 @@ shares are stored PGP-wrapped to the holder's OpenPGP key, so even an
 unauthenticated object read yields ciphertext only. A17/A18 harden the
 object layer (gating, friction); A19/A22 stay load-bearing for the share
 cards (persistence, longevity, spares). Card-held custody of the unseal
-artifacts remains a contingency (design 12.2); the externally stored PGP
+artifacts remains a contingency (design 4.1.4); the externally stored PGP
 artifacts do not depend on these items.
 
 - **A17.** PIN-policy enforcement on PIV data objects in the Yubico-writable
@@ -96,7 +96,7 @@ artifacts do not depend on these items.
   be undone.
 - **A19.** Object persistence across firmware upgrades, and token model
   longevity plus spare handling across the 10-year root validity
-  ([4.1](../building/)).
+  ([4.1](tier0/index.md)).
   *Verified on a YubiKey 5 (firmware 5.8.0):* an object of 1500 bytes and
   the on-card OpenPGP key (same fingerprint) survived unplugging and
   re-inserting the card. A firmware upgrade could not be tested: YubiKey
@@ -120,7 +120,7 @@ artifacts do not depend on these items.
   10-year root validity — load-bearing for the share cards (with A19's
   object persistence): a card nearing end of firmware support is re-shared
   before its objects mature out. Rollover and re-share cadence, and
-  renewal-ceremony reproducibility ([4.1](../building/),
+  renewal-ceremony reproducibility ([4.1](tier0/index.md),
   [8.2](../resilience/)).
 - **A23.** The OpenPGP decryption key generated on-card is non-exportable
   on the chosen firmware, and decryption requires the PIN (and touch, A18).

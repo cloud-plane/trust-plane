@@ -615,7 +615,7 @@ def no_custodians():
 
 def roster(args):
     """Tier 1: who operates the cluster. Before Tier 0, whose tool refuses a
-    custodian who is also an operator (design 12.5)."""
+    custodian who is also an operator (design 4.1.3)."""
     (CEREMONY / "tier1").mkdir(parents=True, exist_ok=True)
     make_operators()
     write_roster()
@@ -653,7 +653,7 @@ def tier0_init(args):
     echo("anyone", shlex.join(["trust-ops-tier0", *check]))
     run([f"{package}/bin/trust-ops-tier0", *check])
 
-    log("Tier 1: the custodians, who may not also operate (design 12.5)")
+    log("Tier 1: the custodians, who may not also operate (design 4.1.3)")
     if not (ROSTER / "custodians.json").exists():
         tier0_tool("roster", "export-custodians", "--out", str(ROSTER / "custodians.json"))
 

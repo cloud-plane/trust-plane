@@ -91,11 +91,19 @@ jq -n --arg h $(sha256sum $csr | cut -d' ' -f1) '{
 }' > ~/t0/transport-ca.json
 
 card remove
+trust-ops-tier0 verify --ceremony-dir $C --manifest-sha256 $pin
+head=... # the hex of `audit head`, the last line
+
 trust-ops-tier0 ca sign --ca root --csr $csr --ticket ~/t0/transport-ca.json \
-  --ceremony-dir $C --manifest-sha256 $pin --actor officer
+  --ceremony-dir $C --manifest-sha256 $pin --actor officer \
+  --ticket-sha256 $(sha256sum ~/t0/transport-ca.json | cut -d' ' -f1) \
+  --audit-head $head
 ```
 
-Signing needs any three of the four: insert any card it lists. Each asks for its
+In a real ceremony the ticket's hash is not computed on the spot: the
+custodians bring the one they approved, and the witnesses bring the head they
+recorded. If `ca sign` is refused, its run has moved the head: run `verify`
+again. Signing needs any three of the four: insert any card it lists. Each asks for its
 PIN, not the management key. A real card would also wait for a touch here; the
 virtual one answers itself.
 

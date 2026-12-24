@@ -220,7 +220,7 @@ provider with a PCR policy) are unverified.
 **Model.** Each node carries its own YubiHSM-class USB HSM holding the unseal
 material or the barrier-wrapping key. There is no shared network device, so
 unsealing is local. A runtime HSM must have **no touch policy** — "nothing at
-runtime needs a touch" ([4.1](../building/)) — so the device is configured for
+runtime needs a touch" ([4.1](tier0/index.md)) — so the device is configured for
 unattended use.
 
 **Trust anchor.** The per-node HSM, a dedicated tamper-resistant device bound to
@@ -240,7 +240,7 @@ the node it is installed in.
   the node steals the HSM. Trilemma (2) is dropped exactly as in A; C does not
   achieve "no master secret on the node".
 - **Removable-device surface.** For unattended use the HSM must be **no-touch**
-  ([4.1](../building/)), so an attacker with physical access to the USB port can
+  ([4.1](tier0/index.md)), so an attacker with physical access to the USB port can
   drive it — bus probing, tampering, or substitution with an enrolled clone. A
   soldered TPM is harder to remove or attack than a USB token, so C **adds** a
   physical surface that A does not have.

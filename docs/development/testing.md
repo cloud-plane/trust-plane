@@ -110,8 +110,10 @@ the attrset. `write` renders `roster.json` and prints the pin that
 `trust-ops --roster-sha256` accepts, and `check` passes for the committed roster
 and fails, showing the diff, for a stale one. `trust-ops-tier0-offline` is the
 one Nix-level check of the offline binary: it reads `Cargo.lock` and fails if
-the `trust-ops-tier0` crate's dependency closure holds a network client crate or
-the online crate. The behaviour of the tools is tested in Rust, where it runs
+the `trust-ops-tier0` crate's dependency closure differs from the reviewed list
+in `tests/trust-ops-tier0.crates`, which holds no network client and not the
+online crate ([audit guide](../design/tier0/audit.md#dependencies)). After a dependency
+change, read the new crate, then edit the list. The behaviour of the tools is tested in Rust, where it runs
 with `cargo test` and in the package builds: `crates/tier0/tests/cli.rs` drives
 the built `trust-ops-tier0` (pinned validation against the exports with a
 chained audit log whose header carries the hash of every input, refusals without
@@ -158,13 +160,16 @@ virtual card (`pkgs/virtual-card`).
   `ca sign` decrypting the root share on it, the management key and the PIN
   typed at the prompts. A wrong PIN signs nothing and leaves the card below the
   manifest's minimum of PIN tries, which refuses it until the right PIN is used.
-  The test first replaces the factory 3DES management key by AES-256.
+  The test first replaces the factory 3DES management key by AES-256. It also
+  runs the crate's hardware decrypt test on the card (two decryptions back to
+  back, the card never reinserted) and kills a `ca sign` at work on the card,
+  after which no `scdaemon` may remain.
 - `lab-card`: the lab's [one-file cards](lab/tier0.md#cards) and `lab/card` on
   the same stack; the scenarios described above.
 - `lab-ceremony`: the lab's [ceremony machine](lab/ceremony.md). The shipped
   `trust-ops-tier0`, no network, its host check passing: four custodians prepare
   their cards, the cards survive a power cycle, then `ca init` 3 of 4 and
-  `ca sign`, the cards inserted one at a time as the tool asks for them.
+  `ca sign` (refused without the recorded audit head, and with a stale one), the cards inserted one at a time as the tool asks for them.
 
 The virtual card answers the touch itself, keeps its keys in software (a
 Nitrokey 3 keeps PIV keys in a secure element) and says nothing about how a

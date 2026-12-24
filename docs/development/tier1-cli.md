@@ -9,7 +9,7 @@ PGP-wrapped shares, submits one operator's share to unseal a node, reads a
 node's seal status, and validates the site's roster. This page is the command
 reference and the format of the roster it reads. The tool's design is design
 12.1 and 12.2, the roster is design 12.5, the audit file is design 12.3, and the
-Tier 0 counterpart is the [Tier 0 CLI](tier0-cli.md).
+Tier 0 counterpart is the [Tier 0 CLI](../design/tier0/cli.md).
 
 It talks to OpenBao over HTTPS, against a CA the roster pins, and never holds a
 plaintext share or root token: shares are wrapped by the server to the
@@ -21,7 +21,7 @@ Every command that changes a node writes an audit file.
 The roster is one JSON file per site and env, the inventory manifest of design
 12.5. It is public data: names, fingerprints, card serials, public keys and
 URLs. It holds **no Tier 0 data** (the custody of the offline CAs lives in
-`tier0.json`, see the [Tier 0 CLI](tier0-cli.md#the-manifest-tier0json)); a file
+`tier0.json`, see the [Tier 0 CLI](../design/tier0/cli.md#the-manifest-tier0json)); a file
 with a `tier0` section, or any key not listed below, is refused when it is read.
 
 ```json

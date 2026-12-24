@@ -46,7 +46,7 @@
   the pinned manifest, Tier 1 exports and audit header; `env check`; degraded
   mode, refused for prod; `ca init` and `ca sign` over smartcards: AWS-LC
   key, shares wrapped by `gpg`, root self-signed, transport and admin CSRs,
-  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card, against its audit both ways and against a recorded audit head; node and operator certificates are path-validated at `ca sign` and in `verify`), quorum reconstruction with generation and key checks,
+  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card, against its audit both ways and against a recorded audit head, which `ca sign` requires; node and operator certificates are path-validated at `ca sign` and in `verify`), quorum reconstruction with generation and key checks,
   certificates built from a ticket and a profile, audited), the PC/SC card crate
   (`trust-ops-card`: PIV objects and the management-key handshake, tested
   against an in-memory card and on a real YubiKey), decryption on the card
@@ -103,9 +103,10 @@
 - `tpm-seal`: passes (9 subtests).
 - `virtual-card`: passes (6 `cargo test` tests, no VM; `crates/card` against
   Nitrokey's applets in process).
-- `piv-vpcd`: passes (7 subtests: `ca init` and `ca sign` on a virtual card that
-  is not a YubiKey, share objects in PIV certificate objects). No real
-  Nitrokey has been tried.
+- `piv-vpcd`: passes (9 subtests: `ca init` and `ca sign` on a virtual card that
+  is not a YubiKey, share objects in PIV certificate objects; two decryptions
+  back to back, and a killed `ca sign` leaves no `scdaemon`). No real Nitrokey
+  has been tried.
 - `lab-ceremony`: passes (6 subtests: the shipped `trust-ops-tier0` on the
   lab's offline ceremony machine, 3 of 5, five virtual cards in one reader).
 - `admin-access`: passes (10 subtests).
@@ -150,8 +151,8 @@
   stdin unseal, audit chain, certificate logins, root token retirement and a
   new one by quorum). Software client identity; the PIV-card signer is
   not built.
-- `trust-ops-tier0-offline`: passes (host-side, no VM — no network crate in the
-  offline binary's dependency closure). The binary's behaviour (pinned Tier 0
+- `trust-ops-tier0-offline`: passes (host-side, no VM — the offline binary's
+  dependency closure is exactly the reviewed list, with no network client). The binary's behaviour (pinned Tier 0
   validation with an audited header, refusals without the pin, exports or audit
   options, overlap and unknown-holder failures) and the Tier 1 export are
   covered by Rust functional tests. The shipped `trust-ops-tier0` build has no

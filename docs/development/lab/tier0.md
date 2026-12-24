@@ -9,7 +9,7 @@ memory, split 2 of 3 onto custodians' cards and never written whole. The root
 then signs the transport CA, which certifies the nodes. A dev build allows a
 threshold this low; the shipped tool asks for 3 or more. In production, people
 who do not operate the cluster do this on an air-gapped host:
-[the ceremony](../root-ca-ceremony.md).
+[the ceremony](../../design/tier0/runbook.md).
 
 ## Cards
 
@@ -59,7 +59,7 @@ For the shipped tool on an offline machine with cards in a reader, see the
 ## Initialise Tier 0
 
 Below you run `trust-ops-tier0` yourself. All its commands and options:
-[Tier 0 CLI](../tier0-cli.md).
+[Tier 0 CLI](../../design/tier0/cli.md).
 
 ### The tool
 

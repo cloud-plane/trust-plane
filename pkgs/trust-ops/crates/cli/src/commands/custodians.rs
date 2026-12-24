@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The disjointness check against the Tier 0 custodians (design 12.5).
+//! The disjointness check against the Tier 0 custodians (design 4.1.3).
 //!
 //! `custodians.json` sits beside the roster, in the site directory. It is what
 //! `trust-ops-tier0 roster export-custodians` wrote: identities only. It

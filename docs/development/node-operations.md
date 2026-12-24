@@ -49,7 +49,7 @@ sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew
 Transport certificates do not. Yearly, for each node:
 
 1. `sudo trust-tls csr server` and `sudo trust-tls csr client`; the keys stay.
-2. Have the transport CA sign both ([Tier 0](../tier0-cli/)).
+2. Have the transport CA sign both ([Tier 0](../design/tier0/cli.md)).
 3. `sudo trust-tls install server` and `sudo trust-tls install client`.
 4. `sudo systemctl restart openbao`, unseal, then
    `sudo systemctl restart spire-server`.

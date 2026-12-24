@@ -92,20 +92,11 @@ pub fn open_card(
     probe: &dyn HostProbe,
     cards: &mut dyn CardSet,
 ) -> Result<(Session, Box<dyn Card>), String> {
-    let mut session = target.session.open_scoped(operation, probe, scope)?;
-    if session.log.is_none() {
-        return Err("--actor is required (every ceremony is audited)".into());
-    }
-    if !session.report.ok() {
-        for e in &session.report.errors {
-            error!("{}: {}", e.code, e.message);
-        }
-        return Err(session.refuse(
-            action,
-            &target.serial,
-            "the roster is invalid; run `roster validate`",
-        ));
-    }
+    let mut session = target
+        .session
+        .open_scoped(operation, probe, scope)
+        .map_err(|e| e.to_string())?;
+    session.require_valid_roster(action, &target.serial)?;
     let Some(holder) = session
         .t0
         .custodians

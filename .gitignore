@@ -10,3 +10,6 @@ result-*
 
 # Cargo build output
 pkgs/trust-ops/target
+
+# Python bytecode
+__pycache__/

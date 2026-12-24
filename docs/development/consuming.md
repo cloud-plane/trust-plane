@@ -121,7 +121,7 @@ Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again
 The OpenBao listener and the node's client certificate come from the offline
 transport CA (design 4.3, 4.4). The keys are made on the node by `trust-tls`
 (`trust.nodeTls`, on in the Tier 1 profile); only requests and certificates are
-carried to the [ceremony](tier0-cli.md) and back. On each node, as root:
+carried to the [ceremony](../design/tier0/cli.md) and back. On each node, as root:
 
 ```bash
 trust-tls install root < root.pem       # compare its printed fingerprint with the ceremony's

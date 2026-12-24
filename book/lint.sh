@@ -13,7 +13,7 @@ src=$2
 fail=0
 
 # Numbered headings: "## 3. Architecture", "### 3.1 Overview", ...
-headings=$(grep -hE '^#{1,6} [0-9]+(\.[0-9]+)*\.? ' "$repo"/docs/index.md "$repo"/docs/design/*.md |
+headings=$(grep -hE '^#{1,6} [0-9]+(\.[0-9]+)*\.? ' "$repo"/docs/index.md "$repo"/docs/design/*.md "$repo"/docs/design/*/*.md |
   sed -E 's/^#+ ([0-9]+(\.[0-9]+)*)\.? .*/\1/' | sort -u)
 
 while IFS=: read -r file line ref; do

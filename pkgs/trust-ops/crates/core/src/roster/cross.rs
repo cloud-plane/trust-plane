@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The Tier 0 / Tier 1 disjointness check (design 12.5).
+//! The Tier 0 / Tier 1 disjointness check (design 4.1.3).
 //!
 //! The two documents are separate, so each tool checks against an export of the
 //! other: the operators of a site for the offline tool, the custodians for the

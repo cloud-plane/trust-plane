@@ -11,8 +11,9 @@ use clap::Parser;
 use serde_json::json;
 use trust_ops_core::audit::Sha256Hex;
 
+use super::common::Which;
 use super::init::tests::{Setup, keys, setup_with};
-use super::{Which, init, sign};
+use super::{init, sign};
 use crate::card::testing::MemCards;
 use crate::commands::verify::{self, Findings};
 use crate::gpg::testing::TestKey;
@@ -30,6 +31,11 @@ struct SignCli {
 struct Ceremony {
     s: Setup,
     cards: MemCards,
+    /// Further options of the next `ca sign`; a `--ticket-sha256` here
+    /// replaces the hash of the ticket as written.
+    extra: Vec<String>,
+    /// Leave `--audit-head` out of the next `ca sign`.
+    no_head: bool,
 }
 
 impl Ceremony {
@@ -44,7 +50,12 @@ impl Ceremony {
             .into_iter()
             .zip(keys.iter().map(|k| k.secret_armor.clone()))
             .collect();
-        let mut c = Self { s, cards };
+        let mut c = Self {
+            s,
+            cards,
+            extra: Vec::new(),
+            no_head: false,
+        };
         c.init(Which::Root);
         c.init(Which::Transport);
         c
@@ -68,10 +79,13 @@ impl Ceremony {
 
     fn try_sign(&mut self, ca: &str, csr: &Path, ticket: serde_json::Value) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(2));
+        // what the witnesses recorded after the last command
+        let head = self.head();
         let dir = self.dir();
         let file = dir.join(format!("{}.ticket.json", ticket["id"].as_str().unwrap()));
         fs::write(&file, ticket.to_string()).unwrap();
-        let pin = self.s.args.session.manifest_sha256.clone().unwrap();
+        let pin = self.s.args.session.manifest_sha256.clone();
+        let approved = Sha256Hex::of(&fs::read(&file).unwrap());
         let mut argv = vec![
             "ca-sign",
             "--ceremony-dir",
@@ -87,6 +101,13 @@ impl Ceremony {
             "--ticket",
             file.to_str().unwrap(),
         ];
+        if !self.extra.iter().any(|a| a == "--ticket-sha256") {
+            argv.extend(["--ticket-sha256", approved.as_str()]);
+        }
+        if !self.no_head && !self.extra.iter().any(|a| a == "--audit-head") {
+            argv.extend(["--audit-head", &head]);
+        }
+        argv.extend(self.extra.iter().map(String::as_str));
         if ca != "root" {
             argv.extend(["--env", "dev"]);
         }
@@ -118,8 +139,7 @@ impl Ceremony {
         doc["envs"]["dev"]["transport_names"] = json!({"dns_names": names});
         let text = doc.to_string();
         fs::write(&path, &text).unwrap();
-        self.s.args.session.manifest_sha256 =
-            Some(Sha256Hex::of(text.as_bytes()).as_str().to_owned());
+        self.s.args.session.manifest_sha256 = Sha256Hex::of(text.as_bytes()).as_str().to_owned();
     }
 
     fn try_sign_node(&mut self, id: &str, san: &str) -> Result<(), String> {
@@ -142,8 +162,8 @@ impl Ceremony {
     }
 
     fn verify(&self, head: Option<&str>) -> Findings {
-        let pin = self.s.args.session.manifest_sha256.as_deref();
-        verify::verify(&self.dir(), pin, false, head)
+        let pin = self.s.args.session.manifest_sha256.clone();
+        verify::verify(&self.dir(), Some(&pin), false, head)
     }
 
     /// The audit files, oldest first.
@@ -265,6 +285,8 @@ fn a_ca_not_made_yet_is_a_note() {
     let mut c = Ceremony {
         s,
         cards: MemCards::with(&serials),
+        extra: Vec::new(),
+        no_head: false,
     };
     c.init(Which::Root);
     let f = c.verify(None);
@@ -339,7 +361,7 @@ fn ca_sign_refuses_a_name_its_ca_does_not_permit() {
     let mut c = Ceremony::new(&keys());
     c.sign_transport_ca("transport-ca");
     let e = c.try_sign_node("node-1", "evil.example.test").unwrap_err();
-    assert!(e.contains("NameConstraint"), "{e}");
+    assert!(e.contains("does not permit the name"), "{e}");
     assert!(!c.dir().join("issued/node-1").exists());
     let run = fs::read_to_string(c.runs().pop().unwrap()).unwrap();
     assert!(run.contains(r#""outcome":"failed""#), "{run}");
@@ -353,4 +375,154 @@ fn a_chain_file_with_more_than_its_chain_is_refused() {
     let leaf = fs::read_to_string(c.dir().join("issued/node-1/cert.crt.pem")).unwrap();
     fs::write(&path, format!("{chain}{leaf}")).unwrap();
     refused(&c.verify(None), "issued/node-1/chain.pem");
+}
+
+/// A certificate the CA has been re-signed away from is logged, but no longer
+/// the CA's.
+#[test]
+fn an_earlier_sub_ca_certificate_put_back_is_refused() {
+    let mut c = Ceremony::new(&keys());
+    c.sign_transport_ca("transport-first");
+    let path = c.dir().join("ca/dev-transport/ca.crt.pem");
+    let first = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    // the narrowing: what was issued under the broader names goes too
+    fs::remove_dir_all(c.dir().join("issued/transport-first")).unwrap();
+    c.set_transport_names(&["bao-1.example.test", "bao-2.example.test"]);
+    c.sign_transport_ca("transport-second");
+    accepted(&c.verify(None));
+    fs::write(&path, first).unwrap();
+    refused(&c.verify(None), "ca/dev-transport/ca.crt.pem");
+    let before = fetched(&c);
+    let err = c.try_sign_node("node-1", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("ca/dev-transport/ca.crt.pem"), "{err}");
+    assert_eq!(fetched(&c), before, "no card was asked for");
+}
+
+/// A machine id is a name, however much it looks like key material.
+#[test]
+fn a_subject_name_of_hex_digits_is_signed_and_logged() {
+    let mut c = Ceremony::new(&keys());
+    c.sign_transport_ca("transport-ca");
+    let cn = "0123456789abcdef0123456789abcdef";
+    let key = crate::ca::key::CaKey::generate().unwrap();
+    let pem = crate::ca::x509::pem(
+        "CERTIFICATE REQUEST",
+        &crate::ca::x509::csr(&key, &trust_ops_core::roster::tier0::NO_CA_NAMES, cn).unwrap(),
+    );
+    let csr = c.dir().join("machine.csr.pem");
+    fs::write(&csr, &pem).unwrap();
+    c.try_sign(
+        "transport",
+        &csr,
+        json!({"id": "machine", "ca": "dev-transport", "env": "dev",
+               "csr_sha256": Sha256Hex::of(pem.as_bytes()).as_str(),
+               "profile": "node", "subject_cn": cn,
+               "san": ["bao-1.example.test"], "ttl_days": 30}),
+    )
+    .unwrap();
+    accepted(&c.verify(Some(&c.head())));
+}
+
+// what `ca sign` asks before any card is touched
+
+/// The cards fetched so far.
+fn fetched(c: &Ceremony) -> usize {
+    c.cards.fetched.len()
+}
+
+/// Someone who can write the tree swaps in a key of their own, with a record
+/// and a request to match, and waits for the root to sign it.
+#[test]
+fn ca_sign_refuses_a_request_swapped_into_the_tree() {
+    let mut c = Ceremony::new(&keys());
+    let home = c.dir().join("ca/dev-transport");
+    let key = crate::ca::key::CaKey::generate().unwrap();
+    let pem = crate::ca::x509::pem(
+        "CERTIFICATE REQUEST",
+        &crate::ca::x509::csr(
+            &key,
+            &trust_ops_core::roster::tier0::NO_CA_NAMES,
+            "example dev-transport CA",
+        )
+        .unwrap(),
+    );
+    fs::write(home.join("ca.csr.pem"), pem).unwrap();
+    let record = home.join("ca-record.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    doc["public_key_sha256"] = json!(Sha256Hex::of(key.public_point()).as_str());
+    fs::write(&record, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+    let before = fetched(&c);
+    let csr = home.join("ca.csr.pem");
+    let hash = Sha256Hex::of(&fs::read(&csr).unwrap());
+    let err = c
+        .try_sign(
+            "root",
+            &csr,
+            json!({"id": "swapped", "ca": "root", "env": "dev", "csr_sha256": hash.as_str(),
+                   "profile": "sub-ca", "subject_cn": "example dev-transport CA",
+                   "for_ca": "dev-transport", "san": [], "ttl_days": 30}),
+        )
+        .unwrap_err();
+    assert!(err.contains("made this key"), "{err}");
+    assert_eq!(fetched(&c), before, "no card was asked for");
+}
+
+#[test]
+fn a_ticket_signs_once_even_after_its_output_is_removed() {
+    let mut c = signed(&keys());
+    fs::remove_dir_all(c.dir().join("issued/node-1")).unwrap();
+    let before = fetched(&c);
+    let err = c.try_sign_node("node-1", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("already signed"), "{err}");
+    assert_eq!(fetched(&c), before);
+}
+
+#[test]
+fn ca_sign_takes_only_the_approved_ticket_and_the_recorded_head() {
+    let mut c = signed(&keys());
+    let before = fetched(&c);
+    c.extra = vec!["--ticket-sha256".into(), "0".repeat(64)];
+    let err = c.try_sign_node("node-2", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("not the approved"), "{err}");
+    c.extra = vec!["--audit-head".into(), "0".repeat(64)];
+    let err = c.try_sign_node("node-3", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("not the recorded head"), "{err}");
+    assert_eq!(fetched(&c), before);
+}
+
+#[test]
+fn ca_sign_is_refused_without_the_recorded_head() {
+    let mut c = signed(&keys());
+    let before = fetched(&c);
+    c.no_head = true;
+    let err = c.try_sign_node("node-2", "bao-1.example.test").unwrap_err();
+    assert!(err.contains("--audit-head is required"), "{err}");
+    assert_eq!(fetched(&c), before, "no card was asked for");
+}
+
+#[test]
+fn a_fork_is_repaired_by_discarding_one_side() {
+    let mut c = signed(&keys());
+    let before = c.runs();
+    // one clone signs, and its run and output are set aside
+    c.sign_node("node-2");
+    let side = c.runs().pop().unwrap();
+    let text = fs::read(&side).unwrap();
+    fs::remove_file(&side).unwrap();
+    fs::rename(c.dir().join("issued/node-2"), c.dir().join("set-aside")).unwrap();
+    // another clone signs from the same head
+    c.sign_node("node-3");
+    assert_eq!(c.runs().len(), before.len() + 1);
+    // the merge
+    fs::write(&side, &text).unwrap();
+    fs::rename(c.dir().join("set-aside"), c.dir().join("issued/node-2")).unwrap();
+    refused(&c.verify(None), "two ran at once");
+    // the discard
+    fs::remove_file(&side).unwrap();
+    fs::remove_dir_all(c.dir().join("issued/node-2")).unwrap();
+    accepted(&c.verify(None));
+    c.sign_node("node-4");
 }

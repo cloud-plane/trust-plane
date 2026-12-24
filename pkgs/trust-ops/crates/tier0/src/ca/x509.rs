@@ -28,7 +28,7 @@ use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{AlgorithmIdentifierOwned, ObjectIdentifier, SubjectPublicKeyInfoOwned};
 use x509_cert::time::{Time, Validity};
 
-use trust_ops_core::roster::tier0::{CaNames, name_part_problem};
+use trust_ops_core::roster::tier0::{CaNames, is_dns_name, name_part_problem};
 
 use super::key::CaKey;
 
@@ -194,13 +194,22 @@ fn time_at(unix: u64) -> Result<Time, X509Error> {
     Ok(Time::try_from(UNIX_EPOCH + Duration::from_secs(unix))?)
 }
 
+/// A certificate serial: 20 random bytes with the top bit clear, so the
+/// encoded integer is positive.
+pub fn random_serial() -> Result<[u8; 20], X509Error> {
+    let mut serial = [0u8; 20];
+    getrandom::fill(&mut serial).map_err(|e| X509Error::Encode(e.to_string()))?;
+    serial[0] &= 0x7f;
+    Ok(serial)
+}
+
 /// What a CA certificate needs.
 pub struct CaCertParams<'a> {
     /// Subject common name.
     pub cn: &'a str,
     /// The subject's other name parts.
     pub names: &'a CaNames,
-    /// 20 random bytes, top bit cleared by the caller.
+    /// From [`random_serial`].
     pub serial: [u8; 20],
     /// Start of validity, seconds since the epoch.
     pub not_before: u64,
@@ -453,6 +462,8 @@ pub fn verify_self_signed(der: &[u8]) -> Result<(), X509Error> {
 /// What a certificate says about itself: names and key. Any certificate, a CA's
 /// or a leaf's.
 pub struct CertInfo {
+    /// The subject key identifier.
+    pub key_id: Vec<u8>,
     /// The subject.
     pub subject: Name,
     /// The issuer.
@@ -465,10 +476,18 @@ pub struct CertInfo {
 pub fn parse_cert_info(der: &[u8]) -> Result<CertInfo, X509Error> {
     let cert = x509_cert::Certificate::from_der(der)?;
     let tbs = cert.tbs_certificate();
+    let point = ec_point(tbs.subject_public_key_info())?;
+    let mut id = None;
+    for e in tbs.extensions().into_iter().flatten() {
+        if e.extn_id == SUBJECT_KEY_ID {
+            id = Some(OctetString::from_der(e.extn_value.as_bytes())?);
+        }
+    }
     Ok(CertInfo {
+        key_id: id.map_or_else(|| key_id(&point), |k| k.as_bytes().to_vec()),
         subject: tbs.subject().clone(),
         issuer: tbs.issuer().clone(),
-        point: ec_point(tbs.subject_public_key_info())?,
+        point,
     })
 }
 
@@ -507,6 +526,7 @@ fn ec_point(info: &SubjectPublicKeyInfoOwned) -> Result<Vec<u8>, X509Error> {
 
 /// What a request has to say: its subject and its key. Everything else in it
 /// (extensions, attributes) is ignored.
+#[derive(Debug)]
 pub struct CsrInfo {
     /// The subject, rendered as `CN=...`.
     pub subject: String,
@@ -560,16 +580,7 @@ pub fn general_name(entry: &str) -> Result<GeneralName, X509Error> {
     if let Ok(ip) = entry.parse::<IpAddr>() {
         return Ok(ip.into());
     }
-    let labels_ok = !entry.is_empty()
-        && entry.len() <= 253
-        && entry.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        });
+    let labels_ok = is_dns_name(entry);
     if !labels_ok {
         return Err(X509Error::Encode(format!(
             "SAN {entry:?} is neither an IP address nor a lower-case DNS name"
@@ -580,8 +591,8 @@ pub fn general_name(entry: &str) -> Result<GeneralName, X509Error> {
 
 /// The parameters of a certificate the CA signs for someone else.
 pub struct IssueParams<'a> {
-    /// Which profile's extensions to set.
-    pub profile: Profile,
+    /// What the certificate is for, which sets its extensions.
+    pub spec: &'a Spec,
     /// Subject common name.
     pub subject_cn: &'a str,
     /// The CA name parts, which a sub-CA's subject carries (the other profiles'
@@ -589,11 +600,7 @@ pub struct IssueParams<'a> {
     pub names: &'a CaNames,
     /// The subject's uncompressed P-384 point (from the verified request).
     pub subject_point: &'a [u8],
-    /// Subject alternative names (the `node` profile only).
-    pub sans: &'a [String],
-    /// Name constraints (the `sub-ca` and `bao-intermediate` profiles).
-    pub constraints: Option<&'a Constraints>,
-    /// 20 random bytes, top bit cleared by the caller.
+    /// From [`random_serial`].
     pub serial: [u8; 20],
     /// Start of validity, seconds since the epoch.
     pub not_before: u64,
@@ -601,26 +608,51 @@ pub struct IssueParams<'a> {
     pub days: u32,
 }
 
-/// The extensions a profile sets, in order, apart from the two key
-/// identifiers: the profile and the ticket's names decide them, never the
-/// request. `check_issued` compares a certificate against the same list.
-fn profile_extensions(
-    profile: Profile,
-    sans: &[String],
-    constraints: Option<&Constraints>,
-) -> Result<Vec<Extension>, X509Error> {
+/// What a certificate the CA signs is for, with exactly what that kind of
+/// certificate has: a CA its name constraints, a node its names. No
+/// combination a profile does not have can be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spec {
+    /// A transport or admin CA, signed by the root.
+    SubCa(Constraints),
+    /// An intermediate of the root OpenBao, signed by the root.
+    BaoIntermediate(Constraints),
+    /// A node's certificate, for these DNS names and addresses.
+    Node(Vec<String>),
+    /// An operator's client certificate.
+    Operator,
+}
+
+impl Spec {
+    /// The profile's name, as tickets spell it.
+    #[must_use]
+    pub fn profile(&self) -> Profile {
+        match self {
+            Self::SubCa(_) => Profile::SubCa,
+            Self::BaoIntermediate(_) => Profile::BaoIntermediate,
+            Self::Node(_) => Profile::Node,
+            Self::Operator => Profile::Operator,
+        }
+    }
+}
+
+/// The extensions a certificate gets, in order, apart from the two key
+/// identifiers: the profile and the ticket decide them, never the request.
+/// `check_issued` compares a certificate against the same list.
+fn profile_extensions(spec: &Spec) -> Result<Vec<Extension>, X509Error> {
+    let constraints = |path_len: bool| BasicConstraints {
+        ca: path_len,
+        path_len_constraint: None,
+    };
     let mut extensions = Vec::new();
-    match profile {
-        Profile::BaoIntermediate => {
-            let c = constraints.ok_or_else(|| {
-                X509Error::Encode("an intermediate needs its name constraints".into())
-            })?;
+    match spec {
+        Spec::SubCa(c) | Spec::BaoIntermediate(c) => {
             extensions.push(extension(
                 BASIC_CONSTRAINTS,
                 true,
                 &BasicConstraints {
-                    ca: true,
                     path_len_constraint: Some(c.path_len()),
+                    ..constraints(true)
                 },
             )?);
             extensions.push(extension(
@@ -630,39 +662,14 @@ fn profile_extensions(
             )?);
             extensions.push(extension(NAME_CONSTRAINTS, true, &c.name_constraints()?)?);
         }
-        Profile::SubCa => {
-            let c = constraints
-                .ok_or_else(|| X509Error::Encode("a sub-CA needs its name constraints".into()))?;
-            extensions.push(extension(
-                BASIC_CONSTRAINTS,
-                true,
-                &BasicConstraints {
-                    ca: true,
-                    path_len_constraint: Some(0),
-                },
-            )?);
-            extensions.push(extension(
-                KEY_USAGE,
-                true,
-                &KeyUsage(KeyUsages::KeyCertSign | KeyUsages::CRLSign),
-            )?);
-            extensions.push(extension(NAME_CONSTRAINTS, true, &c.name_constraints()?)?);
-        }
-        Profile::Node | Profile::Operator => {
-            extensions.push(extension(
-                BASIC_CONSTRAINTS,
-                true,
-                &BasicConstraints {
-                    ca: false,
-                    path_len_constraint: None,
-                },
-            )?);
+        Spec::Node(_) | Spec::Operator => {
+            extensions.push(extension(BASIC_CONSTRAINTS, true, &constraints(false))?);
             extensions.push(extension(
                 KEY_USAGE,
                 true,
                 &KeyUsage(KeyUsages::DigitalSignature.into()),
             )?);
-            let usages = if profile == Profile::Node {
+            let usages = if matches!(spec, Spec::Node(_)) {
                 vec![SERVER_AUTH, CLIENT_AUTH]
             } else {
                 vec![CLIENT_AUTH]
@@ -670,7 +677,7 @@ fn profile_extensions(
             extensions.push(extension(EXT_KEY_USAGE, false, &ExtendedKeyUsage(usages))?);
         }
     }
-    if profile == Profile::Node {
+    if let Spec::Node(sans) = spec {
         let names = sans
             .iter()
             .map(|s| general_name(s))
@@ -680,31 +687,78 @@ fn profile_extensions(
     Ok(extensions)
 }
 
-/// Check that a certificate has exactly what `profile` gives a certificate for
-/// `sans` valid `ttl_days` days: the profile's extensions (so a CA flag, key
-/// usages and extended key usages are the profile's), the subject key
-/// identifier of its own key, and a validity of that many days.
+/// Whether the name constraints of `ca` (a certificate) permit every one of
+/// `sans`. A check to make before the key is rebuilt; the chain validation of
+/// the issued certificate (`super::path`) remains the authority.
+pub fn check_permitted(ca: &[u8], sans: &[String]) -> Result<(), X509Error> {
+    let cert = x509_cert::Certificate::from_der(ca)?;
+    let mut permitted = Vec::new();
+    for e in cert.tbs_certificate().extensions().into_iter().flatten() {
+        if e.extn_id == NAME_CONSTRAINTS {
+            let constraints = NameConstraints::from_der(e.extn_value.as_bytes())?;
+            permitted = constraints.permitted_subtrees.unwrap_or_default();
+        }
+    }
+    if permitted.is_empty() {
+        return Ok(());
+    }
+    for san in sans {
+        let allowed = permitted
+            .iter()
+            .any(|t| match (&t.base, san.parse::<IpAddr>()) {
+                (GeneralName::DnsName(base), Err(_)) => {
+                    let base = base.as_str();
+                    san == base || san.ends_with(&format!(".{base}"))
+                }
+                (GeneralName::IpAddress(range), Ok(ip)) => in_range(ip, range.as_bytes()),
+                _ => false,
+            });
+        if !allowed {
+            return Err(X509Error::Encode(format!(
+                "the signing CA does not permit the name {san:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `ip` is in `range`, an address followed by its mask.
+fn in_range(ip: IpAddr, range: &[u8]) -> bool {
+    let ip = match ip {
+        IpAddr::V4(a) => a.octets().to_vec(),
+        IpAddr::V6(a) => a.octets().to_vec(),
+    };
+    range.len() == 2 * ip.len()
+        && ip
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| b & range[ip.len() + i] == range[i] & range[ip.len() + i])
+}
+
+/// Check that a certificate has exactly what `spec` gives a certificate valid
+/// `ttl_days` days: the profile's extensions (so a CA flag, key usages and
+/// extended key usages are the profile's), the subject key identifier of its
+/// own key, the authority key identifier of its issuer (`issuer_key_id`), and
+/// a validity of that many days.
 pub fn check_issued(
     der: &[u8],
-    profile: Profile,
-    sans: &[String],
-    constraints: Option<&Constraints>,
+    spec: &Spec,
+    issuer_key_id: &[u8],
     ttl_days: u32,
 ) -> Result<(), X509Error> {
     let cert = x509_cert::Certificate::from_der(der)?;
     let tbs = cert.tbs_certificate();
-    let mut want = profile_extensions(profile, sans, constraints)?
+    let mut want = profile_extensions(spec)?
         .iter()
         .map(Encode::to_der)
         .collect::<Result<Vec<_>, _>>()?;
     let skid = OctetString::new(key_id(&ec_point(tbs.subject_public_key_info())?))?;
     want.push(extension(SUBJECT_KEY_ID, false, &skid)?.to_der()?);
+    let akid = authority_key_id(issuer_key_id)?;
+    want.push(extension(AUTHORITY_KEY_ID, false, &akid)?.to_der()?);
     let mut have = Vec::new();
     let mut skid_seen = false;
     for e in tbs.extensions().into_iter().flatten() {
-        if e.extn_id == AUTHORITY_KEY_ID {
-            continue;
-        }
         skid_seen |= e.extn_id == SUBJECT_KEY_ID;
         have.push(e.to_der()?);
     }
@@ -714,7 +768,7 @@ pub fn check_issued(
     if have != want {
         return Err(X509Error::Encode(format!(
             "its extensions are not the {} profile's for these names ({have_all} found{})",
-            profile.name(),
+            spec.profile().name(),
             if skid_seen { "" } else { ", no subject key id" }
         )));
     }
@@ -727,6 +781,15 @@ pub fn check_issued(
         )));
     }
     Ok(())
+}
+
+/// The `authorityKeyIdentifier` naming an issuer by its key identifier.
+fn authority_key_id(key_id: &[u8]) -> Result<AuthorityKeyIdentifier, X509Error> {
+    Ok(AuthorityKeyIdentifier {
+        key_identifier: Some(OctetString::new(key_id.to_vec())?),
+        authority_cert_issuer: None,
+        authority_cert_serial_number: None,
+    })
 }
 
 /// Issue a certificate signed by `signer`, whose own certificate is `issuer`.
@@ -742,12 +805,8 @@ pub fn issue(
         ));
     }
     let skid = OctetString::new(key_id(p.subject_point))?;
-    let akid = AuthorityKeyIdentifier {
-        key_identifier: Some(OctetString::new(issuer.key_id.clone())?),
-        authority_cert_issuer: None,
-        authority_cert_serial_number: None,
-    };
-    let mut extensions = profile_extensions(p.profile, p.sans, p.constraints)?;
+    let akid = authority_key_id(&issuer.key_id)?;
+    let mut extensions = profile_extensions(p.spec)?;
     extensions.push(extension(SUBJECT_KEY_ID, false, &skid)?);
     extensions.push(extension(AUTHORITY_KEY_ID, false, &akid)?);
 
@@ -765,18 +824,13 @@ pub fn issue(
             signature: ecdsa_sha384(),
             issuer: issuer.subject.clone(),
             validity: validity(p.not_before, p.days)?,
-            subject: subject_for(p.profile, p.names, p.subject_cn)?,
+            subject: subject_for(p.spec.profile(), p.names, p.subject_cn)?,
             spki: spki(p.subject_point)?,
             extensions,
         },
     )?;
     // Check our own output with the verifier before it leaves.
-    let cert = x509_cert::Certificate::from_der(&der)?;
-    let sig = cert
-        .signature()
-        .as_bytes()
-        .ok_or_else(|| X509Error::Encode("signature has unused bits".into()))?;
-    verify(&issuer.point, &cert.tbs_certificate().to_der()?, sig).map_err(|()| X509Error::Sign)?;
+    verify_signed_by(&der, &issuer.point).map_err(|_| X509Error::Sign)?;
     Ok(der)
 }
 
@@ -856,508 +910,4 @@ pub fn csr(key: &CaKey, names: &CaNames, cn: &str) -> Result<Vec<u8>, X509Error>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use aws_lc_rs::signature::{ECDSA_P384_SHA384_ASN1, UnparsedPublicKey};
-    use der::Decode;
-    use trust_ops_core::roster::tier0::NO_CA_NAMES;
-    use x509_cert::Certificate;
-
-    fn params() -> CaCertParams<'static> {
-        CaCertParams {
-            names: &NO_CA_NAMES,
-            cn: "example Root CA",
-            serial: [0x11; 20],
-            not_before: 1_800_000_000,
-            days: 3650,
-            path_len: 1,
-        }
-    }
-
-    #[test]
-    fn the_root_parses_and_its_signature_verifies() {
-        let key = CaKey::generate().unwrap();
-        let der = self_signed_root(&key, &params()).unwrap();
-        let cert = Certificate::from_der(&der).unwrap();
-        let tbs = cert.tbs_certificate();
-        assert_eq!(tbs.subject(), tbs.issuer());
-        assert_eq!(tbs.subject().to_string(), "CN=example Root CA");
-        let sig = cert.signature().as_bytes().unwrap();
-        UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, key.public_point())
-            .verify(&tbs.to_der().unwrap(), sig)
-            .unwrap();
-    }
-
-    fn full_names() -> CaNames {
-        CaNames {
-            organization: Some("Example Corp".into()),
-            unit: Some("Platform Security".into()),
-            country: Some("DE".into()),
-        }
-    }
-
-    #[test]
-    fn the_name_parts_go_into_the_subject_in_der_order_c_o_ou_cn() {
-        let name = ca_subject(&full_names(), "example Root CA").unwrap();
-        assert_eq!(
-            name.to_string(),
-            "CN=example Root CA,OU=Platform Security,O=Example Corp,C=DE"
-        );
-        let rdns: Vec<String> = name
-            .iter_rdn()
-            .map(|rdn| rdn.iter().next().unwrap().oid.to_string())
-            .collect();
-        assert_eq!(
-            rdns,
-            ["2.5.4.6", "2.5.4.10", "2.5.4.11", "2.5.4.3"],
-            "C, O, OU, CN"
-        );
-        // no parts: the common name alone, as before
-        assert_eq!(
-            ca_subject(&NO_CA_NAMES, "x").unwrap(),
-            common_name("x").unwrap()
-        );
-    }
-
-    #[test]
-    fn the_country_is_a_printable_string_and_the_root_names_itself_with_the_parts() {
-        let key = CaKey::generate().unwrap();
-        let names = full_names();
-        let mut p = params();
-        p.names = &names;
-        let der = self_signed_root(&key, &p).unwrap();
-        let cert = Certificate::from_der(&der).unwrap();
-        let tbs = cert.tbs_certificate();
-        assert_eq!(tbs.subject(), tbs.issuer());
-        let country = &tbs
-            .subject()
-            .iter_rdn()
-            .next()
-            .unwrap()
-            .iter()
-            .next()
-            .unwrap()
-            .value;
-        assert!(
-            der::asn1::PrintableStringRef::try_from(country).is_ok(),
-            "RFC 5280: C is a PrintableString"
-        );
-    }
-
-    #[test]
-    fn a_bad_name_part_is_refused_here_too() {
-        for bad in [
-            CaNames {
-                organization: Some("a,b".into()),
-                ..CaNames::default()
-            },
-            CaNames {
-                organization: Some("a".into()),
-                country: Some("de".into()),
-                ..CaNames::default()
-            },
-            CaNames {
-                unit: Some("u".into()),
-                ..CaNames::default()
-            },
-            CaNames {
-                organization: Some(String::new()),
-                ..CaNames::default()
-            },
-        ] {
-            assert!(ca_subject(&bad, "x").is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn a_sub_ca_carries_the_parts_and_a_node_does_not() {
-        let names = full_names();
-        let key = CaKey::generate().unwrap();
-        let issue_with = |profile| {
-            let (signer, issuer, _) = root();
-            let der = issue(
-                &signer,
-                &issuer,
-                &IssueParams {
-                    names: &names,
-                    profile,
-                    subject_cn: "example dev-transport CA",
-                    subject_point: key.public_point(),
-                    sans: &["n.example.test".to_owned()]
-                        .into_iter()
-                        .filter(|_| profile == Profile::Node)
-                        .collect::<Vec<_>>(),
-                    constraints: (profile == Profile::SubCa).then_some(&Constraints::Admin),
-                    serial: [0x23; 20],
-                    not_before: NOW,
-                    days: 30,
-                },
-            )
-            .unwrap();
-            Certificate::from_der(&der)
-                .unwrap()
-                .tbs_certificate()
-                .subject()
-                .to_string()
-        };
-        assert_eq!(
-            issue_with(Profile::SubCa),
-            "CN=example dev-transport CA,OU=Platform Security,O=Example Corp,C=DE"
-        );
-        assert_eq!(
-            issue_with(Profile::Node),
-            "CN=example dev-transport CA",
-            "only CA subjects carry the parts"
-        );
-        // and the request for it says the same
-        let req = parse_csr(&csr(&key, &names, "example dev-transport CA").unwrap()).unwrap();
-        assert_eq!(
-            req.subject,
-            subject_for(Profile::SubCa, &names, "example dev-transport CA")
-                .unwrap()
-                .to_string()
-        );
-    }
-
-    #[test]
-    fn the_root_carries_exactly_the_ca_extensions() {
-        let key = CaKey::generate().unwrap();
-        let cert = Certificate::from_der(&self_signed_root(&key, &params()).unwrap()).unwrap();
-        let exts = cert.tbs_certificate().extensions().unwrap();
-        let ids: Vec<String> = exts.iter().map(|e| e.extn_id.to_string()).collect();
-        assert_eq!(ids, ["2.5.29.19", "2.5.29.15", "2.5.29.14"]);
-        let bc = &exts[0];
-        assert!(bc.critical);
-        let parsed = BasicConstraints::from_der(bc.extn_value.as_bytes()).unwrap();
-        assert!(parsed.ca);
-        assert_eq!(parsed.path_len_constraint, Some(1));
-        let ku = KeyUsage::from_der(exts[1].extn_value.as_bytes()).unwrap();
-        assert_eq!(ku.0, KeyUsages::KeyCertSign | KeyUsages::CRLSign);
-    }
-
-    #[test]
-    fn validity_is_ten_years_from_the_given_start() {
-        let key = CaKey::generate().unwrap();
-        let cert = Certificate::from_der(&self_signed_root(&key, &params()).unwrap()).unwrap();
-        let v = cert.tbs_certificate().validity();
-        let span = v.not_after.to_unix_duration() - v.not_before.to_unix_duration();
-        assert_eq!(v.not_before.to_unix_duration().as_secs(), 1_800_000_000);
-        assert_eq!(span.as_secs(), 3650 * 86_400);
-    }
-
-    #[test]
-    fn a_csr_proves_possession_of_its_key() {
-        let key = CaKey::generate().unwrap();
-        let der = csr(&key, &NO_CA_NAMES, "prod transport CA").unwrap();
-        let req = CertReq::from_der(&der).unwrap();
-        let sig = req.signature.as_bytes().unwrap();
-        UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, key.public_point())
-            .verify(&req.info.to_der().unwrap(), sig)
-            .unwrap();
-        assert_eq!(req.info.subject.to_string(), "CN=prod transport CA");
-    }
-
-    #[test]
-    fn names_needing_escaping_are_refused() {
-        for bad in ["", "a,b", "a=b", "a\"b", "a\nb", "a+b", "a;b"] {
-            assert!(common_name(bad).is_err(), "{bad:?}");
-        }
-        assert!(common_name("example Root CA").is_ok());
-    }
-
-    // ---- issuing ----
-
-    const NOW: u64 = 1_800_000_000;
-
-    fn root() -> (CaKey, IssuerCert, Vec<u8>) {
-        let key = CaKey::generate().unwrap();
-        let der = self_signed_root(&key, &params()).unwrap();
-        let issuer = parse_issuer_cert(&der).unwrap();
-        (key, issuer, der)
-    }
-
-    fn issue_for(
-        profile: Profile,
-        sans: &[&str],
-        csr_key: &CaKey,
-    ) -> (Certificate, Vec<u8>, CaKey, IssuerCert) {
-        let (key, issuer, _) = root();
-        let sans: Vec<String> = sans.iter().map(|s| (*s).to_owned()).collect();
-        let der = issue(
-            &key,
-            &issuer,
-            &IssueParams {
-                names: &NO_CA_NAMES,
-                profile,
-                subject_cn: "subject",
-                subject_point: csr_key.public_point(),
-                sans: &sans,
-                constraints: (profile == Profile::SubCa).then_some(&Constraints::Admin),
-                serial: [0x22; 20],
-                not_before: NOW,
-                days: 30,
-            },
-        )
-        .unwrap();
-        (Certificate::from_der(&der).unwrap(), der, key, issuer)
-    }
-
-    fn ext_ids(c: &Certificate) -> Vec<String> {
-        c.tbs_certificate()
-            .extensions()
-            .unwrap()
-            .iter()
-            .map(|e| e.extn_id.to_string())
-            .collect()
-    }
-
-    fn ext<'a>(c: &'a Certificate, oid: &str) -> &'a Extension {
-        c.tbs_certificate()
-            .extensions()
-            .unwrap()
-            .iter()
-            .find(|e| e.extn_id.to_string() == oid)
-            .unwrap()
-    }
-
-    #[test]
-    fn a_sub_ca_is_a_ca_that_cannot_issue_further_cas() {
-        let sub = CaKey::generate().unwrap();
-        let (cert, _, root_key, issuer) = issue_for(Profile::SubCa, &[], &sub);
-        let bc = BasicConstraints::from_der(ext(&cert, "2.5.29.19").extn_value.as_bytes()).unwrap();
-        assert!(bc.ca);
-        assert_eq!(bc.path_len_constraint, Some(0));
-        let ku = KeyUsage::from_der(ext(&cert, "2.5.29.15").extn_value.as_bytes()).unwrap();
-        assert_eq!(ku.0, KeyUsages::KeyCertSign | KeyUsages::CRLSign);
-        assert_eq!(
-            ext_ids(&cert),
-            [
-                "2.5.29.19",
-                "2.5.29.15",
-                "2.5.29.30",
-                "2.5.29.14",
-                "2.5.29.35"
-            ]
-        );
-        assert_eq!(cert.tbs_certificate().issuer(), &issuer.subject);
-        verify(
-            root_key.public_point(),
-            &cert.tbs_certificate().to_der().unwrap(),
-            cert.signature().as_bytes().unwrap(),
-        )
-        .unwrap();
-        // the authority key id is the issuer's subject key id
-        let akid = AuthorityKeyIdentifier::from_der(ext(&cert, "2.5.29.35").extn_value.as_bytes())
-            .unwrap();
-        assert_eq!(akid.key_identifier.unwrap().as_bytes(), issuer.key_id);
-    }
-
-    #[test]
-    fn a_node_certificate_is_a_leaf_for_server_and_client_auth_with_its_names() {
-        let node = CaKey::generate().unwrap();
-        let (cert, ..) = issue_for(Profile::Node, &["bao-1.example.test", "10.0.0.7"], &node);
-        let bc = BasicConstraints::from_der(ext(&cert, "2.5.29.19").extn_value.as_bytes()).unwrap();
-        assert!(!bc.ca);
-        let eku =
-            ExtendedKeyUsage::from_der(ext(&cert, "2.5.29.37").extn_value.as_bytes()).unwrap();
-        assert_eq!(eku.0, [SERVER_AUTH, CLIENT_AUTH]);
-        let san = SubjectAltName::from_der(ext(&cert, "2.5.29.17").extn_value.as_bytes()).unwrap();
-        assert_eq!(san.0.len(), 2);
-        assert!(matches!(&san.0[0], GeneralName::DnsName(n) if n.as_str() == "bao-1.example.test"));
-        assert!(matches!(&san.0[1], GeneralName::IpAddress(_)));
-        let ku = KeyUsage::from_der(ext(&cert, "2.5.29.15").extn_value.as_bytes()).unwrap();
-        assert_eq!(
-            ku.0,
-            der::flagset::FlagSet::from(KeyUsages::DigitalSignature)
-        );
-    }
-
-    #[test]
-    fn an_operator_certificate_is_client_auth_only_with_no_names() {
-        let op = CaKey::generate().unwrap();
-        let (cert, ..) = issue_for(Profile::Operator, &["ignored.example.test"], &op);
-        let eku =
-            ExtendedKeyUsage::from_der(ext(&cert, "2.5.29.37").extn_value.as_bytes()).unwrap();
-        assert_eq!(eku.0, [CLIENT_AUTH]);
-        assert!(
-            !ext_ids(&cert).contains(&"2.5.29.17".to_owned()),
-            "no SAN on this profile"
-        );
-    }
-
-    #[test]
-    fn what_a_request_asks_for_does_not_reach_the_certificate() {
-        // A request that asks for CA:TRUE through an extensionRequest attribute.
-        use x509_cert::attr::{Attribute, Attributes};
-        let key = CaKey::generate().unwrap();
-        let ask = extension(
-            BASIC_CONSTRAINTS,
-            true,
-            &BasicConstraints {
-                ca: true,
-                path_len_constraint: None,
-            },
-        )
-        .unwrap();
-        let attr = Attribute {
-            oid: ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.14"),
-            values: der::asn1::SetOfVec::try_from(vec![Any::encode_from(&vec![ask]).unwrap()])
-                .unwrap(),
-        };
-        let mut attributes = Attributes::new();
-        attributes.insert(attr).unwrap();
-        let info = CertReqInfo {
-            version: ReqVersion::V1,
-            subject: common_name("subject").unwrap(),
-            public_key: spki(key.public_point()).unwrap(),
-            attributes,
-        };
-        let sig = key.sign(&info.to_der().unwrap()).unwrap();
-        let der = CertReq {
-            info,
-            algorithm: ecdsa_sha384(),
-            signature: BitString::from_bytes(&sig).unwrap(),
-        }
-        .to_der()
-        .unwrap();
-        let parsed = parse_csr(&der).unwrap();
-        assert_eq!(parsed.subject, "CN=subject");
-
-        let (cert, ..) = issue_for_point(Profile::Node, &parsed.point);
-        let bc = BasicConstraints::from_der(ext(&cert, "2.5.29.19").extn_value.as_bytes()).unwrap();
-        assert!(!bc.ca, "the request's CA:TRUE is ignored");
-    }
-
-    fn issue_for_point(profile: Profile, point: &[u8]) -> (Certificate, Vec<u8>) {
-        let (key, issuer, _) = root();
-        let der = issue(
-            &key,
-            &issuer,
-            &IssueParams {
-                names: &NO_CA_NAMES,
-                profile,
-                subject_cn: "subject",
-                subject_point: point,
-                sans: &["n.example.test".to_owned()],
-                constraints: (profile == Profile::SubCa).then_some(&Constraints::Admin),
-                serial: [0x22; 20],
-                not_before: NOW,
-                days: 30,
-            },
-        )
-        .unwrap();
-        (Certificate::from_der(&der).unwrap(), der)
-    }
-
-    #[test]
-    fn a_request_with_a_bad_signature_is_refused() {
-        let key = CaKey::generate().unwrap();
-        let mut der = csr(&key, &NO_CA_NAMES, "subject").unwrap();
-        let last = der.len() - 1;
-        der[last] ^= 0x01;
-        assert!(parse_csr(&der).is_err());
-        assert!(parse_csr(b"not der").is_err());
-    }
-
-    #[test]
-    fn issuing_outside_the_issuers_validity_or_with_the_wrong_key_is_refused() {
-        let (key, issuer, _) = root();
-        let subject = CaKey::generate().unwrap();
-        let mut p = IssueParams {
-            names: &NO_CA_NAMES,
-            profile: Profile::Operator,
-            subject_cn: "subject",
-            subject_point: subject.public_point(),
-            sans: &[],
-            constraints: None,
-            serial: [1; 20],
-            not_before: params().not_before + 3650 * 86_400,
-            days: 30,
-        };
-        assert!(issue(&key, &issuer, &p).is_err(), "outlives the root");
-        p.not_before = params().not_before - 1;
-        assert!(issue(&key, &issuer, &p).is_err(), "predates the root");
-        p.not_before = NOW;
-        let other = CaKey::generate().unwrap();
-        assert!(issue(&other, &issuer, &p).is_err(), "not the issuer's key");
-        assert!(issue(&key, &issuer, &p).is_ok());
-    }
-
-    #[test]
-    fn only_a_signing_ca_is_accepted_as_an_issuer() {
-        let leaf = CaKey::generate().unwrap();
-        let (_, der) = issue_for_point(Profile::Operator, leaf.public_point());
-        assert!(parse_issuer_cert(&der).is_err(), "a leaf cannot issue");
-        let (_, _, root_der) = root();
-        assert!(parse_issuer_cert(&root_der).is_ok());
-    }
-
-    #[test]
-    fn sans_are_ip_addresses_or_plain_lower_case_dns_names() {
-        for good in ["bao-1.example.test", "10.0.0.7", "::1", "a"] {
-            assert!(general_name(good).is_ok(), "{good}");
-        }
-        for bad in [
-            "",
-            "*.example.test",
-            "Bao.example.test",
-            "a..b",
-            "-a.test",
-            "a_b.test",
-            "a b",
-        ] {
-            assert!(general_name(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn pem_round_trips_and_the_label_is_checked() {
-        let der: Vec<u8> = (0..=200u8).collect();
-        let text = pem("CERTIFICATE", &der);
-        assert_eq!(pem_decode("CERTIFICATE", &text).unwrap(), der);
-        assert!(pem_decode("CERTIFICATE REQUEST", &text).is_err());
-        assert!(pem_decode("CERTIFICATE", "garbage").is_err());
-    }
-
-    /// A request whose signature (SHA-384) carries the algorithm identifier `oid`.
-    fn csr_labelled(oid: &str) -> Vec<u8> {
-        let key = CaKey::generate().unwrap();
-        let info = CertReqInfo {
-            version: ReqVersion::V1,
-            subject: common_name("subject").unwrap(),
-            public_key: spki(key.public_point()).unwrap(),
-            attributes: Default::default(),
-        };
-        let sig = key.sign(&info.to_der().unwrap()).unwrap();
-        CertReq {
-            info,
-            algorithm: AlgorithmIdentifierOwned {
-                oid: ObjectIdentifier::new_unwrap(oid),
-                parameters: None,
-            },
-            signature: BitString::from_bytes(&sig).unwrap(),
-        }
-        .to_der()
-        .unwrap()
-    }
-
-    /// AWS-LC signs P-384 only with SHA-384, so a SHA-256 or SHA-512 request
-    /// cannot be produced here; the Nix interop check feeds one from
-    /// `openssl req`. What is tested here is that the label must be true and
-    /// that other algorithms are not offered.
-    #[test]
-    fn the_signature_algorithm_must_match_the_signature_and_be_offered() {
-        assert!(parse_csr(&csr_labelled("1.2.840.10045.4.3.3")).is_ok());
-        for mislabelled in ["1.2.840.10045.4.3.2", "1.2.840.10045.4.3.4"] {
-            assert!(
-                parse_csr(&csr_labelled(mislabelled)).is_err(),
-                "{mislabelled}"
-            );
-        }
-        let err = parse_csr(&csr_labelled("1.2.840.10045.4.1")) // ecdsa-with-SHA1
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(err.contains("not ECDSA with SHA-256"), "{err}");
-    }
-}
+mod tests;
