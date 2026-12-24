@@ -20,12 +20,16 @@ fn t0() -> Tier0Manifest {
     let mut moved = holders(&["t0-2"]);
     moved[0]["piv_object"] = "5f0042".into();
     let ca = |names: &[&str]| serde_json::json!({"threshold": 1, "holders": holders(names)});
+    let site = |domain: &str, object: &str| {
+        serde_json::json!({"sites": {"site-a": {
+            "trust_domain": domain, "piv_object": object, "transport": ca(&["t0-3"])}}})
+    };
     let doc = serde_json::json!({
         "root_of_trust": "x", "custodians": [person(1), person(2), person(3)],
         "root": {"threshold": 1, "holders": [holders(&["t0-1"])[0].clone(), moved[0].clone()]},
         "envs": {
-            "dev": {"transport": ca(&["t0-3"])},
-            "prod": {"transport": ca(&["t0-3"])}
+            "dev": site("site-a.dev.test", "5fc10e"),
+            "prod": site("site-a.prod.test", "5fc110")
         }
     });
     tier0::parse(&doc.to_string()).unwrap()

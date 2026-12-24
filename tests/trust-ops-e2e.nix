@@ -333,7 +333,8 @@ let
         def h: [range(1; 6) | {name: "t0-\(.)"}];
         {root_of_trust: "e2e", custodians: [range(1; 6) | c(.)],
          root: {threshold: 3, holders: h, card_policy: {touch: "on", min_pin_retries: 3}},
-         envs: {dev: {transport: {threshold: 3, holders: h}}}}'
+         envs: {dev: {sites: {e2e: {trust_domain: "e2e.test", piv_object: "5fc10e",
+                                transport: {threshold: 3, holders: h}}}}}}'
     }
     t0doc no > cer/tier0.json
     T0PIN=$(sha256sum cer/tier0.json | cut -d' ' -f1)
@@ -445,8 +446,8 @@ let
     done
     [ "$up" = 1 ] || { cat verify.err; exit 1; }
     cat verify.out
-    grep -q '^missing sys/mounts/pki-infra' verify.out
-    grep -q 'bao secrets enable -path=pki-infra -max-lease-ttl=8760h pki' verify.out
+    grep -q '^missing sys/mounts/pki-db' verify.out
+    grep -q 'bao secrets enable -path=pki-db -max-lease-ttl=8760h pki' verify.out
     if grep -q '^unknown' verify.out; then echo "FAIL: a fresh OpenBao has unknowns"; exit 1; fi
     applied >apply.out || { cat apply.out; exit 1; }
     applied_sha256=$(sha256sum bao.json | cut -d' ' -f1)
@@ -476,15 +477,15 @@ let
     api POST auth/cert/certs/backdoor \
       "$("$JQ" -n --rawfile c transport.pem '{certificate:$c, token_policies:["backdoor"]}')"
     api POST sys/mounts/hidden '{"type":"kv"}'
-    api POST pki-infra/roles/node-node-02 \
-      "$("$JQ" -c '.objects["pki-infra/roles/node-node-02"] + {allow_subdomains: true}' bao.json)"
+    api POST pki-db/roles/node-node-02 \
+      "$("$JQ" -c '.objects["pki-db/roles/node-node-02"] + {allow_subdomains: true}' bao.json)"
     check
     [ "$rc" = 2 ]
     cat verify.out
     grep -q '^unknown sys/policies/acl/backdoor' verify.out
     grep -q '^unknown auth/cert/certs/backdoor' verify.out
     grep -q '^unknown sys/mounts/hidden' verify.out
-    grep -q '^differs pki-infra/roles/node-node-02 (allow_subdomains)' verify.out
+    grep -q '^differs pki-db/roles/node-node-02 (allow_subdomains)' verify.out
     # a plain apply puts settings back and deletes nothing
     rc=0; applied >apply.out || rc=$?
     [ "$rc" = 2 ]
@@ -515,38 +516,49 @@ let
     check
     [ "$rc" = 0 ] || { cat verify.out; exit 1; }
 
+    echo "== the datastore CAs: self-signed, keys inside OpenBao (design 13.5) =="
+    for m in pki-etcd pki-db; do
+      audited generate-ca --mount "$m" >"$m.pem"
+      "$OPENSSL" x509 -in "$m.pem" -noout -subject -nameopt RFC2253 | grep -q "CN=e2e dev-$m CA"
+      "$OPENSSL" verify -check_ss_sig -CAfile "$m.pem" "$m.pem" >/dev/null
+      if audited generate-ca --mount "$m" >/dev/null 2>again.err; then
+        echo "FAIL: a second CA"; exit 1; fi
+      grep -q 'already has' again.err
+    done
     echo "== intermediates: key inside OpenBao, signed outside, imported =="
     printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > int.ext
-    for m in pki-infra pki-spire; do
-      audited csr --mount "$m" >"$m.csr"
-      if audited csr --mount "$m" >/dev/null 2>again.err; then
-        echo "FAIL: a second key over a waiting one"; exit 1; fi
-      grep -q 'waiting for its certificate' again.err
-      "$OPENSSL" req -in "$m.csr" -noout -subject -nameopt RFC2253 | grep -q "CN=e2e dev-$m CA"
-      # the transport CA stands in for the offline root
-      "$OPENSSL" x509 -req -in "$m.csr" -CA transport.pem -CAkey transport.key \
-        -CAcreateserial -days 10 -extfile int.ext -out "$m.pem" 2>/dev/null
-      cat "$m.pem" transport.pem > "$m.chain.pem"
-      audited import-signed --mount "$m" "$m.chain.pem"
-    done
-    # an intermediate nobody declared is a finding until its chain is pinned
+    audited csr --mount pki-spire >pki-spire.csr
+    if audited csr --mount pki-spire >/dev/null 2>again.err; then
+      echo "FAIL: a second key over a waiting one"; exit 1; fi
+    grep -q 'waiting for its certificate' again.err
+    "$OPENSSL" req -in pki-spire.csr -noout -subject -nameopt RFC2253 | grep -q "CN=e2e dev-e2e-pki-spire CA"
+    # the transport CA stands in for the offline root
+    "$OPENSSL" x509 -req -in pki-spire.csr -CA transport.pem -CAkey transport.key \
+      -CAcreateserial -days 10 -extfile int.ext -out pki-spire.pem 2>/dev/null
+    # with the root, the site's trust bundle would end at the root (design 13.2)
+    cat pki-spire.pem transport.pem > pki-spire.chain.pem
+    if audited import-signed --mount pki-spire pki-spire.chain.pem >/dev/null 2>chain.err; then
+      echo "FAIL: a chain with the root was imported"; exit 1; fi
+    grep -q 'without the root' chain.err
+    audited import-signed --mount pki-spire pki-spire.pem
+    # a CA nobody declared is a finding until its certificate is pinned
     check
     [ "$rc" = 2 ]
-    grep -q '^unknown pki-infra/issuer/' verify.out
-    "$JQ" --rawfile i pki-infra.chain.pem --rawfile s pki-spire.chain.pem \
-      '.issuers = {"pki-infra": $i, "pki-spire": $s}' bao.json >pinned.json
+    for m in pki-etcd pki-db pki-spire; do grep -q "^unknown $m/issuer/" verify.out; done
+    "$JQ" --rawfile e pki-etcd.pem --rawfile d pki-db.pem --rawfile s pki-spire.pem \
+      '.issuers = {"pki-etcd": $e, "pki-db": $d, "pki-spire": $s}' bao.json >pinned.json
     mv pinned.json bao.json
     check
     [ "$rc" = 0 ] || { cat verify.out; exit 1; }
-    signer=$(api GET pki-infra/config/issuers | "$JQ" -r .data.default)
-    root=$(api GET 'pki-infra/issuers?list=true' | "$JQ" -r --arg d "$signer" '.data.keys[] | select(. != $d)')
-    api POST pki-infra/config/issuers "{\"default\":\"$root\"}"
-    api POST pki-infra/config/auto-tidy '{"enabled":true,"tidy_cert_store":true}'
+    test "$(api GET 'pki-spire/issuers?list=true' | "$JQ" '.data.keys | length')" = 1
+    signer=$(api GET pki-spire/config/issuers | "$JQ" -r .data.default)
+    api POST pki-spire/config/issuers "{\"default\":\"$signer\",\"default_follows_latest_issuer\":true}"
+    api POST pki-db/config/auto-tidy '{"enabled":true,"tidy_cert_store":true}'
     check
-    grep -q '^unknown pki-infra/config/issuers' verify.out
-    grep -q '^unknown pki-infra/config/auto-tidy' verify.out
-    api POST pki-infra/config/issuers "{\"default\":\"$signer\"}"
-    api POST pki-infra/config/auto-tidy '{"enabled":false,"tidy_cert_store":false}'
+    grep -q '^unknown pki-spire/config/issuers' verify.out
+    grep -q '^unknown pki-db/config/auto-tidy' verify.out
+    api POST pki-spire/config/issuers "{\"default\":\"$signer\",\"default_follows_latest_issuer\":false}"
+    api POST pki-db/config/auto-tidy '{"enabled":false,"tidy_cert_store":false}'
     check
     [ "$rc" = 0 ] || { cat verify.out; exit 1; }
 
@@ -558,18 +570,23 @@ let
       -CAcreateserial -days 10 -extfile node.ext -out node.pem 2>/dev/null
     login=$("$CURL" -sf --cacert transport.pem --cert node.pem --key node.key \
       -d '{"name":"node-node-02"}' "$API/auth/cert/login" | "$JQ" -r .auth.client_token)
-    ask() { # role, common name
+    ask() { # mount, role, common name
       "$OPENSSL" req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-        -keyout leaf.key -out leaf.csr -subj "/CN=$2" 2>/dev/null
-      "$JQ" -n --rawfile csr leaf.csr --arg cn "$2" '{csr:$csr, common_name:$cn}' \
+        -keyout leaf.key -out leaf.csr -subj "/CN=$3" 2>/dev/null
+      "$JQ" -n --rawfile csr leaf.csr --arg cn "$3" '{csr:$csr, common_name:$cn}' \
         | "$CURL" -s -o leaf.json -w '%{http_code}' --cacert transport.pem \
-          -H "X-Vault-Token: $login" -d @- "$API/pki-infra/sign/$1"
+          -H "X-Vault-Token: $login" -d @- "$API/$1/sign/$2"
     }
-    [ "$(ask node-node-02 node-02)" = 200 ]
-    "$JQ" -r .data.certificate leaf.json \
-      | "$OPENSSL" verify -CAfile transport.pem -untrusted pki-infra.pem
-    [ "$(ask node-node-02 node-09)" = 400 ]
-    [ "$(ask spire-db-client spire-server)" = 200 ]
+    signed_by() { "$JQ" -r .data.certificate leaf.json | "$OPENSSL" verify -CAfile "$1.pem" >/dev/null 2>&1; }
+    for m in pki-etcd pki-db; do
+      [ "$(ask $m node-node-02 node-02)" = 200 ]
+      signed_by $m || { echo "FAIL: not signed by $m"; exit 1; }
+      [ "$(ask $m node-node-02 node-09)" = 400 ]
+    done
+    if signed_by pki-etcd; then echo "FAIL: a pki-db certificate passes as etcd's"; exit 1; fi
+    [ "$(ask pki-db spire-db-client spire-server)" = 200 ]
+    # SPIRE's database client gets no certificate that opens etcd
+    [ "$(ask pki-etcd spire-db-client spire-server)" != 200 ]
 
     echo "== the configuration is audited and the token is nowhere =="
     grep -q '"action":"bao_configure"' audit-base/*.jsonl
@@ -594,8 +611,8 @@ let
     for n in alice ci emergency; do
       with "$n" verify >/dev/null || { echo "FAIL: $n cannot verify"; exit 1; }
     done
-    api POST pki-infra/roles/node-node-02 \
-      "$("$JQ" -c '.objects["pki-infra/roles/node-node-02"] + {allow_subdomains: true}' bao.json)"
+    api POST pki-db/roles/node-node-02 \
+      "$("$JQ" -c '.objects["pki-db/roles/node-node-02"] + {allow_subdomains: true}' bao.json)"
     if with alice apply --audit-dir audit-base --actor alice >/dev/null 2>denied.err; then
       echo "FAIL: an admin wrote the configuration"; exit 1; fi
     grep -q 403 denied.err

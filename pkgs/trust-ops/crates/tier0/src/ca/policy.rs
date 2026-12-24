@@ -12,8 +12,8 @@ use std::net::IpAddr;
 use der::DateTime;
 use serde::Deserialize;
 use trust_ops_core::audit::Sha256Hex;
-use trust_ops_core::roster::Env;
 use trust_ops_core::roster::tier0::{CaKind, CaNames, Tier0Manifest, parse_ip_range};
+use trust_ops_core::roster::{Env, SiteName, pki_spire_cn};
 
 use super::record::{BUILD, CaRecordFile};
 use super::x509::{self, Constraints, CsrInfo, Profile, Spec};
@@ -54,10 +54,11 @@ pub struct Ticket {
     /// and the certificate is installed there. Not allowed otherwise.
     #[serde(default)]
     pub for_ca: Option<String>,
-    /// For a `bao-intermediate` ticket: `pki-infra` or `pki-spire`. What the
-    /// certificate may certify comes from the manifest. Not allowed otherwise.
+    /// For a `bao-intermediate` ticket: the site whose `pki-spire` it is, in
+    /// the ticket's env. What the certificate may certify comes from the
+    /// manifest. Not allowed otherwise.
     #[serde(default)]
-    pub mount: Option<String>,
+    pub site: Option<SiteName>,
 }
 
 impl Ticket {
@@ -133,7 +134,9 @@ pub fn holders(t0: &Tier0Manifest, ca: CaKind) -> Result<Vec<Holder<'_>>, String
                 fingerprint: &c.fingerprint,
                 armor: &c.public_key_armor,
                 serial: &c.card_serial,
-                piv_object: h.piv_object_for(ca),
+                piv_object: t0
+                    .holder_object(h, ca)
+                    .ok_or_else(|| format!("{} has no PIV object", ca.label()))?,
             })
         })
         .collect()
@@ -236,7 +239,7 @@ pub fn check_record(record: &CaRecordFile, t0: &Tier0Manifest, ca: CaKind) -> Re
 pub fn profiles_of(ca: CaKind) -> &'static [Profile] {
     match ca {
         CaKind::Root => &[Profile::SubCa, Profile::BaoIntermediate],
-        CaKind::Transport(_) => &[Profile::Node],
+        CaKind::Transport(..) => &[Profile::Node],
         CaKind::Admin(_) => &[Profile::Operator],
     }
 }
@@ -314,8 +317,8 @@ pub fn plan(
     }
     x509::common_name(&ticket.subject_cn).map_err(|e| e.to_string())?;
     let for_ca = for_ca(t0, ticket, profile, env)?;
-    if profile != Profile::BaoIntermediate && ticket.mount.is_some() {
-        return Err(format!("a {} ticket does not take mount", profile.name()));
+    if profile != Profile::BaoIntermediate && ticket.site.is_some() {
+        return Err(format!("a {} ticket does not take site", profile.name()));
     }
     if profile != Profile::Node && !ticket.san.is_empty() {
         return Err(format!(
@@ -383,9 +386,11 @@ fn for_ca(
     if profile != Profile::SubCa {
         return Err(format!("a {} ticket does not take for_ca", profile.name()));
     }
-    let ca = [CaKind::Transport(env), CaKind::Admin(env)]
+    let ca = t0
+        .cas()
         .into_iter()
-        .find(|ca| ca.label() == *named && t0.ca(*ca).is_some())
+        .map(|(ca, _)| ca)
+        .find(|ca| ca.env() == Some(env) && ca.label() == *named)
         .ok_or_else(|| {
             format!(
                 "for_ca {named:?} is not a transport or admin CA of {} in the manifest",
@@ -402,15 +407,21 @@ fn for_ca(
     Ok(Some(ca))
 }
 
-/// The transport CA takes its limits from the manifest, the admin CA has one.
+/// A transport CA takes its site's limits from the manifest, the admin CA has
+/// one.
 fn sub_ca_constraints(t0: &Tier0Manifest, ca: CaKind) -> Result<Constraints, String> {
-    let CaKind::Transport(env) = ca else {
+    let CaKind::Transport(env, site) = ca else {
         return Ok(Constraints::Admin);
     };
     let names = t0
-        .env(env)
-        .and_then(|cas| cas.transport_names.as_ref())
-        .ok_or_else(|| format!("the manifest has no envs.{}.transport_names", env.name()))?;
+        .site(env, site)
+        .and_then(|s| s.transport_names.as_ref())
+        .ok_or_else(|| {
+            format!(
+                "the manifest has no envs.{}.sites.{site}.transport_names",
+                env.name()
+            )
+        })?;
     let ranges = names
         .ip_ranges
         .iter()
@@ -419,38 +430,25 @@ fn sub_ca_constraints(t0: &Tier0Manifest, ca: CaKind) -> Result<Constraints, Str
     Ok(Constraints::Transport(names.dns_names.clone(), ranges))
 }
 
-/// What the manifest lets the intermediate the ticket names certify; its
-/// subject follows from the mount.
+/// What the manifest lets a site's `pki-spire` certify; its subject follows
+/// from the env and site.
 fn intermediate(t0: &Tier0Manifest, ticket: &Ticket, env: Env) -> Result<Constraints, String> {
-    let mount = ticket
-        .mount
-        .as_deref()
-        .ok_or("a bao-intermediate ticket names the mount it is for")?;
-    let limits = t0.env(env).and_then(|cas| cas.intermediates.as_ref());
-    let found = match mount {
-        "pki-infra" => limits
-            .and_then(|i| i.pki_infra.as_ref())
-            .map(|i| Constraints::Infra(i.dns_names.clone())),
-        "pki-spire" => limits
-            .and_then(|i| i.pki_spire.as_ref())
-            .map(|i| Constraints::Spire(i.trust_domain.clone())),
-        _ => {
-            return Err(format!(
-                "{mount:?} is not an intermediate: pki-infra or pki-spire"
-            ));
-        }
-    };
-    let env = env.name();
-    let found =
-        found.ok_or_else(|| format!("the manifest has no envs.{env}.intermediates.{mount}"))?;
-    let cn = format!("{} {env}-{mount} CA", t0.root_of_trust);
+    let site = ticket
+        .site
+        .ok_or("a bao-intermediate ticket names the site it is for")?;
+    let env_name = env.name();
+    let domain = &t0
+        .site(env, site)
+        .ok_or_else(|| format!("the manifest has no site {site} in envs.{env_name}"))?
+        .trust_domain;
+    let cn = pki_spire_cn(&t0.root_of_trust, env, site.as_str());
     if ticket.subject_cn != cn {
         return Err(format!(
             "the subject of this intermediate is {cn:?}, the ticket says {:?}",
             ticket.subject_cn
         ));
     }
-    Ok(found)
+    Ok(Constraints::Spire(domain.clone()))
 }
 
 /// A node ticket's subject alternative names.
@@ -502,7 +500,6 @@ pub fn describe(plan: &Plan, ticket: &Ticket, not_before: u64) -> Vec<String> {
         Spec::Operator => lines.push("usage        client authentication only".into()),
         Spec::SubCa(c) | Spec::BaoIntermediate(c) => {
             let may = match c {
-                Constraints::Infra(dns) => format!("DNS {}", dns.join(", ")),
                 Constraints::Spire(domain) => format!("SPIFFE trust domain {domain}"),
                 Constraints::Transport(dns, ranges) => format!(
                     "DNS {}; addresses {}",

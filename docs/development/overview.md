@@ -21,14 +21,14 @@ packages, tests, docs and deployment metadata are all attributes of it.
 This section is the developer guide. For the _why_ (security goals, perimeters,
 ceremonies) read the design documents ([index](../)).
 
-| Page                         | Content                                                          |
-| ---------------------------- | ---------------------------------------------------------------- |
-| [Repository](../repository/) | Repository map, flake inputs, how modules and hosts are merged   |
-| [TPM tools](../tpm-tools/)   | The `trust-tpm-*` shell tools and their runtime contract         |
-| [Testing](../testing/)       | NixOS VM tests and the interactive playground                    |
-| [CI](../ci/)                 | GitHub Actions jobs                                              |
-| [Extending](../extending/)   | Adding a module or a host; code conventions                      |
-| [Documentation](../docs/)    | How this site is built; adding chapters                          |
+| Page                         | Content                                                        |
+| ---------------------------- | -------------------------------------------------------------- |
+| [Repository](../repository/) | Repository map, flake inputs, how modules and hosts are merged |
+| [TPM tools](../tpm-tools/)   | The `trust-tpm-*` shell tools and their runtime contract       |
+| [Testing](../testing/)       | NixOS VM tests and the interactive playground                  |
+| [CI](../ci/)                 | GitHub Actions jobs                                            |
+| [Extending](../extending/)   | Adding a module or a host; code conventions                    |
+| [Documentation](../docs/)    | How this site is built; adding chapters                        |
 
 ## Setup
 
@@ -38,11 +38,12 @@ nix develop                     # nixfmt, statix, deadnix, tpm2-tools, swtpm, pr
                                 # colmena
 ```
 
-Entering the shell also installs the pre-commit hook
-(`pre-commit install`), configured in `.pre-commit-config.yaml`. It checks
-staged files only: whitespace errors, `nixfmt --check` on `*.nix`, `typos` and
-`shellcheck` on `*.sh`. The slower checks stay in CI. Run it on everything with
-`pre-commit run --all-files`. Bypass in an emergency with `git commit --no-verify`.
+Entering the shell also installs the pre-commit hook (`pre-commit install`),
+configured in `.pre-commit-config.yaml`. It checks staged files only: whitespace
+errors, `nixfmt --check` on `*.nix`, `typos` and `shellcheck` on `*.sh`. The
+slower checks stay in CI. Run it on everything with
+`pre-commit run --all-files`. Bypass in an emergency with
+`git commit --no-verify`.
 
 ## Everyday commands
 
@@ -66,8 +67,8 @@ nix build .#docs                                  # this documentation site
 nix build -L .#playground                         # interactive VM driver
 ```
 
-VM tests boot QEMU VMs and need **KVM** to run at a reasonable speed (they
-work under TCG, slowly). A passing check takes a few minutes on KVM.
+VM tests boot QEMU VMs and need **KVM** to run at a reasonable speed (they work
+under TCG, slowly). A passing check takes a few minutes on KVM.
 
 ## Verifying a change
 
@@ -93,6 +94,7 @@ See the roadmap (`docs/ROADMAP.md`) for the authoritative list. At the time of
 writing:
 
 - `tpm-seal`, `admin-access`, `bao-cluster`: passing (part of `checks`).
-- `secure-boot`, `spire`, `spire-db`, `disk-encryption`, `node-tls`: passing (part of `checks`).
-- Signed PCR 11 policy (`PolicyAuthorize`) is not implemented; `policyPcrs` is
-  a plain PCR list (7 on hosts and in `secure-boot`, 13 in the other VM tests).
+- `secure-boot`, `spire`, `spire-db`, `disk-encryption`, `node-tls`: passing
+  (part of `checks`).
+- Signed PCR 11 policy (`PolicyAuthorize`) is not implemented; `policyPcrs` is a
+  plain PCR list (7 on hosts and in `secure-boot`, 13 in the other VM tests).

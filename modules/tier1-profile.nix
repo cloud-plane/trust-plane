@@ -51,11 +51,20 @@
     };
   };
 
+  # etcd and PostgreSQL each trust their own CA and nothing else (design 13.5).
+  # OpenBao makes both (`trust-ops bao generate-ca`); the site pins the public
+  # certificates, for example
+  # `trust.spireDb.tls.caFile = ./pki/pki-db.pem;`. Until the files are there
+  # the services do not start.
   trust.spireDb = {
     enable = true;
     tls = {
       inherit (config.trust.nodeCerts.certs.db) certFile keyFile;
-      caFile = "/var/lib/trust/tls/root.pem";
+      caFile = lib.mkDefault "/var/lib/trust/tls/pki-db.pem";
+    };
+    etcdTls = {
+      inherit (config.trust.nodeCerts.certs.etcd) certFile keyFile;
+      caFile = lib.mkDefault "/var/lib/trust/tls/pki-etcd.pem";
     };
   };
 
@@ -67,7 +76,7 @@
       host = lib.concatStringsSep "," (lib.attrNames config.trust.spireDb.nodes);
       sslCert = config.trust.nodeCerts.certs.spire-db-client.certFile;
       sslKey = config.trust.nodeCerts.certs.spire-db-client.keyFile;
-      sslRootCert = "/var/lib/trust/tls/root.pem";
+      sslRootCert = "${config.trust.spireDb.tls.caFile}";
     };
     upstream = {
       address = "https://${config.networking.hostName}:8200";
@@ -84,14 +93,25 @@
   # --- Transport certificates from the offline CA (design 4.3) --------------
   trust.nodeTls.enable = true;
 
-  # --- Node certificates from OpenBao `pki-infra` (design 4.4) -------------
+  # --- Node certificates from OpenBao (design 4.4, 13.5) ----------------
   trust.nodeCerts = {
     enable = true;
     address = "https://${config.networking.hostName}:8200";
     caCertPath = "/var/lib/trust/tls/root.pem";
     clientCertPath = "/var/lib/trust/tls/node-client.pem";
     clientKeyPath = "/var/lib/trust/tls/node-client.key";
+    certs.etcd = {
+      mount = "pki-etcd";
+      commonName = config.networking.hostName;
+      role = "node-${config.networking.hostName}";
+      onRenew = "${config.trust.spireDb.reloadTls}";
+      units = [
+        "etcd"
+        "patroni"
+      ];
+    };
     certs.db = {
+      mount = "pki-db";
       commonName = config.networking.hostName;
       role = "node-${config.networking.hostName}";
       onRenew = "${config.trust.spireDb.reloadTls}";
@@ -101,6 +121,7 @@
       ];
     };
     certs.spire-db-client = {
+      mount = "pki-db";
       commonName = "spire-server";
       role = "spire-db-client";
       onRenew = "systemctl try-restart --no-block spire-server.service";

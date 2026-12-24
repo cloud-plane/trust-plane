@@ -26,17 +26,17 @@ tracked files: `git add -N` new files first.
 
 ## What lives where
 
-| Path                    | Role                                                              |
-| ----------------------- | ----------------------------------------------------------------- |
-| `book/SUMMARY.md`       | Chapter order of the site                                         |
-| `book/book.toml`        | mdBook configuration                                              |
-| `book/stage.sh`         | Stages `docs/` for mdBook (front matter, link rewriting)          |
-| `book/default.nix`      | Options reference, site build, lint, the `docs-serve` app         |
-| `book/serve.sh`         | The live-preview loop behind `docs-serve`                         |
-| `book/lint.sh`          | The checks behind `docs-lint`                                     |
-| `docs/design/`          | Design documents; section numbers are global                      |
-| `docs/design/tier0/`    | One topic in its folder: design, CLI, runbook, audit guide        |
-| `docs/development/`     | This developer guide (no numbered headings; see below)            |
+| Path                 | Role                                                       |
+| -------------------- | ---------------------------------------------------------- |
+| `book/SUMMARY.md`    | Chapter order of the site                                  |
+| `book/book.toml`     | mdBook configuration                                       |
+| `book/stage.sh`      | Stages `docs/` for mdBook (front matter, link rewriting)   |
+| `book/default.nix`   | Options reference, site build, lint, the `docs-serve` app  |
+| `book/serve.sh`      | The live-preview loop behind `docs-serve`                  |
+| `book/lint.sh`       | The checks behind `docs-lint`                              |
+| `docs/design/`       | Design documents; section numbers are global               |
+| `docs/design/tier0/` | One topic in its folder: design, CLI, runbook, audit guide |
+| `docs/development/`  | This developer guide (no numbered headings; see below)     |
 
 ## Adding or changing a page
 

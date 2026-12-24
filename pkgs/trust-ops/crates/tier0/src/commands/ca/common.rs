@@ -9,31 +9,38 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use clap::{Args as ClapArgs, ValueEnum};
-use trust_ops_core::roster::Env;
 use trust_ops_core::roster::tier0::{CaKind, CardPolicy, Tier0Manifest};
+use trust_ops_core::roster::{Env, SiteName};
 
 use crate::ca::policy::Holder;
 use crate::commands::session::Scope;
 
-/// Which CA a run is about, as `--ca` names it. With the env it is a
-/// [`CaKind`], and everything past the command line works with that.
+/// Which CA a run is about, as `--ca` names it. With the env and, for a
+/// transport CA, the site it is a [`CaKind`], and everything past the command line works with that.
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq, Debug)]
 pub enum Which {
     /// The global root.
     Root,
-    /// The env's transport CA.
+    /// The transport CA of `--site` in the env.
     Transport,
     /// The env's optional admin CA.
     Admin,
 }
 
 impl Which {
-    /// The CA of the roster this names in `env`.
-    pub fn ca(self, env: Env) -> CaKind {
-        match self {
-            Self::Root => CaKind::Root,
-            Self::Transport => CaKind::Transport(env),
-            Self::Admin => CaKind::Admin(env),
+    /// The CA of the roster this names in `env`. `site` goes with a
+    /// transport CA and with no other.
+    pub fn ca(self, env: Env, site: Option<SiteName>) -> Result<CaKind, String> {
+        match (self, site) {
+            (Self::Root, None) => Ok(CaKind::Root),
+            (Self::Admin, None) => Ok(CaKind::Admin(env)),
+            (Self::Transport, Some(site)) => Ok(CaKind::Transport(env, site)),
+            (Self::Transport, None) => {
+                Err("--ca transport needs --site: each site has its own".into())
+            }
+            (Self::Root | Self::Admin, Some(_)) => {
+                Err("--site goes with --ca transport only".into())
+            }
         }
     }
 
@@ -188,4 +195,23 @@ pub fn hardware() -> crate::card::hw::HwCards {
         std::rc::Rc::new(crate::card::hw::TtyPrompt),
     )
     .waiting(WAIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_site_goes_with_a_transport_ca_and_no_other() {
+        let site: SiteName = "site-a".parse().unwrap();
+        assert_eq!(
+            Which::Transport.ca(Env::Dev, Some(site)),
+            Ok(CaKind::Transport(Env::Dev, site))
+        );
+        assert!(Which::Transport.ca(Env::Dev, None).is_err());
+        for ca in [Which::Root, Which::Admin] {
+            assert!(ca.ca(Env::Dev, None).is_ok());
+            assert!(ca.ca(Env::Dev, Some(site)).is_err());
+        }
+    }
 }

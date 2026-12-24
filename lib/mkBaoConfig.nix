@@ -4,7 +4,7 @@
 # `trust-ops bao verify` compares OpenBao with and `trust-ops bao apply` writes.
 #
 # The baseline is what the Tier 1 node services need, derived from the fleet:
-# the two PKI mounts, certificate auth, one signing role, policy and login per
+# the three PKI mounts, certificate auth, one signing role, policy and login per
 # node, SPIRE's, the audit devices of the OpenBao configuration and a read-only
 # policy for the verifying identity. The site adds to it with `modules`.
 #
@@ -52,6 +52,10 @@ let
   leafTtl = 7 * day;
   tokenTtl = 15 * 60;
   spireDbRole = "spire-db-client";
+  datastoreMounts = [
+    "pki-etcd"
+    "pki-db"
+  ];
   nodes = fleet.names;
 
   # A role that issues one name and nothing else.
@@ -108,6 +112,7 @@ let
         "+/key/*"
         "+/intermediate/*"
         "+/intermediate/generate/internal"
+        "+/root/generate/internal"
       ] (_: manage)
     );
 
@@ -220,7 +225,9 @@ let
       };
     in
     {
-      mounts = lib.genAttrs [ "pki-infra" "pki-spire" ] (_: {
+      # etcd and PostgreSQL trust a CA of their own each, self-signed
+      # (design 13.5): `trust-ops bao generate-ca`.
+      mounts = lib.genAttrs (datastoreMounts ++ [ "pki-spire" ]) (_: {
         type = "pki";
         max_lease_ttl = 365 * day;
       });
@@ -239,8 +246,9 @@ let
           map (
             node:
             lib.nameValuePair "node-${node}" (updateOn [
-              "pki-infra/sign/node-${node}"
-              "pki-infra/sign/${spireDbRole}"
+              "pki-etcd/sign/node-${node}"
+              "pki-db/sign/node-${node}"
+              "pki-db/sign/${spireDbRole}"
             ])
           ) nodes
         )
@@ -251,29 +259,34 @@ let
         // lib.optionalAttrs (identities != null) identityPolicies;
       objects =
         lib.listToAttrs (
-          lib.concatMap (node: [
-            (lib.nameValuePair "pki-infra/roles/node-${node}" (role node))
-            (lib.nameValuePair "auth/cert/certs/node-${node}" (
-              login "node-${node}" [ node ] // { token_ttl = tokenTtl; }
-            ))
-          ]) nodes
+          lib.concatMap (
+            node:
+            map (mount: lib.nameValuePair "${mount}/roles/node-${node}" (role node)) datastoreMounts
+            ++ [
+              (lib.nameValuePair "auth/cert/certs/node-${node}" (
+                login "node-${node}" [ node ] // { token_ttl = tokenTtl; }
+              ))
+            ]
+          ) nodes
         )
         // {
-          "pki-infra/roles/${spireDbRole}" = role "spire-server";
+          "pki-db/roles/${spireDbRole}" = role "spire-server";
           "auth/cert/certs/spire-server" = login "spire-server" nodes;
         }
         // lib.mapAttrs' (name: l: lib.nameValuePair "auth/cert/certs/${name}" l) logins;
       why = {
-        "sys/mounts/pki-infra" = "issues the certificates of PostgreSQL, etcd and SPIRE's database client";
+        "sys/mounts/pki-etcd" = "the only CA etcd and its clients trust";
+        "sys/mounts/pki-db" = "the only CA PostgreSQL and its clients trust";
         "sys/mounts/pki-spire" = "signs the CA of each SPIRE server";
         "sys/auth/cert" = "lets a node log in with its transport certificate";
-        "pki-infra/roles/${spireDbRole}" = "the one name SPIRE presents to its database";
+        "pki-db/roles/${spireDbRole}" = "the one name SPIRE presents to its database";
         "auth/cert/certs/spire-server" = "each SPIRE server gets its CA signed";
         "sys/policies/acl/bao-verify" = "reads everything verify compares, changes nothing";
       }
       // lib.listToAttrs (
         lib.concatMap (node: [
-          (lib.nameValuePair "pki-infra/roles/node-${node}" "${node} may ask for a certificate with its own name only")
+          (lib.nameValuePair "pki-etcd/roles/node-${node}" "${node} may ask for a certificate with its own name only")
+          (lib.nameValuePair "pki-db/roles/node-${node}" "${node} may ask for a certificate with its own name only")
           (lib.nameValuePair "auth/cert/certs/node-${node}" "${node} renews its node certificates")
         ]) nodes
       )

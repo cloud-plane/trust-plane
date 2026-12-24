@@ -6,8 +6,8 @@ weight: 11
 
 This page is for whoever reviews `trust-ops-tier0`: what the crate is made of,
 what it relies on, which measures it takes and where, and what it does not
-protect against. How to run it is in the [Tier 0 CLI](cli.md); why it is
-built this way is design 4.1, 7.6 and 12.
+protect against. How to run it is in the [Tier 0 CLI](cli.md); why it is built
+this way is design 4.1, 7.6 and 12.
 
 ## Scope
 
@@ -115,8 +115,8 @@ the one cryptographic primitive here that is not a library's.
 
 ### External programs
 
-`gpg`, `gpgconf` and `/bin/sh` are the only programs started (`gpg.rs`). The
-Nix package compiles the store path of `gpg` into the binary, so `PATH` does not
+`gpg`, `gpgconf` and `/bin/sh` are the only programs started (`gpg.rs`). The Nix
+package compiles the store path of `gpg` into the binary, so `PATH` does not
 choose it. Each call gets a cleared environment, a fresh `GNUPGHOME` that is
 removed afterwards, no `dirmngr` and no key lookup. Holder keys are pinned by
 fingerprint and limited to Curve25519 or P-384. `scdaemon` is used only for a
@@ -190,7 +190,8 @@ is never run.
 - A run holds an exclusive lock on `audit/`, so two on one host cannot follow
   the same run. Across clones, `ca sign` requires the head the witnesses
   recorded, so a clone that is behind signs nothing. Two clones merged anyway
-  fork the chain, and [one side is discarded](cli.md#discarding-a-forked-ceremony).
+  fork the chain, and
+  [one side is discarded](cli.md#discarding-a-forked-ceremony).
 - Of a sub-CA's certificates only the newest logged one is accepted.
 
 The chain is **not signed**. Whoever can rewrite every file of a clone can
@@ -240,11 +241,11 @@ written is deleted again.
 
 ## How it is tested
 
-What runs where is in [Testing](../../development/testing.md). In short: unit tests with in-memory
-cards and real `gpg` keys; the dev and shipped binaries' refusals; `lab-card`
-and `piv-vpcd` on virtual cards; `lab-ceremony` with the shipped binary on a
-machine that passes the host check; and `trust-ops-tier0-offline` for the
-dependency list.
+What runs where is in [Testing](../../development/testing.md). In short: unit
+tests with in-memory cards and real `gpg` keys; the dev and shipped binaries'
+refusals; `lab-card` and `piv-vpcd` on virtual cards; `lab-ceremony` with the
+shipped binary on a machine that passes the host check; and
+`trust-ops-tier0-offline` for the dependency list.
 
 To review a build yourself:
 

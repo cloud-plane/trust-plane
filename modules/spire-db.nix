@@ -5,8 +5,11 @@
 #
 # Covered by the `spire-db` VM test.
 #
-# Every connection is mutual TLS with the node certificate, whose CN must be
-# the host name: it authenticates replication and pg_rewind. etcd and Patroni
+# Every connection is mutual TLS with a node certificate, whose CN must be the
+# host name: it authenticates replication and pg_rewind. `etcdTls` and `tls`
+# keep etcd's CA apart from PostgreSQL's (design 13.5). Patroni's REST API,
+# which can restart and switch over members, requires a certificate of etcd's CA:
+# the members are the same. etcd and Patroni
 # run as their own users, so each gets a private copy of the certificate and
 # key when it starts; `reloadTls` refreshes the copies after a renewal. Peer names must
 # resolve to the addresses in `nodes` and no others: the firewall admits those
@@ -29,27 +32,57 @@ let
 
   # Private copies of the TLS files, owned by the service's user.
   tlsDir = user: "/run/spire-db/${user}";
+  install = user: prefix: tls: ''
+    install -m 0600 -o ${user} -g ${user} ${toString tls.certFile} ${tlsDir user}/${prefix}cert.pem
+    install -m 0600 -o ${user} -g ${user} ${toString tls.keyFile} ${tlsDir user}/${prefix}key.pem
+    install -m 0644 ${"${tls.caFile}"} ${tlsDir user}/${prefix}ca.pem
+  '';
+  # etcd reads its own set; Patroni serves PostgreSQL with one and calls etcd
+  # with the other.
   tlsScript =
-    user:
+    user: files:
     pkgs.writeShellScript "spire-db-tls-${user}" ''
       set -eu
       install -d -m 0755 /run/spire-db
       install -d -m 0700 -o ${user} -g ${user} ${tlsDir user}
-      install -m 0600 -o ${user} -g ${user} ${toString cfg.tls.certFile} ${tlsDir user}/cert.pem
-      install -m 0600 -o ${user} -g ${user} ${toString cfg.tls.keyFile} ${tlsDir user}/key.pem
-      install -m 0644 ${toString cfg.tls.caFile} ${tlsDir user}/ca.pem
+      ${files}
     '';
-  installTls = user: "+${tlsScript user}";
+  etcdFiles = tlsScript "etcd" (install "etcd" "" cfg.etcdTls);
+  patroniFiles = tlsScript "patroni" (
+    install "patroni" "" cfg.tls + install "patroni" "etcd-" cfg.etcdTls
+  );
 
-  # etcd reads its files on every handshake, PostgreSQL on SIGHUP: neither
-  # needs a restart.
+  # etcd reads its files on every handshake, PostgreSQL and Patroni on SIGHUP:
+  # none needs a restart.
   reloadTls = pkgs.writeShellScript "spire-db-tls-reload" ''
     set -eu
-    ${tlsScript "etcd"}
-    ${tlsScript "patroni"}
+    # A new node gets its certificates one at a time: until all are there,
+    # nothing runs that could be reloaded.
+    for file in ${
+      lib.escapeShellArgs (
+        lib.concatMap
+          (tls: [
+            (toString tls.certFile)
+            (toString tls.keyFile)
+          ])
+          [
+            cfg.tls
+            cfg.etcdTls
+          ]
+      )
+    }; do
+      [ -e "$file" ] || exit 0
+    done
+    ${etcdFiles}
+    ${patroniFiles}
     pidfile=${config.services.patroni.postgresqlDataDir}/postmaster.pid
     if [ -e "$pidfile" ]; then
       kill -HUP "$(head -n 1 "$pidfile")"
+    fi
+    # Patroni dies of a SIGHUP that arrives before its handler. It listens
+    # only after installing it, and reads the new files itself if it starts now.
+    if [ -n "$(${pkgs.iproute2}/bin/ss -Hltn src ${cfg.nodes.${hostName}.ip}:8008)" ]; then
+      systemctl kill --signal=HUP --kill-whom=main patroni.service
     fi
   '';
 
@@ -104,8 +137,28 @@ in
     tls = {
       certFile = lib.mkOption { type = lib.types.path; };
       keyFile = lib.mkOption { type = lib.types.path; };
-      caFile = lib.mkOption { type = lib.types.path; };
+      caFile = lib.mkOption {
+        type = lib.types.path;
+        description = "The only CA PostgreSQL and its clients trust.";
+      };
     };
+
+    etcdTls =
+      lib.genAttrs
+        [
+          "certFile"
+          "keyFile"
+          "caFile"
+        ]
+        (
+          file:
+          lib.mkOption {
+            type = lib.types.path;
+            default = cfg.tls.${file};
+            defaultText = lib.literalExpression "config.trust.spireDb.tls.${file}";
+            description = "Like `tls`, for etcd and its clients.";
+          }
+        );
   };
 
   config = lib.mkIf cfg.enable {
@@ -168,12 +221,26 @@ in
           synchronous_mode_strict = true;
           maximum_lag_on_failover = 1048576;
         };
+        restapi = {
+          # By name, so that members can verify the certificate.
+          connect_address = lib.mkForce "${hostName}:8008";
+          certfile = "${pgTls}/etcd-cert.pem";
+          keyfile = "${pgTls}/etcd-key.pem";
+          cafile = "${pgTls}/etcd-ca.pem";
+          verify_client = "required";
+        };
+        # What patronictl and the members present to each other's REST API.
+        ctl = {
+          cacert = "${pgTls}/etcd-ca.pem";
+          certfile = "${pgTls}/etcd-cert.pem";
+          keyfile = "${pgTls}/etcd-key.pem";
+        };
         etcd3 = {
           hosts = lib.concatMapStringsSep "," (n: "${n}:2379") names;
           protocol = "https";
-          cacert = "${pgTls}/ca.pem";
-          cert = "${pgTls}/cert.pem";
-          key = "${pgTls}/key.pem";
+          cacert = "${pgTls}/etcd-ca.pem";
+          cert = "${pgTls}/etcd-cert.pem";
+          key = "${pgTls}/etcd-key.pem";
         };
         postgresql = {
           # All addresses: SPIRE on this node reaches it by host name, which
@@ -224,11 +291,11 @@ in
       };
     };
 
-    systemd.services.etcd.serviceConfig.ExecStartPre = installTls "etcd";
+    systemd.services.etcd.serviceConfig.ExecStartPre = "+${etcdFiles}";
     systemd.services.patroni = {
       after = [ "etcd.service" ];
       serviceConfig = {
-        ExecStartPre = installTls "patroni";
+        ExecStartPre = "+${patroniFiles}";
         RuntimeDirectory = "patroni-pg";
       };
       unitConfig.StartLimitIntervalSec = 0;

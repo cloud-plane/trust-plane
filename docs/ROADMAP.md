@@ -92,6 +92,15 @@
 - Secure Boot key rotation is a manual procedure in which the boot files must be
   signed by hand before the reboot, or the node does not boot. No VM test covers
   it; `lab/trust-lab rotate-sb` rehearses it.
+- Datastore CAs (design 13.5): the Tier 1 profile, `mkBaoConfig` and the lab use
+  `pki-etcd` and `pki-db`, self-signed and pinned by the site. The CAs last one
+  year and their replacement is not written or tested, so a cluster stops when
+  they expire. `tier1-cluster` covers the bootstrap; the lab itself has not been
+  run with this change.
+- Sites (design 13): Tier 0 has a trust domain, a transport CA and a
+  `pki-spire` per site, without a URI constraint, and `pki-spire` is imported
+  without the root. Federation is proven by a VM test with hand-written
+  settings only: `trust.spire` has no setting for it.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts
@@ -121,14 +130,24 @@
   assumption A14 still needs the real image.
 - `spire`: passes (KVM; 7 subtests: `pki-spire` with certificate auth, server
   CA from OpenBao over a PostgreSQL datastore, workload SVID, chain to the
-  offline root, restart on the stored CA without an OpenBao login, refusal of
+  trust bundle ending at `pki-spire`, restart on the stored CA without an OpenBao login, refusal of
   an unaccepted certificate and recovery).
-- `spire-db`: passes (KVM; 11 subtests: certificates issued by `pki-infra` with
+- `spire-db`: passes (KVM; 13 subtests: certificates issued by `pki-etcd` and
+  `pki-db`, foreign and root-signed certificates refused, Patroni REST over mutual
+  TLS,
   TPM-sealed keys, etcd over mutual TLS, Patroni leader with synchronous
   standby, certificate-only database access, three SPIRE servers on one
   datastore, leader crash with entries kept and writes resuming, old leader
   rejoining, renewal without restarting etcd or PostgreSQL, all nodes rebooting
   with OpenBao down, renewal resuming).
+- `tier1-cluster`: passes (KVM; 8 subtests: transport certificates, operator
+  unseal, declared configuration applied, datastore CAs and `pki-spire`, no
+  datastore before the CAs are pinned, certificates at the first try, etcd and
+  Patroni, three SPIRE servers, cold start of all nodes).
+- `spire-federation`: passes (KVM; 7 subtests: site `pki-spire` under one root,
+  bundle ending at the intermediate, first bundle exchange, workload SVIDs with
+  the peer's bundle, `spiffe` crate mutual TLS across sites, cross-site forgery
+  refused, renewed authority reaching the peer).
 - `disk-encryption`: passes (KVM; 9 subtests: encrypted install, passphrase on
   first boot, enrolment refused without Secure Boot when required, unattended
   boot, nothing readable on the raw disk, no unseal from the running system,
@@ -170,6 +189,11 @@
   `gpg`). Full runs have failed when `pcscd` did not notice a card leave, which
   `lab/card` now retries, and once when `gpg` could not decrypt on a card; the
   causes are not known.
+- `card-unseal`: passes (a VM with the applets behind `vpcd`: wrapped init to
+  the keys of virtual cards, each share decrypted on its card and submitted to
+  a real OpenBao, and again after a restart). No real device.
+- `manual-unseal`: passes (one VM — model D with raw shares: sealed boot,
+  threshold, re-unseal in place). CI does not build it.
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init

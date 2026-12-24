@@ -170,9 +170,11 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         }],
         "root": {"threshold": 1, "holders": [{"name": "holder-1", "piv_object": root_object}],
                  "card_policy": {"touch": "on", "min_pin_retries": 3}},
-        "envs": {"dev": {"transport": {
-            "threshold": 1, "holders": [{"name": "holder-1", "piv_object": object}]},
-            "transport_names": {"dns_names": ["bao-1.example.test"]}}}
+        "envs": {"dev": {"sites": {"site-a": {
+            "trust_domain": "site-a.dev.test", "piv_object": object,
+            "transport": {
+                "threshold": 1, "holders": [{"name": "holder-1", "piv_object": object}]},
+            "transport_names": {"dns_names": ["bao-1.example.test"]}}}}}
     });
     let text = serde_json::to_string(&doc).unwrap();
     let manifest = d.join("tier0.json");
@@ -222,14 +224,18 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     // wrapped to the holder and written to its own object of the card (an
     // object that holds something is replaced; it was saved above)
     for (ca, env) in [("root", None), ("transport", Some("dev"))] {
-        let a = argv("ca-init", env, &["--ca", ca, "--replace"]);
+        let mut args = vec!["--ca", ca, "--replace"];
+        if ca == "transport" {
+            args.extend(["--site", "site-a"]);
+        }
+        let a = argv("ca-init", env, &args);
         let cli = InitCli::try_parse_from(a).unwrap();
         init::execute(&cli.args, &Fake::good(), &mut cards(), now).unwrap();
     }
     let record = |rel: &str| CaRecordFile::parse(&read(rel)).unwrap();
     let (root_rec, transport_rec) = (
         record("ca/root/ca-record.json"),
-        record("ca/dev-transport/ca-record.json"),
+        record("ca/dev-site-a-transport/ca-record.json"),
     );
     assert_eq!((root_rec.threshold, transport_rec.threshold), (1, 1));
     for (rec, obj) in [(&root_rec, &root_object), (&transport_rec, &object)] {
@@ -250,7 +256,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
 
     // ca sign: the root's card decrypts its share (a touch) and signs the
     // transport CA's request; the ticket says which CA it is for
-    let t_csr = d.join("ca/dev-transport/ca.csr.pem");
+    let t_csr = d.join("ca/dev-site-a-transport/ca.csr.pem");
     let t_csr_text = std::fs::read_to_string(&t_csr).unwrap();
     let t_ticket = d.join("transport.ticket.json");
     std::fs::write(
@@ -258,8 +264,8 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         json!({
             "id": "transport-ca", "ca": "root", "env": "dev",
             "csr_sha256": Sha256Hex::of(t_csr_text.as_bytes()).as_str(),
-            "profile": "sub-ca", "subject_cn": "example dev-transport CA",
-            "for_ca": "dev-transport", "san": [], "ttl_days": 30
+            "profile": "sub-ca", "subject_cn": "example dev-site-a-transport CA",
+            "for_ca": "dev-site-a-transport", "san": [], "ttl_days": 30
         })
         .to_string(),
     )
@@ -289,7 +295,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     let cli = SignCli::try_parse_from(a).unwrap();
     sign::execute(&cli.args, &Fake::good(), &mut cards(), now).unwrap();
     assert!(
-        d.join("ca/dev-transport/ca.crt.pem").exists(),
+        d.join("ca/dev-site-a-transport/ca.crt.pem").exists(),
         "the transport CA's certificate is installed"
     );
 
@@ -306,7 +312,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     std::fs::write(
         &ticket,
         json!({
-            "id": "node-bao-1", "ca": "dev-transport", "env": "dev",
+            "id": "node-bao-1", "ca": "dev-site-a-transport", "env": "dev",
             "csr_sha256": Sha256Hex::of(node_csr.as_bytes()).as_str(),
             "profile": "node", "subject_cn": "bao-1",
             "san": ["bao-1.example.test"], "ttl_days": 30
@@ -320,6 +326,8 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         &[
             "--ca",
             "transport",
+            "--site",
+            "site-a",
             "--csr",
             s(&csr_path),
             "--ticket",
@@ -356,7 +364,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     let cli = ListCli::try_parse_from(a).unwrap();
     let lines = list::execute(&cli.args, &Fake::good(), &mut cards()).unwrap();
     let listing = lines.join("\n");
-    for (label, obj) in [("root", &root_object), ("dev-transport", &object)] {
+    for (label, obj) in [("root", &root_object), ("dev-site-a-transport", &object)] {
         assert!(
             listing.contains(label) && listing.contains(obj.as_str()),
             "{label} on {obj}: {listing}"

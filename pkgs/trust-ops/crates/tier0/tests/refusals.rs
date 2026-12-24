@@ -90,8 +90,10 @@ impl Ceremony {
             "custodians": custodians,
             "root": {"threshold": 3, "holders": holders,
                      "card_policy": {"touch": "on", "min_pin_retries": 3}},
-            "envs": {"dev": {"transport": {
-                "threshold": 3, "passphrase_layer": passphrase_layer, "holders": holders}}}
+            "envs": {"dev": {"sites": {"site-a": {
+                "trust_domain": "site-a.dev.test", "piv_object": "5fc10e",
+                "transport": {"threshold": 3, "passphrase_layer": passphrase_layer,
+                              "holders": holders}}}}}
         });
         let operator =
             overlap.map_or_else(|| format!("{:040X}", 0x2001), |i| fingerprints[i].clone());
@@ -160,7 +162,16 @@ const INIT: [&str; 4] = ["ca", "init", "--ca", "root"];
 #[test]
 fn a_ca_with_a_passphrase_layer_is_refused_not_created_without_it() {
     let c = Ceremony::new(true);
-    let o = c.run(&["ca", "init", "--ca", "transport", "--env", "dev"]);
+    let o = c.run(&[
+        "ca",
+        "init",
+        "--ca",
+        "transport",
+        "--env",
+        "dev",
+        "--site",
+        "site-a",
+    ]);
     refused(&o, "passphrase_layer");
     c.assert_nothing_written();
 }

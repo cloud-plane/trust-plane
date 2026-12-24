@@ -25,12 +25,16 @@ mod retire;
 #[cfg(test)]
 mod tests;
 
-pub use ceremony::{Subject, csr, has_issuer, import_signed};
+pub use ceremony::{Subject, csr, generate_ca, has_issuer, import_signed};
 pub use live::verify;
 pub use retire::retire_root;
 
 /// The mounts whose intermediates Tier 0 signs.
-pub const PKI_MOUNTS: [&str; 2] = ["pki-infra", "pki-spire"];
+pub const PKI_MOUNTS: [&str; 1] = ["pki-spire"];
+
+/// The mounts with a self-signed CA of their own: etcd's and PostgreSQL's
+/// (design 13.5).
+pub const CA_MOUNTS: [&str; 2] = ["pki-etcd", "pki-db"];
 
 /// The declaration: the file `lib.mkBaoConfig` renders.
 #[derive(Debug, Default, Clone, Deserialize)]

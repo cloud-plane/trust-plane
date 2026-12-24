@@ -44,9 +44,11 @@
       baoConfig = trust-plane.lib.mkBaoConfig {
         inherit pkgs fleet;
         transportCa = ./pki/transport-ca.pem;
-        issuers = nixpkgs.lib.filterAttrs (_: builtins.pathExists) (
-          nixpkgs.lib.genAttrs [ "pki-infra" "pki-spire" ] (mount: ./pki + "/${mount}.chain.pem")
-        );
+        issuers = nixpkgs.lib.filterAttrs (_: builtins.pathExists) {
+          pki-etcd = ./pki/pki-etcd.pem;
+          pki-db = ./pki/pki-db.pem;
+          pki-spire = ./pki/pki-spire.pem;
+        };
         identities =
           if builtins.pathExists ./pki/identities then
             {
@@ -59,6 +61,7 @@
             }
           else
             null;
+        modules = [ ./bao.nix ];
         committed = ./roster/bao.json;
       };
     in

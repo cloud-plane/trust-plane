@@ -57,6 +57,47 @@ opened by itself during that boot, because the TPM knows the boot chain.
 | The same operator twice does not advance  | A share counts once.                    | Another operator.                                        |
 | `sealed=false`, `cluster status` `absent` | It has not rejoined yet.                | Wait, then look at `journalctl -u openbao` on the node.  |
 
+## Change the OpenBao configuration
+
+**Purpose.** Add, change or remove what OpenBao holds. The site declares all of
+it, and an operator applies the committed file: nodes do not apply it, and no
+change is made by hand in OpenBao
+([the declared configuration](../openbao-bootstrap.md#the-declared-configuration)).
+The lab's site adds to the baseline in `$state/site/bao.nix`.
+
+1. Edit, for example add a second policy to `$state/site/bao.nix`:
+
+   ```nix
+   policies.site-seal = ''
+     path "sys/seal-status" { capabilities = ["read"] }
+   '';
+   ```
+
+2. Render `bao.json`, read the difference and commit it:
+
+   ```bash
+   w=$(nix build --no-link --print-out-paths --no-write-lock-file "$flake#write-bao-config")
+   $w/bin/write-bao-config $state/site/roster
+   git -C $state/site diff -- roster/bao.json
+   git -C $state/site add -A && git -C $state/site commit -m "bao: add site-seal"
+   pin=$(git -C $state/site show HEAD:roster/bao.json | sha256sum | cut -d' ' -f1)
+   ```
+
+3. Compare, apply, compare again. `--config-sha256` refuses a file that is not
+   the committed one:
+
+   ```bash
+   login alice | trust_ops bao verify --config-sha256 $pin   # exit 2: missing
+   login ci | trust_ops bao apply --actor bob --config-sha256 $pin
+   login alice | trust_ops bao verify --config-sha256 $pin   # exit 0
+   ```
+
+To remove something, delete it from `bao.nix` and repeat: `verify` reports it
+as `unknown`, and `apply` deletes it only when named, here with
+`--prune sys/policies/acl/site-seal`. Mounts, auth methods and audit devices
+are not pruned. A node's OpenBao server settings (listeners, audit devices) are
+NixOS configuration instead: [deploy](#deploy-a-change) them.
+
 ## Deploy a change
 
 ```bash

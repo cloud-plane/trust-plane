@@ -19,8 +19,8 @@ use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
 use trust_ops_core::audit::{Action, Detail, Outcome, Sha256Hex};
-use trust_ops_core::roster::Env;
 use trust_ops_core::roster::tier0::{CaKind, CardPolicy, Tier0Manifest};
+use trust_ops_core::roster::{Env, SiteName};
 use trust_ops_core::shamir::{self, Share};
 
 use super::super::audit_log::now_ms;
@@ -51,6 +51,9 @@ pub struct Args {
     /// The CA to create.
     #[arg(long)]
     pub(super) ca: Which,
+    /// The site, for `--ca transport`.
+    #[arg(long)]
+    pub(super) site: Option<SiteName>,
     /// What this run may overwrite on a card.
     #[command(flatten)]
     pub(super) replace: ReplaceArgs,
@@ -75,11 +78,11 @@ pub(super) fn execute(
     cards: &mut dyn CardSet,
     now_secs: u64,
 ) -> Result<(), String> {
+    let ca = args.ca.ca(args.session.env(), args.site)?;
     let mut session = args
         .session
         .open_scoped("tier0-ca-init", probe, args.ca.scope())
         .map_err(|e| e.to_string())?;
-    let ca = args.ca.ca(args.session.env());
     session.audited(Action::CaInit, &ca.label(), |session| {
         init_ca(args, session, ca, probe, cards, now_secs)
     })

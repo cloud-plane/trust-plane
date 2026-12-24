@@ -5,6 +5,7 @@
 
 mod apply;
 mod csr;
+mod generate_ca;
 mod import_signed;
 mod login;
 mod retire_root;
@@ -33,6 +34,8 @@ pub enum Bao {
     Verify(verify::Args),
     /// Write what is declared; delete only what `--prune` names.
     Apply(apply::Args),
+    /// Generate a self-signed datastore CA in OpenBao; print its certificate.
+    GenerateCa(generate_ca::Args),
     /// Generate an intermediate's key in OpenBao; its request goes to Tier 0.
     Csr(csr::Args),
     /// Give a mount the intermediate Tier 0 signed.
@@ -48,6 +51,7 @@ impl Bao {
             Self::Verify(args) => ("verify", verify::execute(&args)),
             Self::Apply(args) => ("apply", apply::execute(&args)),
             Self::Csr(args) => ("csr", csr::execute(&args).map(|()| true)),
+            Self::GenerateCa(args) => ("generate-ca", generate_ca::execute(&args).map(|()| true)),
             Self::ImportSigned(args) => (
                 "import-signed",
                 import_signed::execute(&args).map(|()| true),

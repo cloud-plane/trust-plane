@@ -48,7 +48,7 @@ it, for both tiers.
   off-cluster object-lock target. Snapshots are barrier-encrypted: restoring
   needs U from escrow.
 - **Transit on the root has two uses, both platform-internal.** (1) KEK keys for
-  approved platform consumers, today keystone-rs (`transit-keystone/`, one
+  approved platform consumers, today IAM (`transit-keystone/`, one
   policy per consumer, no cross-mount access); (2) one **seal key per downstream
   OpenBao cluster** (initially the KMS OpenBao), with a policy allowing
   `encrypt` and `decrypt` on that key alone. The KMS OpenBao nodes authenticate
@@ -131,7 +131,7 @@ the annual ceremony). The client key is generated **inside the TPM**
 since runtime renewal needs it), used via a TPM PKCS#11 provider; the CSR is signed by the transport CA on
 Tier 0 (`node-cert csr`, design 12.10). A root process
 on a running node can still _use_ it, so the cert-auth role is narrow: issue
-from `pki-infra/issue/node-<hostname>` for that hostname only. **No secrets in
+from `pki-etcd` and `pki-db`, role `node-<hostname>`, for that hostname only. **No secrets in
 sops-nix**; it holds non-secret configuration only (any age identity is sealed
 to the TPM under the same policy and unsealed in the same early step before the
 lock).
@@ -141,7 +141,7 @@ lock).
 | Consumer                                     | Source                                                                                  | TTL                     | Renewal                                |
 | -------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------- | -------------------------------------- |
 | OpenBao listener, node client                | offline transport CA                                                                    | 1 year                  | annual ceremony, reload                |
-| PostgreSQL, etcd, SPIRE-to-DB clients        | `pki-infra`                                                                             | 7 days                  | timer at 1/3 remaining, reload         |
+| PostgreSQL, etcd, SPIRE-to-DB clients        | `pki-etcd`, `pki-db` ([13.5](../federation/))                                           | 7 days                  | timer at 1/3 remaining, reload         |
 | Human operator certs                         | `pki-operators`                                                                         | <= 8 hours              | re-issued by the person after login    |
 | SPIRE server signing CA                      | `pki-spire` via UpstreamAuthority (Vault-compatible plugin, [item A9](../assumptions/)) | 7-14 days               | SPIRE at half-life                     |
 | X.509 SVIDs (Raft mTLS, SQL mTLS, workloads) | SPIRE                                                                                   | 1 hour default          | SPIRE agent                            |
@@ -152,7 +152,7 @@ Agent templating renews them and alerts at 50% TTL consumed without renewal.
 
 The PostgreSQL, etcd and SPIRE-to-DB certificates are the exception, because the
 cluster must come back while OpenBao is down. Each node generates the key, has
-`pki-infra` sign the request, and stores the key sealed to its TPM (PCR 7). It
+`pki-etcd` or `pki-db` sign the request, and stores the key sealed to its TPM (PCR 7). It
 is unsealed to tmpfs at boot without calling OpenBao, and a timer renews it, so
 an outage of up to a third of the TTL (about two days) is survived, reboots
 included. The keys cannot stay inside the TPM: etcd reads them as files.

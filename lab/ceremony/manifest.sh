@@ -16,9 +16,10 @@ jq -s '
     root_of_trust: "trust-lab",
     custodians: map(del(.real)),
     root: (ca + policy),
-    envs: {dev: ({transport: ca,
-                  transport_names: {dns_names: ["trust-node-01", "trust-node-02", "trust-node-03"],
-                                    ip_ranges: ["192.168.122.0/24"]}} + policy)}
+    envs: {dev: ({sites: {lab: {
+                    trust_domain: "lab.test", piv_object: "5fc10e", transport: ca,
+                    transport_names: {dns_names: ["trust-node-01", "trust-node-02", "trust-node-03"],
+                                      ip_ranges: ["192.168.122.0/24"]}}}} + policy)}
   }' "$1"/t0-*.json >"$2/tier0.json"
 jq -n '{version: 1, env: "dev", site: "lab", operators: [
   {name: "alice", fingerprint: ("A" * 40), card_serial: "LAB-T1-1"}]}' >"$2/tier1/lab.json"

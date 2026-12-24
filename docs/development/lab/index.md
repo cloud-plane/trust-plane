@@ -57,8 +57,11 @@ Read it once. Blocks are labelled **operator** (your machine), **ceremony host**
 Tier 0 root CA (offline; key split 2 of 3 on custodians' cards)
 ├── transport CA (offline; only the node names and addresses)
 │     └── each node's TLS certificates: how you know you talk to your OpenBao
-├── pki-infra intermediate (in OpenBao) ── node certificates: etcd, Patroni, SPIRE's database
 └── pki-spire intermediate (in OpenBao) ── SPIRE's workload identities
+
+OpenBao, self-signed, outside the root
+├── pki-etcd ── certificates of etcd and Patroni
+└── pki-db   ── certificates of PostgreSQL, its replication and SPIRE's database client
 
 Tier 1 operators (2 of 3 unseal shares) ── open OpenBao after a restart
 Secure Boot keys + TPM (per node)       ── open the disk, only for the known boot chain

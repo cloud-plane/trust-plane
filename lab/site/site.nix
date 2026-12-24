@@ -21,6 +21,10 @@ in
   # Manual unseal (design 11 D): custodians unseal with their shares.
   trust.tpmUnseal.enable = false;
 
+  # The datastore CAs, once OpenBao has made them (design 13.5).
+  trust.spireDb.tls.caFile = lib.mkIf (builtins.pathExists ./pki/pki-db.pem) ./pki/pki-db.pem;
+  trust.spireDb.etcdTls.caFile = lib.mkIf (builtins.pathExists ./pki/pki-etcd.pem) ./pki/pki-etcd.pem;
+
   # A real site has DNS. Exactly one address per name.
   networking.hosts = lib.mapAttrs' (name: node: lib.nameValuePair node.address [ name ]) lab.nodes;
 }

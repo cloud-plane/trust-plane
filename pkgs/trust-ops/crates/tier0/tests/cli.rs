@@ -41,11 +41,15 @@ fn document() -> Value {
         "root": {"threshold": 5, "holders": holders("5f0001"),
                  "card_policy": {"touch": "on", "min_pin_retries": 3}},
         "envs": {
-            "dev": {"transport": {"threshold": 3, "passphrase_layer": true,
-                                  "holders": holders("5f0002")}},
+            "dev": {"sites": {"site-a": {
+                "trust_domain": "site-a.dev.test", "piv_object": "5f0002",
+                "transport": {"threshold": 3, "passphrase_layer": true,
+                              "holders": holders("5f0002")}}}},
             "prod": {"card_policy": {"touch": "on", "min_pin_retries": 3},
-                     "transport": {"threshold": 3, "passphrase_layer": true,
-                                   "holders": holders("5f0003")}}
+                     "sites": {"site-a": {
+                         "trust_domain": "site-a.prod.test", "piv_object": "5f0003",
+                         "transport": {"threshold": 3, "passphrase_layer": true,
+                                       "holders": holders("5f0003")}}}}
         }
     })
 }

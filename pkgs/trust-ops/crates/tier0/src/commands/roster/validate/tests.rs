@@ -29,9 +29,11 @@ fn doc() -> String {
     format!(
         r#"{{"root_of_trust":"example","custodians":[{}],
         "root":{{"threshold":5,"holders":[{}],"card_policy":{{"touch":"on","min_pin_retries":3}}}},
-        "envs":{{"dev":{{"transport":{{"threshold":3,"passphrase_layer":true,"holders":[{}]}}}},
+        "envs":{{"dev":{{"sites":{{"site-a":{{"trust_domain":"site-a.dev.test","piv_object":"5f0002",
+                 "transport":{{"threshold":3,"passphrase_layer":true,"holders":[{}]}}}}}}}},
                  "prod":{{"card_policy":{{"touch":"on","min_pin_retries":3}},
-                          "transport":{{"threshold":3,"passphrase_layer":true,"holders":[{}]}}}}}}}}"#,
+                          "sites":{{"site-a":{{"trust_domain":"site-a.prod.test","piv_object":"5f0003",
+                 "transport":{{"threshold":3,"passphrase_layer":true,"holders":[{}]}}}}}}}}}}}}"#,
         custodians.join(","),
         holders("5f0001"),
         holders("5f0002"),

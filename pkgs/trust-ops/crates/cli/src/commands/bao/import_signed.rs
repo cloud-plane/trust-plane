@@ -22,17 +22,18 @@ pub struct Args {
     /// The mount the intermediate belongs to.
     #[arg(long, value_parser = PKI_MOUNTS)]
     mount: String,
-    /// `issued/<ticket id>/chain.pem` of the signing.
+    /// `issued/<ticket id>/cert.crt.pem` of the signing: the root's
+    /// certificate is not imported (design 13.2).
     #[arg(value_hint = clap::ValueHint::FilePath)]
-    chain: PathBuf,
+    certificate: PathBuf,
 }
 
-/// Import the chain.
+/// Import the certificate.
 pub fn execute(args: &Args) -> Result<(), String> {
     let loaded = load_manifest(&args.connect.site)?;
     let client = build_client(&args.connect, &loaded.manifest)?;
-    let chain = std::fs::read_to_string(&args.chain)
-        .map_err(|e| format!("cannot read {}: {e}", args.chain.display()))?;
+    let certificate = std::fs::read_to_string(&args.certificate)
+        .map_err(|e| format!("cannot read {}: {e}", args.certificate.display()))?;
     let mut log = start_audit(
         &args.audit,
         &args.connect.site,
@@ -47,7 +48,7 @@ pub fn execute(args: &Args) -> Result<(), String> {
         token: &token,
     };
     record(&mut log, actor, &args.mount, Outcome::Started, None)?;
-    match import_signed(&api, &args.mount, &chain) {
+    match import_signed(&api, &args.mount, &certificate) {
         Ok(()) => {
             record(&mut log, actor, &args.mount, Outcome::Ok, None)?;
             println!("{}: intermediate imported", args.mount);

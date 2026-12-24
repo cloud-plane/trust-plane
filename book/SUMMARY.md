@@ -24,6 +24,7 @@
 - [Decisions and open items](design/decisions.md)
 - [Unseal models](design/unseal-models.md)
 - [Operator tooling](design/operator-tooling.md)
+- [Sites and federation](design/federation.md)
 - [Assumptions to verify](design/assumptions.md)
 
 # Development

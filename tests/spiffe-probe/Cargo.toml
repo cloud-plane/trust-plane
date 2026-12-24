@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Test-only: mutual TLS between SPIFFE workloads through the `spiffe` crate
+# (tests/spire-federation.nix). Not part of trust-ops.
+[package]
+name = "spiffe-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+spiffe = { version = "0.20", features = ["x509-source"] }
+spiffe-rustls = { version = "0.12", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }

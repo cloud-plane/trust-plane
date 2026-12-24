@@ -4,6 +4,7 @@
 use clap::Args as ClapArgs;
 use trust_ops_bao::config::{Authed, PKI_MOUNTS, Subject, csr};
 use trust_ops_core::audit::Outcome;
+use trust_ops_core::roster::pki_spire_cn;
 
 use super::session::{read_token, record, text_detail};
 use crate::commands::connect::{AuditArgs, ConnectArgs, build_client, load_manifest, start_audit};
@@ -42,10 +43,10 @@ pub fn execute(args: &Args) -> Result<(), String> {
         client: &client,
         token: &token,
     };
-    let env = format!("{:?}", loaded.manifest.env).to_ascii_lowercase();
-    // the name `trust-ops-tier0 ca sign` expects of an intermediate
+    // the name `trust-ops-tier0 ca sign` expects; `pki-spire` is the one mount
+    let m = &loaded.manifest;
     let subject = Subject {
-        common_name: format!("{} {env}-{} CA", loaded.manifest.root_of_trust, args.mount),
+        common_name: pki_spire_cn(&m.root_of_trust, m.env, &m.site),
         organization: args.organization.as_deref(),
         unit: args.unit.as_deref(),
         country: args.country.as_deref(),

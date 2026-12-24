@@ -12,9 +12,9 @@ live ISO) live in design 4.1.4. This page is the operational companion: what to
 run, in what order, and which parameters a deployer may select.
 
 The ceremony commands are implemented in `trust-ops-tier0` (design 4.1.4); the
-command reference and a step-by-step walkthrough are in
-[Tier 0 CLI](cli.md). The scripts design 4.1.4 requires in the repository
-call that tool, on the pinned toolchain (`gpg` from the nixpkgs pin).
+command reference and a step-by-step walkthrough are in [Tier 0 CLI](cli.md).
+The scripts design 4.1.4 requires in the repository call that tool, on the
+pinned toolchain (`gpg` from the nixpkgs pin).
 
 ## Custody options (deployer-selectable)
 
@@ -22,12 +22,12 @@ Design 4.1 selects **Option A′** as the default (decision recorded in design
 10). A deployer with different hardware or regulatory constraints may select
 another option; the procedure changes only at "stage shares" and "sign".
 
-| Option           | Share storage                                                                                                                                                              | Recovery above threshold                                                             | Recovery below threshold                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| Option           | Share storage                                                                                                                                                              | Recovery above threshold                                                     | Recovery below threshold                             |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------- |
 | **A′ (default)** | Shamir shares, PGP-wrapped to each holder's roster OpenPGP key, written **only** as PIN-gated PIV data objects (`5f0000`–`5fffff`) on the custodians' dual-applet YubiKeys | Reconstruct in RAM on the air-gapped signing machine; software-sign from RAM | New root ceremony + dual-trust rollover (design 8.2) |
-| A                | The same split on offline media (paper, encrypted files)                                                                                                                   | Same, from media                                                                     | Same                                                 |
-| A″               | Nothing written: a non-exportable touch-always key generated inside one token                                                                                              | — (no shares exist)                                                                  | Full rollover only                                   |
-| B                | Key generated inside a quorum HSM (YubiHSM 2 or similar), kept offline                                                                                                     | Hardware-enforced quorum at execution time                                           | Rollover                                             |
+| A                | The same split on offline media (paper, encrypted files)                                                                                                                   | Same, from media                                                             | Same                                                 |
+| A″               | Nothing written: a non-exportable touch-always key generated inside one token                                                                                              | — (no shares exist)                                                          | Full rollover only                                   |
+| B                | Key generated inside a quorum HSM (YubiHSM 2 or similar), kept offline                                                                                                     | Hardware-enforced quorum at execution time                                   | Rollover                                             |
 
 Design 4.1 records why A and A″ were rejected as the default (written-down key
 material; no recovery below a full rollover) and B as the heavier option.
@@ -56,9 +56,9 @@ PINs, most relevant for a low-threshold CA. It is a per-key roster setting
 
 - The passphrase is held by a role separate from the custodians (a pair of
   ceremony officers), at least eight diceware words, one per key. It is entered
-  through the ceremony master's no-echo, zeroizing prompt; it is never
-  on argv, in a file or in the transcript. The transcript records the KDF
-  parameters only.
+  through the ceremony master's no-echo, zeroizing prompt; it is never on argv,
+  in a file or in the transcript. The transcript records the KDF parameters
+  only.
 - Reconstruction yields ciphertext only. The AEAD tag is the sole verifier: no
   stored hash allows guessing the passphrase without the shares.
 - Custody: a sealed tamper-evident copy in each of two safes, or memorised
@@ -127,11 +127,11 @@ witness records the `audit head` that `verify` prints, and brings it to the next
    announced, transcript started.
 2. Validate the roster; confirm every custodian's card is present; each PIN is
    entered by its holder only, never recorded, never shared.
-3. Generate the keypair **in ceremony RAM** on the air-gapped host —
-   never inside a token: a PIV key is non-exportable and could not be split
-   (design 4.1). ECC P-384, 10-year validity. Self-sign the root certificate;
-   record the certificate and its fingerprint in the transcript (the public
-   certificate is not secret material; the private key never leaves RAM).
+3. Generate the keypair **in ceremony RAM** on the air-gapped host — never
+   inside a token: a PIV key is non-exportable and could not be split (design
+   4.1). ECC P-384, 10-year validity. Self-sign the root certificate; record the
+   certificate and its fingerprint in the transcript (the public certificate is
+   not secret material; the private key never leaves RAM).
 4. Split Shamir M-of-N per the roster threshold (with the passphrase layer
    enabled: AEAD-encrypt the key first and split the ciphertext). Before
    anything leaves the host, verify the split by reconstructing from an M-subset
@@ -139,9 +139,9 @@ witness records the `audit head` that `verify` prints, and brings it to the next
 5. Wrap: PGP-encrypt each share to its holder's roster Tier 0 key (the
    encryption subkey). Plaintext shares exist only in RAM, per recipient, and
    are wiped after wrapping (design 12.4 rules apply to the ceremony master:
-   zeroizing buffers, stdin only; pages
-   are not `mlock`ed, since the tool forbids `unsafe` code and the host check
-   refuses active swap and core dumps instead).
+   zeroizing buffers, stdin only; pages are not `mlock`ed, since the tool
+   forbids `unsafe` code and the host check refuses active swap and core dumps
+   instead).
 6. Stage to cards: `ca init` writes each ciphertext, behind a line naming the CA
    and the generation, to the holder's PIV data object (a retired certificate
    object by default; the roster may name another). The write needs the card's
@@ -151,8 +151,8 @@ witness records the `audit head` that `verify` prints, and brings it to the next
    share value.
 8. Zeroize: RAM buffers wiped, tool exits (design 12.4).
 9. Custody hand-off: cards into tamper-evident bags, logged, to geographically
-   separate sites (design 4.1.4). PINs stay with their holders, stored separately
-   from the cards.
+   separate sites (design 4.1.4). PINs stay with their holders, stored
+   separately from the cards.
 
 The cards are the **only** resting place of the root's key material: no paper,
 no files, no disk copies, no escrow archive (design 4.1).
@@ -250,6 +250,7 @@ check — see [OpenBao bootstrap](../../development/openbao-bootstrap.md) and
 - Design 4.1 (custody options and the hierarchy), 7.6 (ceremony rules), 8.1/8.2
   (loss and rollover), 10 (the recorded decision), 12.2/12.3/12.5 (tooling,
   audit shape, roster), Appendix A (A17–A22).
-- [OpenBao bootstrap](../../development/openbao-bootstrap.md) — the day-0 ceremony beneath this
-  root; [Operator unseal](../../development/operator-unseal.md) — the same discipline at the seal
-  barrier.
+- [OpenBao bootstrap](../../development/openbao-bootstrap.md) — the day-0
+  ceremony beneath this root;
+  [Operator unseal](../../development/operator-unseal.md) — the same discipline
+  at the seal barrier.

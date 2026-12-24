@@ -41,7 +41,7 @@ pub struct Args {
 
 /// A place the manifest says this card holds a share.
 struct Expected {
-    /// The CA's label (`root`, `dev-transport`, ...).
+    /// The CA's label (`root`, `dev-site-a-transport`, ...).
     label: String,
     /// The PIV object.
     object: String,
@@ -59,7 +59,7 @@ fn expected(t0: &Tier0Manifest, holder: &str) -> Vec<Expected> {
             let policy = policy_for(t0, ca).ok()?;
             Some(Expected {
                 label: ca.label(),
-                object: h.piv_object_for(ca).to_owned(),
+                object: t0.holder_object(h, ca)?.to_owned(),
                 policy,
             })
         })

@@ -13,10 +13,10 @@ import shutil
 import subprocess
 import tempfile
 
-from lab import CUSTODIANS, OBJECT, SERIAL, expect, openssl, request, sha256
+from lab import CUSTODIANS, OBJECT, SERIAL, SITE, expect, openssl, request, sha256
 
 ROOT_SUBJECT = "CN=trust-lab Root CA (DEV),OU=Platform Security,O=Example Corp,C=DE"
-TRANSPORT_SUBJECT = "CN=trust-lab dev-transport CA,OU=Platform Security,O=Example Corp,C=DE"
+TRANSPORT_SUBJECT = "CN=trust-lab dev-lab-transport CA,OU=Platform Security,O=Example Corp,C=DE"
 
 
 def x509(path, *args):
@@ -39,7 +39,7 @@ def root_signs(lab, name="again", run_env=None, csr=None, **fields):
     """The arguments of another signing of the transport CA's request by the root."""
     csr = csr or lab.transport_csr
     # the transport CA has its certificate already, which is refused first
-    (lab.ceremony / "ca/dev-transport/ca.crt.pem").unlink(missing_ok=True)
+    (lab.ceremony / "ca/dev-lab-transport/ca.crt.pem").unlink(missing_ok=True)
     return lab.sign_args("root", csr, lab.ticket(name, csr, **fields), env=run_env)
 
 
@@ -139,7 +139,7 @@ def the_chain_verifies_and_each_certificate_has_its_profile(lab):
 def each_issuance_is_kept_with_its_evidence(lab):
     for name in ("cert.crt.pem", "ticket.json", "request.csr.pem", "chain.pem"):
         assert lab.issued("base", name).is_file(), name
-    assert lab.issued("base").read_bytes() == (lab.ceremony / "ca/dev-transport/ca.crt.pem").read_bytes()
+    assert lab.issued("base").read_bytes() == (lab.ceremony / "ca/dev-lab-transport/ca.crt.pem").read_bytes()
     assert lab.issued("base", "chain.pem").read_text().count("BEGIN CERTIFICATE") == 2
     assert lab.issued("node-bao-1", "chain.pem").read_text().count("BEGIN CERTIFICATE") == 3
 
@@ -149,7 +149,7 @@ def the_audit_log_records_every_run_without_a_share_or_a_host_path(lab):
     for part in ('"dev_build":true', '"action":"ca_init"', '"action":"ca_sign"', "artifact_sha256",
                  "public_key_sha256", "certificate_sha256", '"profile":"sub-ca"', '"role":"ticket"',
                  '"role":"certificate"', '"card_pin_retries":3', '"card_touch":"on"', '"card_touch":"fixed"',
-                 '"target":"issued/node-bao-1/cert.crt.pem"', '"target":"ca/dev-transport/ca.crt.pem"'):  # fmt: skip
+                 '"target":"issued/node-bao-1/cert.crt.pem"', '"target":"ca/dev-lab-transport/ca.crt.pem"'):  # fmt: skip
         assert part in log, part
     for needle in ("PGP", "TPS1", "BEGIN", str(lab.home)):
         assert needle not in log, f"{needle} is in the log"
@@ -196,8 +196,8 @@ def verify_holds_the_tree_to_its_audit(lab):
     shutil.rmtree(node)
     expect(lab.verify(), False, "issued/node-bao-1/ is missing")
     restore()
-    shutil.rmtree(lab.ceremony / "ca/dev-transport")
-    expect(lab.verify(), False, "ca/dev-transport/ is missing")
+    shutil.rmtree(lab.ceremony / "ca/dev-lab-transport")
+    expect(lab.verify(), False, "ca/dev-lab-transport/ is missing")
     restore()
     # the newest run and what it made, both gone: only the head shows it
     runs = sorted((lab.ceremony / "audit").glob("*.jsonl"), key=lambda r: json.loads(r.read_text().split("\n")[0])["ts"])
@@ -257,8 +257,8 @@ def verify_finds_what_was_changed_or_removed(lab):
         (drop_a_run, "not the run before it"),
         (edit_a_line, "audit/"),
         *[
-            (alter(f"{node}/ticket.json", '"ca": "dev-transport"', f'"ca": "{s}"'), "not a CA of this tree that verified")
-            for s in ("../ca/dev-transport", "dev-nowhere")
+            (alter(f"{node}/ticket.json", '"ca": "dev-lab-transport"', f'"ca": "{s}"'), "not a CA of this tree that verified")
+            for s in ("../ca/dev-lab-transport", "dev-nowhere")
         ],
         *[(reissue(f, v), node) for f, v in (("ttl_days", 30), ("san", ["evil.example.test"]), ("profile", "operator"))],
         (cut_chain, "not exactly the certificate, its signer and the root"),
@@ -295,7 +295,7 @@ def a_record_the_tree_was_given_is_refused(lab):
     record = path.read_text()
     holders = json.loads(record)["holders"]
     swapped = [holders[0] | {"name": "t0-2"}, *holders[1:]]
-    for changes in ({"threshold": 1}, {"ca": "dev-transport"}, {"holders": swapped}):
+    for changes in ({"threshold": 1}, {"ca": "dev-lab-transport"}, {"holders": swapped}):
         forge_record(lab, "root", **changes)
         refused(lab, args, "not the record ca init wrote")
         path.write_text(record)
@@ -305,10 +305,10 @@ def a_record_the_tree_was_given_is_refused(lab):
 
 
 def a_ticket_that_does_not_match_the_request_or_the_signer_is_refused(lab):
-    node = {"profile": "node", "for_ca": "dev-transport"}
+    node = {"profile": "node", "for_ca": "dev-lab-transport"}
     for fields, says in (
         ({"csr_sha256": "0" * 64}, "csr_sha256"),
-        ({"subject_cn": "someone else"}, "the subject of a CA for dev-transport"),
+        ({"subject_cn": "someone else"}, "the subject of a CA for dev-lab-transport"),
         ({"for_ca": None}, "names the CA it is for"),
         ({"for_ca": "dev-nowhere"}, "not a transport or admin CA"),
         (node, "signs sub-ca and bao-intermediate certificates"),
@@ -317,7 +317,7 @@ def a_ticket_that_does_not_match_the_request_or_the_signer_is_refused(lab):
         ({"ttl_days": 366}, "ttl_days"),
         ({"ttl_days": 0}, "ttl_days"),
         ({"san": ["a.example.test"]}, "no subject alternative names"),
-        ({"ca": "dev-transport"}, "not root"),
+        ({"ca": "dev-lab-transport"}, "not root"),
         ({"env": "stage"}, "not root in dev"),
         ({"id": "../escape"}, "file name"),
         ({"extra": True}, "does not parse"),
@@ -369,12 +369,12 @@ def a_ca_keeps_the_certificate_it_has(lab):
 
 
 def a_transport_record_is_valid_in_its_own_env_only(lab):
-    stage = lab.ceremony / "ca/stage-transport"
-    shutil.copytree(lab.ceremony / "ca/dev-transport", stage)
+    stage = lab.ceremony / "ca/stage-lab-transport"
+    shutil.copytree(lab.ceremony / "ca/dev-lab-transport", stage)
     csr = request(lab.home, "s", "bao-1")
     args = lab.sign_args("transport", csr, lab.node_ticket("s", csr, env="stage"), env="stage")
-    refused(lab, args, "ca/stage-transport/: no successful ca init")
-    forge_record(lab, "dev-transport", env="stage")
+    refused(lab, args, "ca/stage-lab-transport/: no successful ca init")
+    forge_record(lab, "dev-lab-transport", env="stage")
     refused(lab, transport_signs(lab), "not the record ca init wrote")
     nothing_issued(lab, "node-2")
     nothing_issued(lab, "s")
@@ -412,7 +412,7 @@ def an_unwritable_output_is_refused_before_any_card_is_read(lab):
 
 def a_ticket_for_an_env_the_manifest_lacks_is_refused(lab):
     ticket = lab.ticket("nowhere", lab.transport_csr, env="nowhere")
-    (lab.ceremony / "ca/dev-transport/ca.crt.pem").unlink()
+    (lab.ceremony / "ca/dev-lab-transport/ca.crt.pem").unlink()
     refused(lab, lab.sign_args("root", lab.transport_csr, ticket), "which the manifest does not define")
 
 
@@ -429,27 +429,25 @@ def new_ca_names_refuse_a_certificate_made_without_them(lab):
 
 
 def a_ticket_outside_what_the_manifest_allows_signs_nothing(lab):
-    mount, cn = "pki-infra", "trust-lab dev-pki-infra CA"
-    csr = request(lab.home, mount, cn)
-    base = {"profile": "bao-intermediate", "mount": mount, "subject_cn": cn}
+    cn = f"trust-lab dev-{SITE}-pki-spire CA"
+    csr = request(lab.home, "pki-spire", cn)
+    base = {"profile": "bao-intermediate", "site": SITE, "subject_cn": cn}
     for fields, says in (
-        ({"mount": None}, "names the mount"),
-        ({"mount": "pki-x"}, "pki-x"),
+        ({"site": None}, "names the site"),
+        ({"site": "elsewhere"}, "no site elsewhere"),
         ({"san": ["a.example.test"]}, "no subject alternative names"),
-        ({"subject_cn": "trust-lab dev-transport CA"}, "trust-lab dev-pki-infra CA"),
-        ({"for_ca": "dev-transport"}, "for_ca"),
-        ({"profile": "sub-ca", "for_ca": "dev-transport", "subject_cn": "trust-lab dev-transport CA"}, "mount"),
+        ({"subject_cn": "trust-lab dev-lab-transport CA"}, cn),
+        ({"for_ca": "dev-lab-transport"}, "for_ca"),
+        ({"profile": "sub-ca", "for_ca": "dev-lab-transport", "subject_cn": "trust-lab dev-lab-transport CA"}, "take site"),
     ):
         ticket = lab.ticket("int", csr, **base | fields)
-        (lab.ceremony / "ca/dev-transport/ca.crt.pem").unlink(missing_ok=True)
+        (lab.ceremony / "ca/dev-lab-transport/ca.crt.pem").unlink(missing_ok=True)
         refused(lab, lab.sign_args("root", csr, ticket, env="dev"), says)
-    lab.edit_manifest(lambda m: m["envs"]["dev"].pop("intermediates"))
-    refused(lab, lab.sign_args("root", csr, lab.ticket("int", csr, **base), env="dev"), "intermediates")
     nothing_issued(lab, "int")
 
 
 def a_manifest_without_transport_names_gets_no_transport_ca(lab):
-    lab.edit_manifest(lambda m: m["envs"]["dev"].pop("transport_names"))
+    lab.edit_manifest(lambda m: m["envs"]["dev"]["sites"][SITE].pop("transport_names"))
     refused(lab, root_signs(lab), "transport_names")
     nothing_issued(lab, "again")
 
@@ -460,10 +458,10 @@ def a_manifest_without_transport_names_gets_no_transport_ca(lab):
 def ca_init_refuses_what_the_manifest_does_not_allow(lab):
     fresh = lab.fresh()
     refused(lab, ["ca", "init", "--ca", "admin", "--env", "stage"], "defines no stage-admin CA", ceremony=fresh)
-    refused(lab, ["ca", "init", "--ca", "transport"], "--env is required", ceremony=fresh)
+    refused(lab, ["ca", "init", "--ca", "transport", "--site", SITE], "--env is required", ceremony=fresh)
     refused(lab, ["ca", "init", "--ca", "root"], "--actor <ACTOR>", ceremony=fresh, actor=None)
-    layered = lab.fresh(lambda m: m["envs"]["dev"]["transport"].update(passphrase_layer=True))
-    refused(lab, ["ca", "init", "--ca", "transport", "--env", "dev"], "passphrase_layer", ceremony=layered)
+    layered = lab.fresh(lambda m: m["envs"]["dev"]["sites"][SITE]["transport"].update(passphrase_layer=True))
+    refused(lab, ["ca", "init", "--ca", "transport", "--env", "dev", "--site", SITE], "passphrase_layer", ceremony=layered)
     for directory in (fresh, layered):
         assert not (directory / "ca").exists()
 

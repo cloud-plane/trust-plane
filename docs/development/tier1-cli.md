@@ -21,8 +21,9 @@ Every command that changes a node writes an audit file.
 The roster is one JSON file per site and env, the inventory manifest of design
 12.5. It is public data: names, fingerprints, card serials, public keys and
 URLs. It holds **no Tier 0 data** (the custody of the offline CAs lives in
-`tier0.json`, see the [Tier 0 CLI](../design/tier0/cli.md#the-manifest-tier0json)); a file
-with a `tier0` section, or any key not listed below, is refused when it is read.
+`tier0.json`, see the
+[Tier 0 CLI](../design/tier0/cli.md#the-manifest-tier0json)); a file with a
+`tier0` section, or any key not listed below, is refused when it is read.
 
 ```json
 {
@@ -145,8 +146,8 @@ remains the control.
 
 ## The site directory
 
-Every command reads its inputs from one directory per site and env, laid out
-the same way each time, as the Tier 0 tool does with its ceremony directory. The
+Every command reads its inputs from one directory per site and env, laid out the
+same way each time, as the Tier 0 tool does with its ceremony directory. The
 directory belongs in the site's repository, so a change of the roster is a
 reviewed, signed commit:
 
@@ -186,19 +187,19 @@ An option on the command line takes precedence over its variable.
 
 Commands that talk to OpenBao take:
 
-| Option                         | Variable                                              | Meaning                                                                                                                                        |
-| ------------------------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--site-dir DIR`               | `TRUST_OPS_SITE_DIR`                                  | The site directory above.                                                                                                                      |
-| `--manifest FILE`              | `TRUST_OPS_MANIFEST`                                  | A roster outside the site directory. Takes precedence over `--site-dir`.                                                                       |
-| `--roster-sha256 HEX`          | `TRUST_OPS_ROSTER_SHA256`                             | The pin. Without it the run warns.                                                                                                             |
-| `--node NAME`                  | `TRUST_OPS_NODE`                                      | The node to talk to.                                                                                                                           |
-| `--card-serial SERIAL`         | `TRUST_OPS_CARD_SERIAL`                               | The operator's YubiKey: the mTLS identity is its PIV 9a key (see below). Excludes `--client-cert`/`--client-key`.                              |
-| `--client-cert`/`--client-key` | `TRUST_OPS_CLIENT_CERT`, `TRUST_OPS_CLIENT_KEY`       | mTLS identity (PEM), both or neither. A software identity: development and tests only. Production identities live on the card (design 12.9).  |
+| Option                         | Variable                                        | Meaning                                                                                                                                      |
+| ------------------------------ | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--site-dir DIR`               | `TRUST_OPS_SITE_DIR`                            | The site directory above.                                                                                                                    |
+| `--manifest FILE`              | `TRUST_OPS_MANIFEST`                            | A roster outside the site directory. Takes precedence over `--site-dir`.                                                                     |
+| `--roster-sha256 HEX`          | `TRUST_OPS_ROSTER_SHA256`                       | The pin. Without it the run warns.                                                                                                           |
+| `--node NAME`                  | `TRUST_OPS_NODE`                                | The node to talk to.                                                                                                                         |
+| `--card-serial SERIAL`         | `TRUST_OPS_CARD_SERIAL`                         | The operator's YubiKey: the mTLS identity is its PIV 9a key (see below). Excludes `--client-cert`/`--client-key`.                            |
+| `--client-cert`/`--client-key` | `TRUST_OPS_CLIENT_CERT`, `TRUST_OPS_CLIENT_KEY` | mTLS identity (PEM), both or neither. A software identity: development and tests only. Production identities live on the card (design 12.9). |
 
 Commands that change a node also take `--actor NAME` (`TRUST_OPS_ACTOR`,
 required) and `--audit-dir DIR` (`TRUST_OPS_AUDIT_DIR`, default
-`<site-dir>/audit`). The audit directory is created with mode 0700, and the actor
-is who the entries are recorded for.
+`<site-dir>/audit`). The audit directory is created with mode 0700, and the
+actor is who the entries are recorded for.
 
 The tool refuses to connect without a pinned CA (`api_ca_pem`), and to use an
 operator listener without an identity.
@@ -236,14 +237,14 @@ The PIN is asked at a prompt (never an argument or a variable) and kept in
 memory for the run. The key's PIN and touch policies are `ALWAYS`: **each
 connection needs the PIN again, which the tool supplies, and a touch**, and the
 tool says `touch the card now` when one is due. The tool makes one connection
-per request, so a command that makes several requests asks for several
-touches. A wrong PIN is refused before any connection and the message says how
-many tries are left. Stop `gpg-agent` or `scdaemon` first if they hold the card.
+per request, so a command that makes several requests asks for several touches.
+A wrong PIN is refused before any connection and the message says how many tries
+are left. Stop `gpg-agent` or `scdaemon` first if they hold the card.
 
-The tool compares the card's certificate with the roster: `card …: certificate
-SHA is operator NAME` when an operator pins it, and a warning when none does
-(the node's listener would refuse it). The audit header records
-`identity_kind: piv` and the certificate's hash.
+The tool compares the card's certificate with the roster:
+`card …: certificate SHA is operator NAME` when an operator pins it, and a
+warning when none does (the node's listener would refuse it). The audit header
+records `identity_kind: piv` and the certificate's hash.
 
 Enrolment generates the key on the card and pins the certificate in the roster.
 These are the `ykman` commands, run once per operator on the operator's card
@@ -326,11 +327,11 @@ autopilot and the audit devices. The token on stdin is an operator's
 with `operator`). `--unauthenticated` prints the node table only, for a sealed
 or broken cluster.
 
-| Exit | Meaning |
-| ---- | ------- |
-| 0    | Healthy |
+| Exit | Meaning                                                                                                                                                                                               |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Healthy                                                                                                                                                                                               |
 | 2    | Something is wrong, one `PROBLEM` line each: a node unreachable or sealed, not one active node, a Raft voter missing or a member not in the roster, autopilot unhealthy, fewer than two audit devices |
-| 1    | Could not check: no token, a refused token or a failed read |
+| 1    | Could not check: no token, a refused token or a failed read                                                                                                                                           |
 
 It looks at OpenBao only, not at the hosts, etcd, Patroni or SPIRE. A Raft node
 id must be the node's name in the roster, as `trust.openbaoRoot.nodeId` is by

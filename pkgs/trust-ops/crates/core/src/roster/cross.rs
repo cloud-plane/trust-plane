@@ -233,8 +233,10 @@ mod tests {
         let v = serde_json::json!({
             "root_of_trust": "x", "custodians": custodians,
             "root": {"threshold": 5, "holders": holders},
-            "envs": {"dev": {"transport": {"threshold": 3, "passphrase_layer": true,
-                                           "holders": holders}}},
+            "envs": {"dev": {"sites": {"site-a": {
+                "trust_domain": "site-a.dev.test", "piv_object": "5fc10e",
+                "transport": {"threshold": 3, "passphrase_layer": true,
+                              "holders": holders}}}}},
             "overlap_exceptions": []
         });
         tier0::parse(&v.to_string()).unwrap()

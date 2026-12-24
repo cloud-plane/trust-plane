@@ -19,9 +19,10 @@ jq -n --arg fpr "$2" --rawfile pub "$1" '
     custodians: [{name: "h1", fingerprint: $fpr, public_key_armor: $pub,
                   card_serial: "3237998081"}],
     root: (ca + policy),
-    envs: {dev: ({transport: ca,
-                  transport_names: {dns_names: ["bao-1.example.test"],
-                                    ip_ranges: ["10.0.0.0/24"]}} + policy)}
+    envs: {dev: ({sites: {loc: {
+                    trust_domain: "loc.example.test", piv_object: "5fc10e", transport: ca,
+                    transport_names: {dns_names: ["bao-1.example.test"],
+                                      ip_ranges: ["10.0.0.0/24"]}}}} + policy)}
   }' > "$3/ceremony/tier0.json"
 jq -n --arg fpr "$(printf '%040d' 1)" '
   {version: 1, env: "dev", site: "loc",

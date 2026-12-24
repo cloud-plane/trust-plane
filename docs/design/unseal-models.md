@@ -240,9 +240,9 @@ the node it is installed in.
   the node steals the HSM. Trilemma (2) is dropped exactly as in A; C does not
   achieve "no master secret on the node".
 - **Removable-device surface.** For unattended use the HSM must be **no-touch**
-  ([4.1](tier0/index.md)), so an attacker with physical access to the USB port can
-  drive it — bus probing, tampering, or substitution with an enrolled clone. A
-  soldered TPM is harder to remove or attack than a USB token, so C **adds** a
+  ([4.1](tier0/index.md)), so an attacker with physical access to the USB port
+  can drive it — bus probing, tampering, or substitution with an enrolled clone.
+  A soldered TPM is harder to remove or attack than a USB token, so C **adds** a
   physical surface that A does not have.
 - **Supply chain and custody.** Every YubiHSM must be procured, authenticated
   (counterfeit risk), enrolled (analogous to EK verification,
@@ -302,8 +302,8 @@ releases the key automatically.
 - **Not unattended (an availability–security tension).** Breaking goal 2 means
   every reboot, crash recovery or power event needs custodians on site. During
   an incident the pressure to restore service can drive rushed or weakened
-  ceremonies, and availability is simply lost until people arrive. Adopting D
-  as an operating mode means accepting exactly this tension (see Role below).
+  ceremonies, and availability is simply lost until people arrive. Adopting D as
+  an operating mode means accepting exactly this tension (see Role below).
 - **Runtime root (still uncontained).** Once a human has unsealed a node, its
   keyring is in memory exactly as under the automatic options; runtime root is
   fatal here too ([2.3](../trust-model/)).
@@ -322,12 +322,12 @@ secret: no (the shares are offline).
 `trust.tpmUnseal.enable = false` and run D as its primary model. The module
 boundary makes the two modes disjoint: with the flag off there is no sealed
 blob, no `openbao-unseal.service` and no PCR-14 lock; OpenBao boots sealed and
-stays sealed until operators submit M-of-N shares per node; and a re-sealed
-node (service restart, kernel update) unseals again in place — recovery is a
-ceremony, not a reboot. The cost is the trilemma's first property: no
-unattended reboot. Fleets running D therefore put every reboot — planned or
-automated — behind operators: automation that can reboot (rollouts, kernel
-updates) gates the reboot on an explicit operator ack
+stays sealed until operators submit M-of-N shares per node; and a re-sealed node
+(service restart, kernel update) unseals again in place — recovery is a
+ceremony, not a reboot. The cost is the trilemma's first property: no unattended
+reboot. Fleets running D therefore put every reboot — planned or automated —
+behind operators: automation that can reboot (rollouts, kernel updates) gates
+the reboot on an explicit operator ack
 ([operator unseal](../development/operator-unseal.md)).
 
 **In practice — distributed operator unseal.** Running option D with M
@@ -389,7 +389,7 @@ plainly in [4.2](../building/) and mitigated, not eliminated, by:
 Options B and C each drop a different trilemma property (network dependency, or
 remain a local anchor with more hardware), and option D is supported as an
 opt-in operating mode for sites that accept the loss of unattended reboot
-([10](../decisions/)), while remaining the recovery baseline for everyone
-else. A site moving off option A needs exactly that recorded decision, and it
-changes the recovery and escrow model described in
-[4.2](../building/) and [7.4](../administration/).
+([10](../decisions/)), while remaining the recovery baseline for everyone else.
+A site moving off option A needs exactly that recorded decision, and it changes
+the recovery and escrow model described in [4.2](../building/) and
+[7.4](../administration/).

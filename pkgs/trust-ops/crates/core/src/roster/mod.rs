@@ -58,6 +58,89 @@ impl std::str::FromStr for Env {
     }
 }
 
+/// The longest site name.
+pub const MAX_SITE_NAME: usize = 24;
+
+/// The longest common name a certificate may carry (RFC 5280 `ub-common-name`).
+pub const MAX_COMMON_NAME: usize = 64;
+
+/// The common name of a site's `pki-spire` intermediate: what `trust-ops bao
+/// csr` asks for and `trust-ops-tier0 ca sign` expects (design 13.6).
+#[must_use]
+pub fn pki_spire_cn(root_of_trust: &str, env: Env, site: &str) -> String {
+    format!("{root_of_trust} {}-{site}-pki-spire CA", env.name())
+}
+
+/// The name of a site inside its env: a DNS label. It becomes part of CA
+/// labels, directory names and certificate subjects. Held in place, so that
+/// what names a CA stays a plain value.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SiteName {
+    // zero padded, before the length, so the derived order is the string order
+    bytes: [u8; MAX_SITE_NAME],
+    len: u8,
+}
+
+impl SiteName {
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        // ASCII: checked when it was made
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl std::str::FromStr for SiteName {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let letters = s
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if s.is_empty()
+            || s.len() > MAX_SITE_NAME
+            || !letters
+            || s.starts_with('-')
+            || s.ends_with('-')
+        {
+            return Err(format!(
+                "site name `{s}`: 1 to {MAX_SITE_NAME} of a-z 0-9 -, not starting or ending with '-'"
+            ));
+        }
+        let mut bytes = [0; MAX_SITE_NAME];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        let len = u8::try_from(s.len()).map_err(|e| e.to_string())?;
+        Ok(Self { bytes, len })
+    }
+}
+
+impl TryFrom<String> for SiteName {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl From<SiteName> for String {
+    fn from(s: SiteName) -> Self {
+        s.as_str().to_owned()
+    }
+}
+
+impl std::fmt::Display for SiteName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::fmt::Debug for SiteName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.as_str())
+    }
+}
+
 /// Minimum threshold for any offline CA (no pair collusion). The test-only
 /// `dev` feature lowers it to 1.
 pub const MIN_CA_THRESHOLD: u8 = if cfg!(feature = "dev") { 1 } else { 3 };

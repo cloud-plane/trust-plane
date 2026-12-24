@@ -1,5 +1,5 @@
 ---
-title: "Root of Trust: Identity Perimeter (keystone-rs)"
+title: "Root of Trust: Identity Perimeter (IAM)"
 linkTitle: "Identity Perimeter"
 weight: 4
 ---
@@ -7,16 +7,16 @@ weight: 4
 Part of the [Root of Trust](../) design. Section numbers are global across the
 parts of this design.
 
-## 5. Identity perimeter: keystone-rs
+## 5. Identity perimeter: IAM
 
 ### 5.1 KEK and the Raft DEK
 
-keystone-rs generates a 256-bit DEK per cluster, holds it in process memory and
+IAM generates a 256-bit DEK per cluster, holds it in process memory and
 HKDF-derives the log, state, backup and audit keys. The KEK only **wraps and
 unwraps that DEK** (`KekProvider::wrap_dek`/`unwrap_dek`). There is **no
-per-record KMS call**. keystone-rs does hold key material at runtime; this
-design does not claim it is keyless. `KekProvider` is **synchronous** and has
-`env` (dev only), `pkcs11` and `tpm` implementations.
+per-record KMS call**. IAM does hold key material at runtime; this design does
+not claim it is keyless. `KekProvider` is **synchronous** and has `env` (dev
+only), `pkcs11` and `tpm` implementations.
 
 Required new work:
 
@@ -46,14 +46,14 @@ Required new work:
    Transit. Required for phase 2 (5.3). Optional: PCR/policy binding in
    `storage-crypto-tpm`.
 
-### 5.2 Other keystone-rs integration
+### 5.2 Other IAM integration
 
 - **Raft peer mTLS** uses SPIFFE (`SpiffeListener`, trusted domains, `svid_path`
   pin). No OpenBao involvement.
-- **Legacy SQL:** dedicated database cluster (any engine keystone-rs supports),
-  mTLS via the existing `spiffe_managed` database configuration, DB role bound
-  to the keystone-rs SPIFFE ID; unreachable from SPIRE's database segment.
-  Rotation is bounded by file write plus reconnect detection, not per handshake.
+- **Legacy SQL:** dedicated database cluster (any engine IAM supports), mTLS via
+  the existing `spiffe_managed` database configuration, DB role bound to the IAM
+  SPIFFE ID; unreachable from SPIRE's database segment. Rotation is bounded by
+  file write plus reconnect detection, not per handshake.
 - **Tokens and application keys:** Fernet/JWS keys stay with `key-repository`
   and `jwt-crypto`; moving them under Transit is a separate ADR.
 

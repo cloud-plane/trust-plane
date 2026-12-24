@@ -98,22 +98,22 @@ def holders: [.[] | {name}];
   root_of_trust: "trust-lab",
   custodians: [.[] | {name, card_serial, fingerprint, public_key_armor}],
   root: {threshold: 2, holders: holders, card_policy: {touch: "on", min_pin_retries: 3}},
-  envs: {dev: {
+  envs: {dev: {sites: {lab: {
+    trust_domain: $domain,
+    piv_object: "5fc10e",
     transport: {threshold: 2, holders: holders},
     transport_names: {
       dns_names: ["trust-node-01", "trust-node-02", "trust-node-03"],
       ip_ranges: ["192.168.122.11/32", "192.168.122.12/32", "192.168.122.13/32"]
-    },
-    intermediates: {
-      "pki-infra": {dns_names: ["trust-node-01", "trust-node-02", "trust-node-03", "spire-server"]},
-      "pki-spire": {trust_domain: $domain}
     }
-  }}
+  }}}}
 }' $state/public/t0-{1,2,3}.json > $C/tier0.json
 pin=$(sha $C/tier0.json)
 ```
 
-`trust.example.org` is the lab nodes' `trust.domain`.
+`trust.example.org` is the lab nodes' `trust.domain`, and `lab` the site of
+their Tier 1 roster. The shares of the site's transport CA go to the card object
+`piv_object` names.
 
 The **pin** is the manifest's hash. Every command below takes it and refuses a
 manifest that changed. In production each custodian compares it with the signed
@@ -166,9 +166,9 @@ without reading it out.
 ### Create the transport CA
 
 ```bash
-lab/card run trust-ops-tier0 ca init --ca transport --env dev --degraded $first \
+lab/card run trust-ops-tier0 ca init --ca transport --env dev --site lab --degraded $first \
   --ceremony-dir $C --manifest-sha256 $pin --actor officer
-ls $C/ca/dev-transport
+ls $C/ca/dev-lab-transport
 ```
 
 It has a record and a request, `ca.csr.pem`, but no certificate.
@@ -178,11 +178,11 @@ It has a record and a request, `ca.csr.pem`, but no certificate.
 A **ticket** authorises exactly one certificate and names the request by hash:
 
 ```bash
-csr=$C/ca/dev-transport/ca.csr.pem
+csr=$C/ca/dev-lab-transport/ca.csr.pem
 openssl req -in $csr -noout -subject
 jq -n --arg h $(sha $csr) '{
   id: "transport-ca", ca: "root", env: "dev", csr_sha256: $h, profile: "sub-ca",
-  subject_cn: "trust-lab dev-transport CA", san: [], ttl_days: 365, for_ca: "dev-transport"
+  subject_cn: "trust-lab dev-lab-transport CA", san: [], ttl_days: 365, for_ca: "dev-lab-transport"
 }' > $T/transport-ca.json
 cat $T/transport-ca.json
 
@@ -199,8 +199,8 @@ the certificate with the ticket and request that led to it.
 ## Check
 
 ```bash
-openssl verify -CAfile $C/ca/root/ca.crt.pem $C/ca/dev-transport/ca.crt.pem
-openssl x509 -in $C/ca/dev-transport/ca.crt.pem -noout -text | grep -A8 'Name Constraints'
+openssl verify -CAfile $C/ca/root/ca.crt.pem $C/ca/dev-lab-transport/ca.crt.pem
+openssl x509 -in $C/ca/dev-lab-transport/ca.crt.pem -noout -text | grep -A8 'Name Constraints'
 trust-ops-tier0 verify $first --ceremony-dir $C --manifest-sha256 $pin
 ```
 
@@ -214,7 +214,7 @@ trust-ops-tier0 verify $first --ceremony-dir $C --manifest-sha256 $pin
 `$C` is all public: records, certificates, audit log. The key shares are only on
 the cards.
 
-The same `ca sign` later signs each node's certificates (`--ca transport`) and
+The same `ca sign` later signs each node's certificates (`--ca transport --site lab`) and
 OpenBao's intermediates (`--ca root`), on [the next page](tier1-init.md).
 
 ## Break it
@@ -232,11 +232,11 @@ cp $D/tier0.json.ok $C/tier0.json
 # a ticket for another request than the one handed over
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
   -keyout $D/drill.key -subj /CN=trust-node-01 -out $D/drill.csr
-jq -n --arg h $(sha $C/ca/dev-transport/ca.csr.pem) '{
-  id: "drill", ca: "dev-transport", env: "dev", csr_sha256: $h, profile: "node",
+jq -n --arg h $(sha $C/ca/dev-lab-transport/ca.csr.pem) '{
+  id: "drill", ca: "dev-lab-transport", env: "dev", csr_sha256: $h, profile: "node",
   subject_cn: "trust-node-01", san: ["trust-node-01"], ttl_days: 30
 }' > $T/drill.json
-lab/card run trust-ops-tier0 ca sign --ca transport --env dev --degraded $first \
+lab/card run trust-ops-tier0 ca sign --ca transport --env dev --site lab --degraded $first \
   --csr $D/drill.csr --ticket $T/drill.json \
   --ceremony-dir $C --manifest-sha256 $pin --actor officer
 rm $T/drill.json

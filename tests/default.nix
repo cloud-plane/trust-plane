@@ -30,6 +30,12 @@ in
   # SPIRE datastore: etcd and Patroni, failover under SPIRE (design 8.4).
   spire-db = import ./spire-db.nix args;
 
+  # The Tier 1 profile from empty nodes to SPIRE, as the operator runs it.
+  tier1-cluster = import ./tier1-cluster.nix args;
+
+  # Two sites with their own trust domains, federated (design 13).
+  spire-federation = import ./spire-federation.nix args;
+
   # Operator-driven unseal (design 11 D): sealed boot, threshold, and
   # re-seal/re-unseal in place without a reboot.
   manual-unseal = import ./manual-unseal.nix args;
@@ -50,6 +56,9 @@ in
   openbao-operator-option = import ./openbao-operator-option.nix args;
   bao-config = import ./bao-config.nix args;
   operator-trust = import ./operator-trust.nix args;
+
+  # The trust anchors of the Tier 1 profile (design 13.5). Evaluation only.
+  tier1-anchors = import ./tier1-anchors.nix args;
 
   # `lib.mkInventory` (design 12.5): the roster derived from the fleet, accepted
   # by `trust-ops roster validate` and by `mkOperatorTrust`. Host-side, no VM.
@@ -86,4 +95,8 @@ in
 
   # The dev lab's one-file virtual cards (lab/card) on the hardware path.
   lab-card = import ./lab-card.nix args;
+
+  # Day-2 unseal: each share decrypted on its operator's virtual card and fed
+  # to a real OpenBao (design 10, 12.7).
+  card-unseal = import ./card-unseal.nix args;
 }

@@ -5,9 +5,9 @@ weight: 12
 ---
 
 Rebooting, renewing certificates, rotating Secure Boot keys and replacing a node
-of a running cluster,
-for a site on the manual unseal model (`trust.tpmUnseal.enable = false`). The
-[lab](lab/index.md) rehearses each with one command.
+of a running cluster, for a site on the manual unseal model
+(`trust.tpmUnseal.enable = false`). The [lab](lab/index.md) rehearses each with
+one command.
 
 ## One node at a time
 
@@ -100,8 +100,8 @@ For a node whose hardware is lost. The other two must be unsealed.
 
 1. If the lost node is the one the others join (`bootstrapNode`, the first by
    name unless set), set `bootstrapNode` to a surviving node in the site flake.
-   A node built with no peers boots ready to be initialised as a second
-   cluster instead of joining. The survivors need no restart.
+   A node built with no peers boots ready to be initialised as a second cluster
+   instead of joining. The survivors need no restart.
 2. Remove the old member from both clusters, on a survivor. The `bao` command
    needs the token of an admin declared as `operator`, from
    `trust-ops bao login`
@@ -113,8 +113,8 @@ For a node whose hardware is lost. The other two must be unsealed.
    etcdctl member remove <id>
    ```
 
-3. Install the replacement as [a new node](../consuming/) with the same name
-   and address: Secure Boot keys, TPM enrolment, transport certificates.
+3. Install the replacement as [a new node](../consuming/) with the same name and
+   address: Secure Boot keys, TPM enrolment, transport certificates.
 4. Unseal it. It joins Raft and receives the data.
 5. Add it to etcd on a survivor, and tell the new node to join rather than
    bootstrap. The drop-in is only needed until etcd has its data:

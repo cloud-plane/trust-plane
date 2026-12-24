@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::ca::key::CaKey;
-use trust_ops_core::roster::tier0::NO_CA_NAMES;
+use trust_ops_core::roster::SiteName;
+use trust_ops_core::roster::tier0::{self, NO_CA_NAMES};
 
 fn root_cert(key: &CaKey, cn: &str) -> Vec<u8> {
     x509::self_signed_root(
@@ -83,7 +84,15 @@ fn the_root_certificate_must_carry_the_name_and_sign_itself() {
         .err()
         .unwrap();
     assert!(err.contains("not CN=other Root CA"), "{err}");
-    assert!(check_ca_cert(&der, &NO_CA_NAMES, "example", CaKind::Transport(Env::Dev)).is_err());
+    assert!(
+        check_ca_cert(
+            &der,
+            &NO_CA_NAMES,
+            "example",
+            CaKind::Transport(Env::Dev, name("a"))
+        )
+        .is_err()
+    );
     // a root whose signature does not verify: flip the last signature byte
     let mut bad = der.clone();
     *bad.last_mut().unwrap() ^= 1;
@@ -135,19 +144,128 @@ fn a_sub_ca_certificate_must_carry_its_own_name() {
         )
         .unwrap()
     };
-    let der = issue("example dev-transport CA");
-    assert!(check_ca_cert(&der, &NO_CA_NAMES, "example", CaKind::Transport(Env::Dev)).is_ok());
-    let err = check_ca_cert(&der, &NO_CA_NAMES, "example", CaKind::Transport(Env::Stage))
-        .err()
-        .unwrap();
-    assert!(err.contains("not CN=example stage-transport CA"), "{err}");
+    let der = issue("example dev-a-transport CA");
+    assert!(
+        check_ca_cert(
+            &der,
+            &NO_CA_NAMES,
+            "example",
+            CaKind::Transport(Env::Dev, name("a"))
+        )
+        .is_ok()
+    );
+    let err = check_ca_cert(
+        &der,
+        &NO_CA_NAMES,
+        "example",
+        CaKind::Transport(Env::Stage, name("a")),
+    )
+    .err()
+    .unwrap();
+    assert!(err.contains("not CN=example stage-a-transport CA"), "{err}");
     let err = check_ca_cert(
         &issue("someone else"),
         &NO_CA_NAMES,
         "example",
-        CaKind::Transport(Env::Dev),
+        CaKind::Transport(Env::Dev, name("a")),
     )
     .err()
     .unwrap();
     assert!(err.contains("subject"), "{err}");
+}
+
+/// Two sites in one env, each with its own transport CA and trust domain.
+fn two_sites() -> Tier0Manifest {
+    let custodians = serde_json::json!([{ "name": "h1", "card_serial": "T1-1",
+        "fingerprint": "0000000000000000000000000000000000000001", "public_key_armor": "armor" }]);
+    let ca = serde_json::json!({ "threshold": 1, "holders": [{ "name": "h1" }] });
+    let site = |domain: &str, object: &str, node: &str| {
+        serde_json::json!({ "trust_domain": domain, "piv_object": object, "transport": ca,
+                            "transport_names": { "dns_names": [node] } })
+    };
+    tier0::parse(
+        &serde_json::json!({
+            "root_of_trust": "example", "custodians": custodians, "root": ca,
+            "envs": { "dev": { "sites": {
+                "site-a": site("site-a.dev.test", "5fc10e", "bao.site-a.test"),
+                "site-b": site("site-b.dev.test", "5fc10f", "bao.site-b.test"),
+            } } }
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+fn name(s: &str) -> SiteName {
+    s.parse().unwrap()
+}
+
+/// A root ticket for `cn`, with the fields in `more`, and its request.
+fn root_ticket(t0: &Tier0Manifest, cn: &str, more: serde_json::Value) -> (Ticket, String) {
+    let key = CaKey::generate().unwrap();
+    let csr = x509::pem(
+        "CERTIFICATE REQUEST",
+        &x509::csr(&key, &t0.ca_names, cn).unwrap(),
+    );
+    let mut ticket = serde_json::json!({
+        "id": "t-1", "ca": "root", "env": "dev", "subject_cn": cn, "ttl_days": 30,
+        "csr_sha256": Sha256Hex::of(csr.as_bytes()).as_str(),
+    });
+    for (k, v) in more.as_object().unwrap() {
+        ticket[k] = v.clone();
+    }
+    (Ticket::parse(&ticket.to_string()).unwrap(), csr)
+}
+
+fn root_plan(cn: &str, more: serde_json::Value) -> Result<Plan, String> {
+    let t0 = two_sites();
+    let (ticket, csr) = root_ticket(&t0, cn, more);
+    plan(&t0, CaKind::Root, None, &ticket, &csr)
+}
+
+#[test]
+fn an_intermediate_is_for_one_site_and_limited_to_its_trust_domain() {
+    let more = serde_json::json!({ "profile": "bao-intermediate", "site": "site-b" });
+    let plan = root_plan("example dev-site-b-pki-spire CA", more.clone()).unwrap();
+    assert_eq!(
+        plan.spec,
+        Spec::BaoIntermediate(Constraints::Spire("site-b.dev.test".into()))
+    );
+    // the name of one site with the limits of another
+    let err = root_plan("example dev-site-a-pki-spire CA", more).unwrap_err();
+    assert!(err.contains("dev-site-b-pki-spire CA"), "{err}");
+}
+
+#[test]
+fn an_intermediate_ticket_names_a_site_of_the_manifest() {
+    for more in [
+        serde_json::json!({ "profile": "bao-intermediate" }),
+        serde_json::json!({ "profile": "bao-intermediate", "site": "site-c" }),
+    ] {
+        let err = root_plan("example dev-site-a-pki-spire CA", more).unwrap_err();
+        assert!(err.contains("site"), "{err}");
+    }
+    // nothing else takes one: the CA a sub-CA ticket is for names its site
+    let more = serde_json::json!({
+        "profile": "sub-ca", "for_ca": "dev-site-a-transport", "site": "site-a"
+    });
+    let err = root_plan("example dev-site-a-transport CA", more).unwrap_err();
+    assert!(err.contains("does not take site"), "{err}");
+}
+
+#[test]
+fn a_transport_ca_gets_the_names_of_its_own_site() {
+    let more = serde_json::json!({ "profile": "sub-ca", "for_ca": "dev-site-b-transport" });
+    let plan = root_plan("example dev-site-b-transport CA", more).unwrap();
+    assert_eq!(
+        plan.for_ca,
+        Some(CaKind::Transport(Env::Dev, name("site-b")))
+    );
+    assert_eq!(
+        plan.spec,
+        Spec::SubCa(Constraints::Transport(
+            vec!["bao.site-b.test".into()],
+            vec![]
+        ))
+    );
 }

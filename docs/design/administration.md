@@ -20,9 +20,9 @@ parts of this design.
    Transit key lifecycle, audit configuration, auth methods, seal key material,
    the PCR-policy signing key, admin-domain role assignments.
 4. **Logs leave the box and the admin domain.**
-5. **Admin access must not depend on what it administers**, nor on keystone-rs,
-   except for cloud admins who use the Keystone API itself. Break-glass works
-   with every other service down.
+5. **Admin access must not depend on what it administers**, nor on IAM, except
+   for cloud admins who use the Keystone API itself. Break-glass works with
+   every other service down.
 6. **Separation of duties** between operating, approving, auditing and custody.
 
 ### 7.2 Roles
@@ -56,20 +56,21 @@ its compensating control (extra review, logging alert) in the change system.
   NixOS configuration (so access changes are reviewed commits). SSH does not
   depend on OpenBao. Root login and passwords disabled.
 - **OpenBao:** per-person **cert auth** with a client certificate self-signed on
-  the card (1 year) and pinned in the roster, key generated in PIV slot 9a (touch
-  and PIN `ALWAYS`, on-card attestation recorded); one entity per person, CN is
-  the person id. The same certificate is the mTLS identity on the optional
+  the card (1 year) and pinned in the roster, key generated in PIV slot 9a
+  (touch and PIN `ALWAYS`, on-card attestation recorded); one entity per person,
+  CN is the person id. The same certificate is the mTLS identity on the optional
   operator listener while OpenBao is sealed (design 12.9); an offline admin CA
-  that signs these certificates instead is the documented next hardening. OIDC against keystone-rs and userpass/TOTP
-  are not used for admin roles. Tokens live <= 1 hour (max 4), are never
-  persisted (token helper off), and are re-issued by fresh certificate login.
+  that signs these certificates instead is the documented next hardening. OIDC
+  against IAM and userpass/TOTP are not used for admin roles. Tokens live <= 1
+  hour (max 4), are never persisted (token helper off), and are re-issued by
+  fresh certificate login.
 - **Policies by role** through groups (`bao-operator-ro`, `bao-admin-transit`,
   `bao-admin-pki`, `bao-admin-auth`, `bao-security-officer`, `bao-auditor`,
   `bao-issue-operator-cert`); nobody holds all; no human policy has `sudo` on
-  `sys/` paths that change trust.
-  *Current state:* identity groups name entity ids that exist only after a
-  first login, so `lib.mkBaoConfig` attaches policies to the certificate logins,
-  and has `bao-verify`, `bao-operator`, `bao-ci` and `bao-emergency` only.
+  `sys/` paths that change trust. _Current state:_ identity groups name entity
+  ids that exist only after a first login, so `lib.mkBaoConfig` attaches
+  policies to the certificate logins, and has `bao-verify`, `bao-operator`,
+  `bao-ci` and `bao-emergency` only.
 - **Service identities** (CI, per-node OpenBao Agent, SPIRE upstream authority):
   cert auth, narrow policies, short-lived tokens, no human-readable credentials.
 - **Joiner/mover/leaver:** access by reviewed commit plus ticket; offboarding
@@ -95,7 +96,7 @@ its compensating control (extra review, logging alert) in the change system.
   repository by a normal reviewed pull request within 24 hours, and the drift
   job (7.5) stays red until that is done.
 - **Host break-glass** (dual-control retrieval of emergency access) also covers
-  the keystone-rs quorum-bypass path (7.6).
+  the IAM quorum-bypass path (7.6).
 
 ### 7.5 Two-person control and change flow
 
@@ -106,11 +107,10 @@ its compensating control (extra review, logging alert) in the change system.
   The only exception is the sealed emergency identity (7.4).
   Vault-Enterprise-style control groups are not assumed in OpenBao
   ([item A6](../assumptions/)). A scheduled job diffs live configuration against
-  the repository and alerts on drift.
-  *Current state:* an operator applies the merged repository with the `ci`
-  login; nothing enforces the approvals, and no job diffs on a schedule. Who may
-  hold that login is undecided. Nodes are to pull and apply their own system
-  configuration instead of being pushed to.
+  the repository and alerts on drift. _Current state:_ an operator applies the
+  merged repository with the `ci` login; nothing enforces the approvals, and no
+  job diffs on a schedule. Who may hold that login is undecided. Nodes are to
+  pull and apply their own system configuration instead of being pushed to.
 - **Deployment** (colmena) runs from a dedicated CI runner in the Tier 1 admin
   network: protected `main`, signed commits, two approvals, CI builds and signs
   the closure; deploy credentials are short-lived and held by the runner. A new
@@ -125,9 +125,9 @@ its compensating control (extra review, logging alert) in the change system.
   backup lives in the escrow set. Suspected compromise triggers revocation of
   the key epoch and a rekey of U ([8.3](../resilience/)).
 - **Cross-perimeter requests** (rule [2.2.6](../trust-model/)): new OpenBao
-  roles, SPIRE entries or Transit keys for keystone-rs or the KMS are pull
-  requests against the trust-plane repository, approved by the trust-plane
-  security officer.
+  roles, SPIRE entries or Transit keys for IAM or the KMS are pull requests
+  against the trust-plane repository, approved by the trust-plane security
+  officer.
 - **SPIRE** registration entries are code, applied by CI; the admin API is on a
   local socket; manual entries are break-glass and alert.
 
@@ -141,8 +141,8 @@ root. `sudo` is allowlisted by role with I/O logging; sessions are recorded
 (`auditd` + `tlog` or equivalent) and shipped off-box. PostgreSQL has named DBA
 accounts with cert auth, superuser only through break-glass, `pgaudit` on DDL
 and role changes. etcd and Patroni use per-person admin certs (the roster's
-pinned operator certificates, or admin-CA certificates under that hardening),
-no shared root credentials.
+pinned operator certificates, or admin-CA certificates under that hardening), no
+shared root credentials.
 
 #### Identity perimeter
 
@@ -187,7 +187,7 @@ no shared root credentials.
 - _Releases:_ built by CI from a tagged commit with `cargo-deny` and `cargo-vet`
   passing, SBOM produced, artifacts and images signed, promotion needs two
   approvals, the deployed digest is audited, rollback uses the prior signed
-  release. Key-handling changes also update the keystone-rs crypto inventory.
+  release. Key-handling changes also update the IAM crypto inventory.
 
 **KMS perimeter.** Same pattern with its own operator/deployer roles, its own
 admin certificates, its own audit stream; destructive key operations are
@@ -209,13 +209,12 @@ recovery material escrowed separately from the root's.
 - **Services:** SPIRE server and registration changes, `pgaudit`, Patroni and
   etcd authentication and membership events, CI/deploy logs, ceremony
   transcripts.
-- **keystone-rs:** CADF events: authentication, role and mapping changes, admin
-  actions, revocations, management RPCs and dual-control events (both
-  identities), quarantine, emergency rotation, local-store reconciliation,
-  signing-key rotations. Legacy SQL DDL and role audit.
-- Streams are separate per perimeter; OpenBao entries for keystone-rs roles
-  (Transit calls) live in the trust-plane stream and are correlated by request
-  id.
+- **IAM:** CADF events: authentication, role and mapping changes, admin actions,
+  revocations, management RPCs and dual-control events (both identities),
+  quarantine, emergency rotation, local-store reconciliation, signing-key
+  rotations. Legacy SQL DDL and role audit.
+- Streams are separate per perimeter; OpenBao entries for IAM roles (Transit
+  calls) live in the trust-plane stream and are correlated by request id.
 
 **Transport and storage:** forwarders write to an **append-only, write-once
 store** in a separate admin domain; Tier 1 and Tier 2 admins cannot delete or

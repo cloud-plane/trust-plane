@@ -81,13 +81,13 @@ prompts for the management key of each card it writes to, naming its holder.
 Then the transport CA, its ticket and the signature:
 
 ```bash
-trust-ops-tier0 ca init --ca transport --env dev \
+trust-ops-tier0 ca init --ca transport --env dev --site lab \
   --ceremony-dir $C --manifest-sha256 $pin --actor officer
 
-csr=$C/ca/dev-transport/ca.csr.pem
+csr=$C/ca/dev-lab-transport/ca.csr.pem
 jq -n --arg h $(sha256sum $csr | cut -d' ' -f1) '{
   id: "transport-ca", ca: "root", env: "dev", csr_sha256: $h, profile: "sub-ca",
-  subject_cn: "trust-lab dev-transport CA", san: [], ttl_days: 365, for_ca: "dev-transport"
+  subject_cn: "trust-lab dev-lab-transport CA", san: [], ttl_days: 365, for_ca: "dev-lab-transport"
 }' > ~/t0/transport-ca.json
 
 card remove
@@ -110,7 +110,7 @@ virtual one answers itself.
 ## Check
 
 ```bash
-openssl verify -CAfile $C/ca/root/ca.crt.pem $C/ca/dev-transport/ca.crt.pem
+openssl verify -CAfile $C/ca/root/ca.crt.pem $C/ca/dev-lab-transport/ca.crt.pem
 trust-ops-tier0 verify --ceremony-dir $C --manifest-sha256 $pin
 ```
 

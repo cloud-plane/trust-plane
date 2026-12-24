@@ -53,7 +53,10 @@ fn prod_ca(t0: &Tier0Manifest, scope: Scope<'_>) -> Option<CaKind> {
                 .filter(|(ca, _)| matches!(ca.env(), None | Some(Env::Prod)))
                 .find(|(ca, record)| {
                     record.holders.iter().any(|h| {
-                        &h.name == holder && h.piv_object_for(*ca).eq_ignore_ascii_case(object)
+                        &h.name == holder
+                            && t0
+                                .holder_object(h, *ca)
+                                .is_some_and(|o| o.eq_ignore_ascii_case(object))
                     })
                 })
                 .map(|(ca, _)| ca)

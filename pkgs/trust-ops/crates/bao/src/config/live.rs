@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use super::compare::differences;
-use super::{Api, Declared, Finding, State, list};
+use super::{Api, CA_MOUNTS, Declared, Finding, State, list};
 use crate::BaoError;
 
 /// The `default` policy as OpenBao ships it.
@@ -229,7 +229,11 @@ impl Run<'_> {
             } else {
                 State::Missing
             };
-            let command = format!("trust-ops bao import-signed --mount {mount} chain.pem");
+            let command = if CA_MOUNTS.contains(&mount) {
+                format!("trust-ops bao generate-ca --mount {mount}")
+            } else {
+                format!("trust-ops bao import-signed --mount {mount} cert.crt.pem")
+            };
             self.declared(format!("{mount}/issuers"), state, command);
         }
         self.issuer_config(mount, intermediate.as_deref())?;

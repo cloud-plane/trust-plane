@@ -501,3 +501,23 @@ fn the_signature_algorithm_must_match_the_signature_and_be_offered() {
         .to_string();
     assert!(err.contains("not ECDSA with SHA-256"), "{err}");
 }
+
+/// `rustls-webpki` refuses every SVID under a URI name constraint, so
+/// `pki-spire` carries only the DNS one (design 13.2).
+#[test]
+fn pki_spire_is_limited_by_dns_name_and_by_no_uri() {
+    let c = Constraints::Spire("site-a.dev.test".into())
+        .name_constraints()
+        .unwrap();
+    let permitted = c.permitted_subtrees.unwrap();
+    assert!(
+        permitted
+            .iter()
+            .any(|t| matches!(&t.base, GeneralName::DnsName(n) if n.as_str() == "site-a.dev.test"))
+    );
+    assert!(
+        !permitted
+            .iter()
+            .any(|t| matches!(t.base, GeneralName::UniformResourceIdentifier(_)))
+    );
+}

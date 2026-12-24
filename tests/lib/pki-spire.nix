@@ -30,8 +30,8 @@
           "openssl x509 -req -in /root/int.csr -CA ${pki}/root.pem -CAkey ${pki}/root.key"
           " -set_serial 1001 -sha384 -days 365 -extfile /root/int.ext -out /root/int.pem"
       )
-      node.succeed("cat /root/int.pem ${pki}/root.pem > /root/int.chain.pem")
-      bao("write pki-spire/intermediate/set-signed certificate=@/root/int.chain.pem")
+      # without the root: the trust bundle ends at this certificate (design 13.2)
+      bao("write pki-spire/intermediate/set-signed certificate=@/root/int.pem")
       node.succeed(
           "printf 'path \"pki-spire/root/sign-intermediate\" { capabilities = [\"update\"] }'"
           " > /root/spire.hcl"

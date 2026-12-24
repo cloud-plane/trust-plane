@@ -21,8 +21,7 @@ weight: 6
 
 1. Add the name and address to `addresses` in `hosts/default.nix` (the address
    also feeds `trust.spireDb.nodes`). Downstream repositories add it to the
-   `nodes` of their `lib.mkFleet` call instead; see
-   [Consuming](../consuming/).
+   `nodes` of their `lib.mkFleet` call instead; see [Consuming](../consuming/).
 2. Replace `hosts/hardware-placeholder.nix` usage with the machine's generated
    hardware config (keep `mkDefault` so the placeholder keeps working for new
    machines).
@@ -38,7 +37,8 @@ weight: 6
 - Secrets: nothing secret in the repo or in sops-nix; ceremony material and TLS
   material live in host paths under `/var/lib/trust` (see design 4.1). The
   `alice`/`bob` accounts and `10.0.0.11-13` addresses in
-  `hosts/site-placeholder.nix` / `hosts/default.nix` are placeholders to replace.
-- Code comments cite design sections by number (for example "design 4.3");
-  keep them accurate when renumbering. The docs lint enforces it.
+  `hosts/site-placeholder.nix` / `hosts/default.nix` are placeholders to
+  replace.
+- Code comments cite design sections by number (for example "design 4.3"); keep
+  them accurate when renumbering. The docs lint enforces it.
 - `result`/`result-*` are gitignored build-output symlinks.

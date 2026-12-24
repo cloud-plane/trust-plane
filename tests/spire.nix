@@ -173,11 +173,16 @@ pkgs.testers.runNixOSTest {
               timeout=120,
           )
 
-      with subtest("the SVID chains through pki-spire to the offline root"):
+      with subtest("the SVID chains to pki-spire, where the trust bundle ends"):
           san = machine.succeed("openssl x509 -in /tmp/svid/svid.0.pem -noout -ext subjectAltName")
           assert "URI:spiffe://${domain}/workload" in san, san
+          # the site's own intermediate and not the offline root (design 13.2)
+          bundle = "/var/lib/spire-bootstrap/bundle.pem"
+          anchors = machine.succeed(f"openssl x509 -in {bundle} -noout -subject")
+          assert "test pki-spire" in anchors, anchors
+          assert machine.succeed(f"grep -c 'BEGIN CERTIFICATE' {bundle}").strip() == "1"
           machine.succeed(
-              "openssl verify -CAfile ${pki}/root.pem"
+              f"openssl verify -partial_chain -CAfile {bundle}"
               " -untrusted /tmp/svid/svid.0.pem /tmp/svid/svid.0.pem"
           )
           chain = machine.succeed(

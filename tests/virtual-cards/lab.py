@@ -16,15 +16,13 @@ CARD = [sys.executable, "-I", str(REPO / "lab" / "card")]
 CUSTODIANS = [f"t0-{i}" for i in range(1, 4)]
 SERIAL = {name: str(0xC0FFEE00 + i) for i, name in enumerate(CUSTODIANS, 1)}
 # the object the tool derives for each CA's share
-OBJECT = {"root": "5fc10d", "dev-transport": "5fc10e", "dev-admin": "5fc111", "stage-transport": "5fc10f"}
+# the site of the lab's manifest
+SITE = "lab"
+OBJECT = {"root": "5fc10d", "dev-lab-transport": "5fc10e", "dev-admin": "5fc111", "stage-lab-transport": "5fc10f"}
 HOOK = "TRUST_OPS_SIMULATED_ROOT_OK"
 
 CA_NAMES = {"organization": "Example Corp", "unit": "Platform Security", "country": "DE"}
 TRANSPORT_NAMES = {"dns_names": ["bao-1.example.test"], "ip_ranges": ["10.0.0.0/24"]}
-INTERMEDIATES = {
-    "pki-infra": {"dns_names": ["trust-node-01", "spire-server"]},
-    "pki-spire": {"trust_domain": "example.test"},
-}
 
 
 def holders():
@@ -37,12 +35,13 @@ def extend(manifest):
     dev = manifest["envs"]["dev"]
     # the ceremony machine's threshold is the shipped tool's floor; a dev build
     # takes less, and fewer cards make a faster run
-    for ca in (manifest["root"], dev["transport"]):
+    site = dev["sites"][SITE]
+    for ca in (manifest["root"], site["transport"]):
         ca["threshold"] = holders()["threshold"]
-    dev["transport_names"] = dict(TRANSPORT_NAMES)
-    dev["intermediates"] = dict(INTERMEDIATES)
+    site["transport_names"] = dict(TRANSPORT_NAMES)
     dev["admin"] = holders()
-    manifest["envs"]["stage"] = {"transport": holders()}
+    stage = {"trust_domain": "lab.stage.test", "piv_object": OBJECT["stage-lab-transport"], "transport": holders()}
+    manifest["envs"]["stage"] = {"sites": {SITE: stage}}
 
 
 def openssl(*args, cwd=None, check=True):
@@ -178,7 +177,7 @@ class Lab:
         """A ticket; by default the root signing the dev transport CA."""
         ticket = {
             "id": name, "ca": "root", "env": "dev", "csr_sha256": sha256(csr), "profile": "sub-ca",
-            "subject_cn": "trust-lab dev-transport CA", "san": [], "ttl_days": 365, "for_ca": "dev-transport",
+            "subject_cn": "trust-lab dev-lab-transport CA", "san": [], "ttl_days": 365, "for_ca": "dev-lab-transport",
         }  # fmt: skip
         ticket.update(fields)
         if ticket["profile"] != "sub-ca" and "for_ca" not in fields:
@@ -188,18 +187,19 @@ class Lab:
         return path
 
     def node_ticket(self, name, csr, **fields):
-        node = dict(ca="dev-transport", profile="node", subject_cn="bao-1",
+        node = dict(ca="dev-lab-transport", profile="node", subject_cn="bao-1",
                     san=["bao-1.example.test", "10.0.0.1"], ttl_days=90)  # fmt: skip
         return self.ticket(name, csr, **node | fields)
 
     def sign_args(self, ca, csr, ticket, env=None):
         args = ["ca", "sign", "--ca", ca, "--csr", csr, "--ticket", ticket]
         args += ["--env", env] if env else []
+        args += ["--site", SITE] if ca == "transport" else []
         return args
 
     @property
     def transport_csr(self):
-        return self.ceremony / "ca/dev-transport/ca.csr.pem"
+        return self.ceremony / "ca/dev-lab-transport/ca.csr.pem"
 
     def issued(self, ticket_id, name="cert.crt.pem"):
         return self.ceremony / "issued" / ticket_id / name

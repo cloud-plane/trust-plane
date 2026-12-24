@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The two halves of signing an intermediate at Tier 0 (design 4.1): a ceremony,
-//! not something a declaration can describe.
+//! The CA keys made inside OpenBao (design 4.1, 13.5): the two halves of
+//! signing an intermediate at Tier 0, and the self-signed datastore CAs. A
+//! ceremony, not something a declaration can describe.
 
 use serde_json::{Value, json};
 
@@ -13,6 +14,37 @@ use crate::BaoError;
 /// On a failed read.
 pub fn has_issuer(api: &dyn Api, mount: &str) -> Result<bool, BaoError> {
     Ok(!list(api, &format!("{mount}/issuers"))?.is_empty())
+}
+
+/// Lifetime of a CA of [`generate_ca`]: the longest the mounts allow.
+const CA_TTL: &str = "8760h";
+
+/// Generate the self-signed CA of `mount` inside OpenBao and return its
+/// certificate, for the site to pin (design 13.5).
+///
+/// # Errors
+/// If the mount has an issuer, or the write fails.
+pub fn generate_ca(api: &dyn Api, mount: &str, common_name: &str) -> Result<String, BaoError> {
+    if has_issuer(api, mount)? {
+        return Err(BaoError::Ceremony(format!("{mount} already has its CA")));
+    }
+    let body = json!({
+        "common_name": common_name,
+        "key_type": "ec",
+        "key_bits": 384,
+        "max_path_length": 0,
+        "ttl": CA_TTL,
+    });
+    let path = format!("{mount}/root/generate/internal");
+    api.call("POST", &path, Some(&body))?
+        .and_then(|d| {
+            d.get("certificate")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .ok_or_else(|| {
+            BaoError::Ceremony(format!("{path} returned no certificate; is it mounted?"))
+        })
 }
 
 /// The subject of an intermediate's request, as the Tier 0 tool expects it.
@@ -66,14 +98,17 @@ pub fn csr(api: &dyn Api, mount: &str, subject: &Subject<'_>) -> Result<String, 
         .ok_or_else(|| BaoError::Ceremony(format!("{path} returned no request; is it mounted?")))
 }
 
-/// Give `mount` the certificate chain Tier 0 issued.
+/// Give `mount` the certificate Tier 0 issued, without the root's: the site's
+/// SPIFFE trust bundle ends at the last certificate of this mount's chain
+/// (design 13.2).
 ///
 /// # Errors
-/// If the text is not a chain, the mount has an issuer, or the write fails.
-pub fn import_signed(api: &dyn Api, mount: &str, chain: &str) -> Result<(), BaoError> {
-    if chain.matches("-----BEGIN CERTIFICATE-----").count() < 2 {
+/// If the text is not one certificate, the mount has an issuer, or the write
+/// fails.
+pub fn import_signed(api: &dyn Api, mount: &str, certificate: &str) -> Result<(), BaoError> {
+    if certificate.matches("-----BEGIN CERTIFICATE-----").count() != 1 {
         return Err(BaoError::Ceremony(
-            "expected the chain file of the issuance: the intermediate, then the root".into(),
+            "expected the intermediate's certificate alone (cert.crt.pem), without the root".into(),
         ));
     }
     if has_issuer(api, mount)? {
@@ -84,7 +119,7 @@ pub fn import_signed(api: &dyn Api, mount: &str, chain: &str) -> Result<(), BaoE
     api.call(
         "POST",
         &format!("{mount}/intermediate/set-signed"),
-        Some(&json!({"certificate": chain})),
+        Some(&json!({"certificate": certificate})),
     )?
     .map(drop)
     .ok_or_else(|| BaoError::Ceremony(format!("{mount} is not mounted")))

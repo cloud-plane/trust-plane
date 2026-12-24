@@ -15,7 +15,11 @@ inserted() {
 
 remove() {
   local unit
-  for unit in $(inserted); do systemctl stop "$unit"; done
+  for unit in $(inserted); do
+    systemctl stop "$unit"
+    # pcscd polls the reader: a card swapped faster than that can go unnoticed
+    sleep 1
+  done
 }
 
 case ${1:-status} in

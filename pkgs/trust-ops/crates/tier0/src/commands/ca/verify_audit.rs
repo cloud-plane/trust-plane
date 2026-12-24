@@ -42,7 +42,8 @@ impl Ceremony {
     /// The root and the dev transport CA made, nothing signed.
     fn new(keys: &[TestKey]) -> Self {
         let s = setup_with(keys, |doc| {
-            doc["envs"]["dev"]["transport_names"] = json!({"dns_names": ["bao-1.example.test"]});
+            doc["envs"]["dev"]["sites"]["site-a"]["transport_names"] =
+                json!({"dns_names": ["bao-1.example.test"]});
         });
         let serials: Vec<String> = (1..=4).map(|i| format!("T0-{i}")).collect();
         let mut cards = MemCards::with(&serials);
@@ -69,6 +70,7 @@ impl Ceremony {
         // runs are ordered by their millisecond clock
         std::thread::sleep(std::time::Duration::from_millis(2));
         self.s.args.ca = ca;
+        self.s.args.site = (ca == Which::Transport).then(|| "site-a".parse().unwrap());
         init::execute(&self.s.args, &Fake::good(), &mut self.cards, NOW).unwrap();
     }
 
@@ -111,19 +113,22 @@ impl Ceremony {
         if ca != "root" {
             argv.extend(["--env", "dev"]);
         }
+        if ca == "transport" {
+            argv.extend(["--site", "site-a"]);
+        }
         let cli = SignCli::try_parse_from(argv).unwrap();
         sign::execute(&cli.args, &Fake::good(), &mut self.cards, NOW)
     }
 
     fn sign_transport_ca(&mut self, id: &str) {
-        let csr = self.dir().join("ca/dev-transport/ca.csr.pem");
+        let csr = self.dir().join("ca/dev-site-a-transport/ca.csr.pem");
         let hash = Sha256Hex::of(&fs::read(&csr).unwrap());
         self.sign(
             "root",
             &csr,
             json!({"id": id, "ca": "root", "env": "dev", "csr_sha256": hash.as_str(),
-                   "profile": "sub-ca", "subject_cn": "example dev-transport CA",
-                   "for_ca": "dev-transport", "san": [], "ttl_days": 30}),
+                   "profile": "sub-ca", "subject_cn": "example dev-site-a-transport CA",
+                   "for_ca": "dev-site-a-transport", "san": [], "ttl_days": 30}),
         );
     }
 
@@ -136,7 +141,7 @@ impl Ceremony {
         let path = self.dir().join("tier0.json");
         let mut doc: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        doc["envs"]["dev"]["transport_names"] = json!({"dns_names": names});
+        doc["envs"]["dev"]["sites"]["site-a"]["transport_names"] = json!({"dns_names": names});
         let text = doc.to_string();
         fs::write(&path, &text).unwrap();
         self.s.args.session.manifest_sha256 = Sha256Hex::of(text.as_bytes()).as_str().to_owned();
@@ -154,7 +159,7 @@ impl Ceremony {
         self.try_sign(
             "transport",
             &csr,
-            json!({"id": id, "ca": "dev-transport", "env": "dev",
+            json!({"id": id, "ca": "dev-site-a-transport", "env": "dev",
                    "csr_sha256": Sha256Hex::of(pem.as_bytes()).as_str(),
                    "profile": "node", "subject_cn": "bao-1",
                    "san": [san], "ttl_days": 30}),
@@ -257,13 +262,13 @@ fn a_sub_ca_certificate_the_audit_does_not_hold_is_refused() {
     fs::remove_dir_all(c.dir().join("issued")).unwrap();
     refused(
         &c.verify(None),
-        "ca/dev-transport/ca.crt.pem: no successful ca sign",
+        "ca/dev-site-a-transport/ca.crt.pem: no successful ca sign",
     );
 }
 
 #[test]
 fn a_ca_the_audit_made_and_the_tree_lacks_is_refused() {
-    for label in ["dev-transport", "root"] {
+    for label in ["dev-site-a-transport", "root"] {
         let c = Ceremony::new(&keys());
         fs::remove_dir_all(c.dir().join("ca").join(label)).unwrap();
         refused(&c.verify(None), &format!("ca/{label}/ is missing"));
@@ -274,7 +279,10 @@ fn a_ca_the_audit_made_and_the_tree_lacks_is_refused() {
 fn a_record_the_audit_did_not_make_is_refused() {
     let c = Ceremony::new(&keys());
     fs::remove_file(c.runs().pop().unwrap()).unwrap();
-    refused(&c.verify(None), "ca/dev-transport/: no successful ca init");
+    refused(
+        &c.verify(None),
+        "ca/dev-site-a-transport/: no successful ca init",
+    );
 }
 
 #[test]
@@ -294,7 +302,7 @@ fn a_ca_not_made_yet_is_a_note() {
     assert!(
         f.notes
             .iter()
-            .any(|n| n.contains("dev-transport is not made")),
+            .any(|n| n.contains("dev-site-a-transport is not made")),
         "{:?}",
         f.notes
     );
@@ -329,7 +337,11 @@ fn a_newest_run_cut_short_or_removed_shows_against_the_head() {
 #[test]
 fn a_replaced_ca_takes_its_old_issuances_with_it() {
     let mut c = signed(&keys());
-    for gone in ["ca/dev-transport", "issued/node-1", "issued/transport-ca"] {
+    for gone in [
+        "ca/dev-site-a-transport",
+        "issued/node-1",
+        "issued/transport-ca",
+    ] {
         fs::remove_dir_all(c.dir().join(gone)).unwrap();
     }
     c.s.args.replace = super::ReplaceArgs {
@@ -351,7 +363,7 @@ fn a_node_outside_its_cas_name_constraints_is_refused() {
     c.sign_transport_ca("transport-wide");
     c.try_sign_node("node-1", "other.example.test").unwrap();
     c.set_transport_names(&["bao-1.example.test"]);
-    fs::remove_file(c.dir().join("ca/dev-transport/ca.crt.pem")).unwrap();
+    fs::remove_file(c.dir().join("ca/dev-site-a-transport/ca.crt.pem")).unwrap();
     c.sign_transport_ca("transport-narrow");
     refused(&c.verify(None), "NameConstraint");
 }
@@ -383,7 +395,7 @@ fn a_chain_file_with_more_than_its_chain_is_refused() {
 fn an_earlier_sub_ca_certificate_put_back_is_refused() {
     let mut c = Ceremony::new(&keys());
     c.sign_transport_ca("transport-first");
-    let path = c.dir().join("ca/dev-transport/ca.crt.pem");
+    let path = c.dir().join("ca/dev-site-a-transport/ca.crt.pem");
     let first = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     // the narrowing: what was issued under the broader names goes too
@@ -392,10 +404,10 @@ fn an_earlier_sub_ca_certificate_put_back_is_refused() {
     c.sign_transport_ca("transport-second");
     accepted(&c.verify(None));
     fs::write(&path, first).unwrap();
-    refused(&c.verify(None), "ca/dev-transport/ca.crt.pem");
+    refused(&c.verify(None), "ca/dev-site-a-transport/ca.crt.pem");
     let before = fetched(&c);
     let err = c.try_sign_node("node-1", "bao-1.example.test").unwrap_err();
-    assert!(err.contains("ca/dev-transport/ca.crt.pem"), "{err}");
+    assert!(err.contains("ca/dev-site-a-transport/ca.crt.pem"), "{err}");
     assert_eq!(fetched(&c), before, "no card was asked for");
 }
 
@@ -415,7 +427,7 @@ fn a_subject_name_of_hex_digits_is_signed_and_logged() {
     c.try_sign(
         "transport",
         &csr,
-        json!({"id": "machine", "ca": "dev-transport", "env": "dev",
+        json!({"id": "machine", "ca": "dev-site-a-transport", "env": "dev",
                "csr_sha256": Sha256Hex::of(pem.as_bytes()).as_str(),
                "profile": "node", "subject_cn": cn,
                "san": ["bao-1.example.test"], "ttl_days": 30}),
@@ -436,14 +448,14 @@ fn fetched(c: &Ceremony) -> usize {
 #[test]
 fn ca_sign_refuses_a_request_swapped_into_the_tree() {
     let mut c = Ceremony::new(&keys());
-    let home = c.dir().join("ca/dev-transport");
+    let home = c.dir().join("ca/dev-site-a-transport");
     let key = crate::ca::key::CaKey::generate().unwrap();
     let pem = crate::ca::x509::pem(
         "CERTIFICATE REQUEST",
         &crate::ca::x509::csr(
             &key,
             &trust_ops_core::roster::tier0::NO_CA_NAMES,
-            "example dev-transport CA",
+            "example dev-site-a-transport CA",
         )
         .unwrap(),
     );
@@ -462,8 +474,8 @@ fn ca_sign_refuses_a_request_swapped_into_the_tree() {
             "root",
             &csr,
             json!({"id": "swapped", "ca": "root", "env": "dev", "csr_sha256": hash.as_str(),
-                   "profile": "sub-ca", "subject_cn": "example dev-transport CA",
-                   "for_ca": "dev-transport", "san": [], "ttl_days": 30}),
+                   "profile": "sub-ca", "subject_cn": "example dev-site-a-transport CA",
+                   "for_ca": "dev-site-a-transport", "san": [], "ttl_days": 30}),
         )
         .unwrap_err();
     assert!(err.contains("made this key"), "{err}");

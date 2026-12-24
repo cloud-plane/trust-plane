@@ -34,6 +34,7 @@ let
             c.commonName
             c.role
             (toString (pkgs.writeShellScript "trust-node-cert-${name}-renewed" c.onRenew))
+            c.mount
           ]
         }\n"
       ) cfg.certs
@@ -86,14 +87,14 @@ let
       }
 
       renew_one() {
-        local name=$1 cn=$2 role=$3 hook=$4
+        local name=$1 cn=$2 role=$3 hook=$4 mount=$5
         if fresh "$name"; then
           return 0
         fi
         openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
           -keyout "$work/$name.key" -out "$work/$name.csr" \
           -subj "/CN=$cn" -addext "subjectAltName=DNS:$cn" 2>/dev/null
-        if ! bao write -format=json ${cfg.pkiMount}/sign/"$role" \
+        if ! bao write -format=json "$mount"/sign/"$role" \
           csr=@"$work/$name.csr" common_name="$cn" > "$work/$name.json"; then
           echo "$name: not renewed, keeping the current certificate" >&2
           failed=1
@@ -159,10 +160,6 @@ in
       default = "node-${config.networking.hostName}";
       defaultText = lib.literalExpression ''"node-''${config.networking.hostName}"'';
     };
-    pkiMount = lib.mkOption {
-      type = lib.types.str;
-      default = "pki-infra";
-    };
     pcrs = lib.mkOption {
       type = lib.types.listOf lib.types.int;
       default = [ 7 ];
@@ -188,6 +185,10 @@ in
               role = lib.mkOption {
                 type = lib.types.str;
                 description = "PKI role that signs the request.";
+              };
+              mount = lib.mkOption {
+                type = lib.types.str;
+                description = "PKI mount of the role.";
               };
               onRenew = lib.mkOption {
                 type = lib.types.lines;

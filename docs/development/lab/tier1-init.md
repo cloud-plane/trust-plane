@@ -40,10 +40,10 @@ for kind in server client; do
   id=$n-$kind-$(date +%s); csr=$state/$n.$kind.csr
   san=$([ $kind = server ] && echo "[\"$n\", \"$ip\"]" || echo "[\"$n\"]")
   jq -n --arg id $id --arg h $(sha $csr) --arg n $n --argjson san "$san" '{
-    id: $id, ca: "dev-transport", env: "dev", csr_sha256: $h, profile: "node",
+    id: $id, ca: "dev-lab-transport", env: "dev", csr_sha256: $h, profile: "node",
     subject_cn: $n, san: $san, ttl_days: 360
   }' > $T/$id.json
-  lab/card run trust-ops-tier0 ca sign --ca transport --env dev --degraded \
+  lab/card run trust-ops-tier0 ca sign --ca transport --env dev --site lab --degraded \
     --csr $csr --ticket $T/$id.json \
     --ceremony-dir $C --manifest-sha256 $pin --actor officer
   on $n sudo trust-tls install $kind < $C/issued/$id/chain.pem
@@ -120,36 +120,45 @@ done
 ```
 
 Write what OpenBao must hold into the site. This is a function because you run it
-again once the intermediates exist:
+again once the CAs exist:
 
 ```bash
 declare_bao() {
-  cp $C/ca/dev-transport/ca.crt.pem $state/site/pki/transport-ca.pem
+  cp $C/ca/dev-lab-transport/ca.crt.pem $state/site/pki/transport-ca.pem
   touch $state/site/roster/bao.json && git -C $state/site add -A
   w=$(nix build --no-link --print-out-paths --no-write-lock-file "$flake#write-bao-config")
   $w/bin/write-bao-config $state/site/roster && git -C $state/site add -A
 }
 declare_bao
-roottoken | trust_ops bao apply --actor bob     # exit 2: the intermediates are missing
+roottoken | trust_ops bao apply --actor bob     # no CA is declared yet
 ```
 
-The two intermediates. Their keys are made inside OpenBao and stay there; the
-offline root signs the requests:
+The CA keys are made inside OpenBao and stay there. etcd and PostgreSQL each
+get a self-signed CA of their own; only the public certificate comes out, and
+the site pins it:
 
 ```bash
-for m in pki-infra pki-spire; do
-  roottoken | trust_ops bao csr --mount $m --actor bob > $state/$m.csr
-  id=$m-$(date +%s)
-  jq -n --arg id $id --arg h $(sha $state/$m.csr) --arg m $m '{
-    id: $id, ca: "root", env: "dev", csr_sha256: $h, profile: "bao-intermediate",
-    subject_cn: "trust-lab dev-\($m) CA", san: [], ttl_days: 365, mount: $m
-  }' > $T/$id.json
-  lab/card run trust-ops-tier0 ca sign --ca root --degraded \
-    --csr $state/$m.csr --ticket $T/$id.json \
-    --ceremony-dir $C --manifest-sha256 $pin --actor officer
-  roottoken | trust_ops bao import-signed --mount $m --actor bob $C/issued/$id/chain.pem
-  cp $C/issued/$id/chain.pem $state/site/pki/$m.chain.pem
+for m in pki-etcd pki-db; do
+  roottoken | trust_ops bao generate-ca --mount $m --actor bob > $state/site/pki/$m.pem
 done
+```
+
+SPIRE's CA is an intermediate: the offline root signs its request.
+
+```bash
+m=pki-spire
+roottoken | trust_ops bao csr --mount $m --actor bob > $state/$m.csr
+id=$m-$(date +%s)
+jq -n --arg id $id --arg h $(sha $state/$m.csr) --arg m $m '{
+  id: $id, ca: "root", env: "dev", csr_sha256: $h, profile: "bao-intermediate",
+  subject_cn: "trust-lab dev-lab-\($m) CA", san: [], ttl_days: 365, site: "lab"
+}' > $T/$id.json
+lab/card run trust-ops-tier0 ca sign --ca root --degraded \
+  --csr $state/$m.csr --ticket $T/$id.json \
+  --ceremony-dir $C --manifest-sha256 $pin --actor officer
+# the certificate alone: the trust bundle ends here, not at the root
+roottoken | trust_ops bao import-signed --mount $m --actor bob $C/issued/$id/cert.crt.pem
+cp $C/issued/$id/cert.crt.pem $state/site/pki/$m.pem
 declare_bao
 roottoken | trust_ops bao verify                # exit 0: everything declared is there
 ```
@@ -167,8 +176,13 @@ login emergency | trust_ops bao verify          # try the break-glass once
 
 ## Node services
 
-**Purpose.** etcd, Patroni and SPIRE need certificates from `pki-infra`, which
-each node now fetches with its transport certificate.
+**Purpose.** etcd, Patroni and SPIRE need certificates from `pki-etcd` and
+`pki-db`, which each node now fetches with its transport certificate. First the
+nodes get the two CA certificates they are to trust, pinned by `site.nix`:
+
+```bash
+lab/trust-lab deploy
+```
 
 ```bash
 nodes="trust-node-01 trust-node-02 trust-node-03"

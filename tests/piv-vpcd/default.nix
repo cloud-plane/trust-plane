@@ -101,20 +101,20 @@ pkgs.testers.runNixOSTest {
         )
 
     with subtest("ca init stages the shares on the card"):
-        for ca in ["root", "transport"]:
+        for ca in ["root", "transport --site loc"]:
             out = machine.succeed(tier0(f"init --ca {ca}", f"MGMT_KEY={key}"))
             assert "PIV management key of card 3237998081" in out, out
 
-    csr = f"{ceremony}/ca/dev-transport/ca.csr.pem"
+    csr = f"{ceremony}/ca/dev-loc-transport/ca.csr.pem"
     ticket = {
         "id": "dev-transport-1", "ca": "root", "env": "dev", "profile": "sub-ca",
-        "subject_cn": "example dev-transport CA", "ttl_days": 90,
-        "for_ca": "dev-transport",
+        "subject_cn": "example dev-loc-transport CA", "ttl_days": 90,
+        "for_ca": "dev-loc-transport",
         "csr_sha256": machine.succeed(f"sha256sum {csr}").split()[0],
     }
     machine.succeed(f"echo '{json.dumps(ticket)}' > {work}/ticket.json")
     sign = f"sign --ca root --csr {csr} --ticket {work}/ticket.json"
-    installed = f"{ceremony}/ca/dev-transport/ca.crt.pem"
+    installed = f"{ceremony}/ca/dev-loc-transport/ca.crt.pem"
 
     with subtest("a wrong PIN signs nothing"):
         out = machine.fail(tier0(sign, "PIN=000000"))

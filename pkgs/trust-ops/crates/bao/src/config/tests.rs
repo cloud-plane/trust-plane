@@ -269,12 +269,16 @@ fn a_second_key_is_not_generated_over_a_waiting_one() {
 }
 
 #[test]
-fn only_a_chain_is_imported() {
+fn only_the_intermediate_itself_is_imported() {
     let api = Fake::default();
     let one = "-----BEGIN CERTIFICATE-----\n";
-    assert!(import_signed(&api, "pki-infra", one).is_err());
-    import_signed(&api, "pki-infra", &one.repeat(2)).unwrap();
-    assert_eq!(*api.writes.borrow(), ["pki-infra/intermediate/set-signed"]);
+    assert!(import_signed(&api, "pki-spire", "no certificate").is_err());
+    // with the root, the site's trust bundle would end at the root (design 13.2)
+    let e = import_signed(&api, "pki-spire", &one.repeat(2)).unwrap_err();
+    assert!(e.to_string().contains("without the root"), "{e}");
+    assert!(api.writes.borrow().is_empty());
+    import_signed(&api, "pki-spire", one).unwrap();
+    assert_eq!(*api.writes.borrow(), ["pki-spire/intermediate/set-signed"]);
 }
 
 #[test]
@@ -401,4 +405,23 @@ fn root_is_retired_only_with_another_writer_and_no_drift() {
     fake.stored.borrow_mut().remove("sys/policies/acl/backdoor");
     retire_root(&root, &token("bao-ci", true), &declared).unwrap();
     assert!(revoked());
+}
+
+#[test]
+fn a_self_signed_ca_is_made_once() {
+    let api = Fake::default();
+    // the fake hands nothing back from a write, as for an unmounted path
+    let e = generate_ca(&api, "pki-db", "example dev-pki-db CA").unwrap_err();
+    assert!(e.to_string().contains("is it mounted?"), "{e}");
+    assert_eq!(*api.writes.borrow(), ["pki-db/root/generate/internal"]);
+    let body = api.stored.borrow()["pki-db/root/generate/internal"].clone();
+    assert_eq!(body["common_name"], "example dev-pki-db CA");
+    assert_eq!(body["max_path_length"], 0);
+    assert_eq!(body["ttl"], "8760h");
+
+    let api = Fake::default();
+    api.put("pki-db/issuers?list=true", json!({"keys": ["i"]}));
+    let e = generate_ca(&api, "pki-db", "x").unwrap_err();
+    assert!(e.to_string().contains("already has"), "{e}");
+    assert!(api.writes.borrow().is_empty());
 }

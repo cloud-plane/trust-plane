@@ -41,7 +41,9 @@ pub fn setup_with(keys: &[TestKey], tweak: impl FnOnce(&mut serde_json::Value)) 
         })).collect::<Vec<_>>(),
         "root": {"threshold": 3, "holders": holders(),
                  "card_policy": {"touch": "on", "min_pin_retries": 3}},
-        "envs": {"dev": {"transport": {"threshold": 3, "holders": holders()}}}
+        "envs": {"dev": {"sites": {"site-a": {
+            "trust_domain": "site-a.dev.test", "piv_object": "5fc10e",
+            "transport": {"threshold": 3, "holders": holders()}}}}}
     });
     tweak(&mut doc);
     let dir = tempfile::tempdir().unwrap();
@@ -68,6 +70,7 @@ pub fn setup_with(keys: &[TestKey], tweak: impl FnOnce(&mut serde_json::Value)) 
             simulated_root: false,
         },
         ca: Which::Root,
+        site: None,
         replace: ReplaceArgs::default(),
     };
     Setup { dir, args }

@@ -55,17 +55,17 @@ pkgs.testers.runNixOSTest {
         assert "no interface up" in out, out
 
     with subtest("ca init: three of four, cards inserted as asked"):
-        for ca in ["root", "transport --env dev"]:
+        for ca in ["root", "transport --env dev --site lab"]:
             out = tier0(f"ca init --ca {ca} --actor officer")
             assert "insert the YubiKey of any one of: t0-1" in out, out
             assert "insert your YubiKey, card 3237998084" in out, out
             assert "t0-4: remove card 3237998084" in out, out
 
-    csr = f"{ceremony}/ca/dev-transport/ca.csr.pem"
+    csr = f"{ceremony}/ca/dev-lab-transport/ca.csr.pem"
     ticket = {
         "id": "dev-transport-1", "ca": "root", "env": "dev", "profile": "sub-ca",
-        "subject_cn": "trust-lab dev-transport CA", "ttl_days": 90,
-        "for_ca": "dev-transport",
+        "subject_cn": "trust-lab dev-lab-transport CA", "ttl_days": 90,
+        "for_ca": "dev-lab-transport",
         "csr_sha256": machine.succeed(f"sha256sum {csr}").split()[0],
     }
     officer(f"echo {shlex.quote(json.dumps(ticket))} > {work}/ticket.json")
@@ -94,7 +94,7 @@ pkgs.testers.runNixOSTest {
         assert "You are about to authorise" in out, out
         assert out.count("OpenPGP PIN of card") == 3, out
         officer(f"openssl verify -CAfile {ceremony}/ca/root/ca.crt.pem"
-                f" {ceremony}/ca/dev-transport/ca.crt.pem")
+                f" {ceremony}/ca/dev-lab-transport/ca.crt.pem")
 
     with subtest("verify needs no card"):
         officer("card remove")

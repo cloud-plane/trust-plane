@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lab import (  # noqa: E402
-    CA_NAMES, CUSTODIANS, OBJECT, REPO, SERIAL, Lab, expect, openssl, request, sha256,
+    CA_NAMES, CUSTODIANS, OBJECT, REPO, SERIAL, SITE, Lab, expect, openssl, request, sha256,
 )  # fmt: skip
 from offline import CHECKS, subject, x509  # noqa: E402
 
@@ -67,7 +67,8 @@ def touch(lab, name, setting):
 
 
 def init(lab, ca, env=None, *extra, **options):
-    args = ["ca", "init", "--ca", ca, *(["--env", env] if env else []), *extra]
+    site = ["--site", SITE] if ca == "transport" else []
+    args = ["ca", "init", "--ca", ca, *(["--env", env] if env else []), *site, *extra]
     return lab.run(*args, **options)
 
 
@@ -106,7 +107,7 @@ def keep_wrapped_shares(lab):
 
 def signs_transport(lab, name):
     """Sign the transport CA's request again, as if it had no certificate."""
-    (lab.ceremony / "ca/dev-transport/ca.crt.pem").unlink(missing_ok=True)
+    (lab.ceremony / "ca/dev-lab-transport/ca.crt.pem").unlink(missing_ok=True)
     ticket = lab.ticket(name, lab.transport_csr)
     return lab.run(*lab.sign_args("root", lab.transport_csr, ticket))
 
@@ -160,11 +161,11 @@ def foreign_data_on_a_card_stops_the_ceremony_until_it_has_its_own_flag(lab):
     junk = lab.home / "junk"
     junk.write_bytes(b"someone else's certificate")
     fresh = lab.fresh()
-    expect(card(lab, "write", "t0-2", OBJECT["stage-transport"], "--file", junk), True)
+    expect(card(lab, "write", "t0-2", OBJECT["stage-lab-transport"], "--file", junk), True)
     expect(init(lab, "transport", "stage", ceremony=fresh), False, "not a trust-ops share", "--replace-foreign")
     expect(init(lab, "transport", "stage", "--replace", ceremony=fresh), False)
     out = lab.home / "read"
-    expect(card(lab, "read", "t0-2", OBJECT["stage-transport"], "--out", out), True)
+    expect(card(lab, "read", "t0-2", OBJECT["stage-lab-transport"], "--out", out), True)
     assert out.read_bytes() == junk.read_bytes(), "left alone"
     assert not (fresh / "ca").exists()
     expect(init(lab, "transport", "stage", "--replace-foreign", ceremony=fresh), True)
@@ -190,7 +191,7 @@ def a_failed_gpg_or_an_rsa_holder_leaves_no_card_written(lab):
     expect(init(lab, "transport", "stage", ceremony=rsa), False, "t0-3")
     for name in CUSTODIANS:
         listed = expect(card(lab, "list", name), True)
-        assert line(listed, OBJECT["stage-transport"]).endswith("empty"), listed.output
+        assert line(listed, OBJECT["stage-lab-transport"]).endswith("empty"), listed.output
     assert not (fresh / "ca").exists() and not (rsa / "ca").exists()
 
 
@@ -340,10 +341,10 @@ def list_tells_what_each_object_holds(lab):
     foreign, share = lab.home / "foreign", lab.home / "share"
     foreign.write_bytes(b"someone else's data")
     expect(card(lab, "write", "t0-3", "5fc115", "--file", foreign), True)
-    expect(card(lab, "read", "t0-3", OBJECT["dev-transport"], "--out", share), True)
+    expect(card(lab, "read", "t0-3", OBJECT["dev-lab-transport"], "--out", share), True)
     expect(card(lab, "write", "t0-3", OBJECT["root"], "--file", share, "--replace"), True)
     listed = expect(card(lab, "list", "t0-3", None, "--also", "5fc115", "--also", "5FC115"), True)
-    assert "trust-ops share of dev-transport, generation" in line(listed, OBJECT["dev-transport"])
+    assert "trust-ops share of dev-lab-transport, generation" in line(listed, OBJECT["dev-lab-transport"])
     assert "WRONG CA: this object is for root" in line(listed, OBJECT["root"]), listed.output
     assert "data that is not a trust-ops share, 19 bytes" in line(listed, "5fc115")
     assert sum(1 for l in listed.output.splitlines() if l.startswith("5fc115")) == 1, "named twice, listed once"
@@ -354,7 +355,7 @@ def list_and_attest_may_inspect_a_root_holders_card(lab):
     expect(card(lab, "list", "t0-1", hook=False), True, f"{OBJECT['root']}  root")
     expect(card(lab, "attest", "t0-1", OBJECT["root"], hook=False), True)
     # another object of the same card is not the root's
-    result = card(lab, "read", "t0-1", OBJECT["dev-transport"], "--out", lab.home / "t", hook=False)
+    result = card(lab, "read", "t0-1", OBJECT["dev-lab-transport"], "--out", lab.home / "t", hook=False)
     assert "root CA" not in result.output, result.output
     touch(lab, "t0-3", "off")
     expect(card(lab, "list", "t0-3"), True, "touch off", "POLICY: card .*touch policy is off")
@@ -365,18 +366,18 @@ def list_and_attest_may_inspect_a_root_holders_card(lab):
 
 def an_admin_and_a_stage_ca_have_objects_of_their_own(lab):
     def override(manifest):
-        manifest["envs"]["stage"]["transport"]["holders"][0]["piv_object"] = "5fc119"
+        manifest["envs"]["stage"]["sites"][SITE]["transport"]["holders"][0]["piv_object"] = "5fc119"
 
     lab.edit_manifest(override)
     expect(init(lab, "admin", "dev"), True)
     assert (lab.ceremony / "ca/dev-admin/ca.csr.pem").exists()
     expect(init(lab, "transport", "stage"), True)
     listed = expect(card(lab, "list", "t0-1", None, "--also", "5fc119"), True)
-    assert "stage-transport" in line(listed, "5fc119"), listed.output
-    for label in ("root", "dev-transport", "dev-admin"):
+    assert "stage-lab-transport" in line(listed, "5fc119"), listed.output
+    for label in ("root", "dev-lab-transport", "dev-admin"):
         assert f"trust-ops share of {label}" in line(listed, OBJECT[label]), listed.output
-    record = json.loads((lab.ceremony / "ca/stage-transport/ca-record.json").read_text())
-    assert [h["piv_object"] for h in record["holders"][:2]] == ["5fc119", OBJECT["stage-transport"]]
+    record = json.loads((lab.ceremony / "ca/stage-lab-transport/ca-record.json").read_text())
+    assert [h["piv_object"] for h in record["holders"][:2]] == ["5fc119", OBJECT["stage-lab-transport"]]
 
     csr = lab.ceremony / "ca/dev-admin/ca.csr.pem"
     ticket = lab.ticket("admin-ca", csr, for_ca="dev-admin", subject_cn="trust-lab dev-admin CA")
@@ -400,16 +401,16 @@ def an_admin_and_a_stage_ca_have_objects_of_their_own(lab):
 def intermediates_certify_what_the_manifest_lists(lab):
     work = lab.home
     shutil.copy(lab.ceremony / "ca/root/ca.crt.pem", work / "root.crt")
-    for mount in ("pki-infra", "pki-spire"):
-        cn = f"trust-lab dev-{mount} CA"
-        # a CA's request names what its certificate will, ca_names included
-        csr = request(work, mount, cn, f"/C={CA_NAMES['country']}/O={CA_NAMES['organization']}/OU={CA_NAMES['unit']}")
-        ticket = lab.ticket(f"int-{mount}", csr, profile="bao-intermediate", mount=mount, subject_cn=cn)
-        expect(lab.run(*lab.sign_args("root", csr, ticket, env="dev")), True)
-        shutil.copy(lab.issued(f"int-{mount}"), work / f"{mount}.crt")
-    assert lab.issued("int-pki-infra", "chain.pem").read_text().count("BEGIN CERTIFICATE") == 2
-    text = x509(work / "pki-infra.crt", "-text")
-    assert "CA:TRUE, pathlen:0" in text and "Name Constraints: critical" in text, text
+    cn = f"trust-lab dev-{SITE}-pki-spire CA"
+    # a CA's request names what its certificate will, ca_names included
+    csr = request(work, "pki-spire", cn, f"/C={CA_NAMES['country']}/O={CA_NAMES['organization']}/OU={CA_NAMES['unit']}")
+    ticket = lab.ticket("int-pki-spire", csr, profile="bao-intermediate", site=SITE, subject_cn=cn)
+    expect(lab.run(*lab.sign_args("root", csr, ticket, env="dev")), True)
+    shutil.copy(lab.issued("int-pki-spire"), work / "pki-spire.crt")
+    assert lab.issued("int-pki-spire", "chain.pem").read_text().count("BEGIN CERTIFICATE") == 2
+    text = x509(work / "pki-spire.crt", "-text")
+    assert "CA:TRUE, pathlen:1" in text and "Name Constraints: critical" in text, text
+    assert "URI:" not in text, "rustls-webpki refuses a URI constraint (design 13.2)"
 
     def issue(name, issuer, extensions):
         request(work, name, "leaf")
@@ -424,31 +425,18 @@ def intermediates_certify_what_the_manifest_lists(lab):
         return openssl(*args, cwd=work, check=False).returncode == 0
 
     ca = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign"
-    for name, san, allowed in (
-        ("listed", "DNS:trust-node-01", True),
-        ("listed2", "DNS:spire-server", True),
-        ("unlisted", "DNS:trust-node-09", False),
-        ("address", "DNS:trust-node-01,IP:10.0.0.1", False),
-        ("address6", "DNS:trust-node-01,IP:::1", False),
-        ("spiffe", "DNS:trust-node-01,URI:spiffe://example.test/x", False),
-    ):
-        issue(name, "pki-infra", f"subjectAltName={san}")
-        assert verifies(name, "pki-infra") == allowed, san
-    issue("below", "pki-infra", ca)
-    issue("under-below", "below", "subjectAltName=DNS:trust-node-01")
-    assert not verifies("under-below", "below", "pki-infra"), "no CA below it"
     issue("spire-ca", "pki-spire", ca)
     for name, san, allowed in (
-        ("svid", "URI:spiffe://example.test/node", True),
-        ("named", "URI:spiffe://example.test/db,DNS:db.example.test", True),
-        ("foreign", "URI:spiffe://other.test/node", False),
+        ("svid", "URI:spiffe://lab.test/node", True),
+        ("named", "URI:spiffe://lab.test/db,DNS:db.lab.test", True),
+        # URIs are not limited: sites are kept apart by their trust bundles
+        ("foreign", "URI:spiffe://other.test/node", True),
         ("node-name", "DNS:trust-node-01", False),
         ("spire-address", "IP:10.0.0.1", False),
     ):
         issue(name, "spire-ca", f"subjectAltName={san}")
         assert verifies(name, "spire-ca", "pki-spire") == allowed, san
     expect(lab.verify(), True)
-
 
 def the_transport_ca_certifies_the_nodes_and_nothing_else(lab):
     root = lab.ceremony / "ca/root/ca.crt.pem"

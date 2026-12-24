@@ -26,16 +26,16 @@ What the design protects, and how:
 - **The record** of a ceremony is public and hash-chained, so any member can
   check a copy with no card.
 
-| Page                           | Section | Content                                     |
-| ------------------------------ | ------- | ------------------------------------------- |
-| [Hierarchy](hierarchy.md)      | 4.1.1   | Root, offline and online CAs, issuance      |
-| [Share custody](custody.md)    | 4.1.2   | Shares on cards, rejected options           |
-| [Custodians](people.md)        | 4.1.3   | Manifest, disjointness from Tier 1          |
-| [Ceremonies](ceremonies.md)    | 4.1.4   | Rules, commands, ceremony directory, verify |
-| [Ceremony host](host.md)       | 4.1.5   | Host check, dev builds, card access         |
-| [Runbook](runbook.md)          |         | What to run, in what order                  |
-| [CLI reference](cli.md)        |         | `trust-ops-tier0` commands and files        |
-| [Audit guide](audit.md)        |         | For a reviewer of the code                  |
+| Page                        | Section | Content                                     |
+| --------------------------- | ------- | ------------------------------------------- |
+| [Hierarchy](hierarchy.md)   | 4.1.1   | Root, offline and online CAs, issuance      |
+| [Share custody](custody.md) | 4.1.2   | Shares on cards, rejected options           |
+| [Custodians](people.md)     | 4.1.3   | Manifest, disjointness from Tier 1          |
+| [Ceremonies](ceremonies.md) | 4.1.4   | Rules, commands, ceremony directory, verify |
+| [Ceremony host](host.md)    | 4.1.5   | Host check, dev builds, card access         |
+| [Runbook](runbook.md)       |         | What to run, in what order                  |
+| [CLI reference](cli.md)     |         | `trust-ops-tier0` commands and files        |
+| [Audit guide](audit.md)     |         | For a reviewer of the code                  |
 
 The procedures are rehearsed in the dev lab's
 [Tier 0 page](../../development/lab/tier0.md); the tests are listed in

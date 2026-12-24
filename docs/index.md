@@ -85,4 +85,5 @@ that holds the section.
 | [Crypto Inventory](design/crypto-inventory/)     | 9          | FIPS and crypto inventory                                               |
 | [Decisions](design/decisions/)                   | 10         | Resolved and open decisions                                             |
 | [Unseal models](design/unseal-models/)           | 11         | Auto-unseal security models and option comparison                      |
+| [Sites and federation](design/federation/)       | 13         | Trust domain per site, SPIRE federation, verifier trust anchors         |
 | [Assumptions](design/assumptions/)               | Appendix A | Behaviour to verify against deployed versions                           |

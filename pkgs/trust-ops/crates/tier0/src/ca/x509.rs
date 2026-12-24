@@ -308,11 +308,9 @@ impl Profile {
 /// What a CA certificate the root signs may certify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Constraints {
-    /// `pki-infra`: these DNS names.
-    Infra(Vec<String>),
-    /// `pki-spire`: this SPIFFE trust domain.
+    /// A site's `pki-spire`: its SPIFFE trust domain.
     Spire(String),
-    /// The transport CA: the Tier 1 nodes' names and address ranges.
+    /// A site's transport CA: its Tier 1 nodes' names and address ranges.
     Transport(Vec<String>, Vec<(IpAddr, u8)>),
     /// The admin CA: operator certificates carry no network name.
     Admin,
@@ -329,19 +327,24 @@ impl Constraints {
     fn path_len(&self) -> u8 {
         match self {
             Self::Spire(_) => 1,
-            Self::Infra(_) | Self::Transport(..) | Self::Admin => 0,
+            Self::Transport(..) | Self::Admin => 0,
         }
     }
 
-    /// The extension. RFC 5280 restricts only the name types listed, so each
-    /// CA lists DNS names, URIs and addresses: a type left out would be
-    /// unrestricted.
+    /// The extension. RFC 5280 restricts only the name types listed, so a CA
+    /// lists DNS names, URIs and addresses: a type left out is unrestricted.
+    /// `pki-spire` leaves URIs out, on purpose: `rustls-webpki` does not
+    /// implement URI constraints and would refuse every SVID below one. Sites
+    /// are kept apart by their trust bundles (design 13.2).
     fn name_constraints(&self) -> Result<NameConstraints, X509Error> {
         let (dns, uri, ranges) = match self {
-            Self::Infra(names) => (names.clone(), NO_URI_HOST, [].as_slice()),
-            Self::Spire(domain) => (vec![domain.clone()], domain.as_str(), [].as_slice()),
-            Self::Transport(names, ranges) => (names.clone(), NO_URI_HOST, ranges.as_slice()),
-            Self::Admin => (vec![NO_DNS_NAME.to_owned()], NO_URI_HOST, [].as_slice()),
+            Self::Spire(domain) => (vec![domain.clone()], None, [].as_slice()),
+            Self::Transport(names, ranges) => (names.clone(), Some(NO_URI_HOST), ranges.as_slice()),
+            Self::Admin => (
+                vec![NO_DNS_NAME.to_owned()],
+                Some(NO_URI_HOST),
+                [].as_slice(),
+            ),
         };
         let subtree = |base| GeneralSubtree {
             base,
@@ -352,9 +355,11 @@ impl Constraints {
         for name in &dns {
             permitted.push(subtree(GeneralName::DnsName(Ia5String::new(name)?)));
         }
-        permitted.push(subtree(GeneralName::UniformResourceIdentifier(
-            Ia5String::new(uri)?,
-        )));
+        if let Some(uri) = uri {
+            permitted.push(subtree(GeneralName::UniformResourceIdentifier(
+                Ia5String::new(uri)?,
+            )));
+        }
         for (address, prefix) in ranges {
             permitted.push(subtree(GeneralName::IpAddress(OctetString::new(
                 address_and_mask(*address, *prefix),

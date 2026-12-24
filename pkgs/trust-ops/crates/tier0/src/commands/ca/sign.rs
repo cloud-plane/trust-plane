@@ -21,6 +21,7 @@ use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
 use trust_ops_core::audit::{Action, Sha256Hex};
+use trust_ops_core::roster::SiteName;
 use trust_ops_core::roster::tier0::CaKind;
 
 use super::super::audit_log::now_ms;
@@ -44,6 +45,9 @@ pub struct Args {
     /// The CA that signs.
     #[arg(long)]
     ca: Which,
+    /// The site, for `--ca transport`.
+    #[arg(long)]
+    site: Option<SiteName>,
     /// The PKCS#10 request (PEM) to sign.
     #[arg(long)]
     csr: PathBuf,
@@ -84,11 +88,11 @@ pub(super) fn execute(
     cards: &mut dyn CardSet,
     now_secs: u64,
 ) -> Result<(), String> {
+    let signer = args.ca.ca(args.session.env(), args.site)?;
     let mut session = args
         .session
         .open_scoped("tier0-ca-sign", probe, args.ca.scope())
         .map_err(|e| e.to_string())?;
-    let signer = args.ca.ca(args.session.env());
     session.audited(Action::CaSign, &signer.label(), |session| {
         sign(args, session, signer, probe, cards, now_secs)
     })
