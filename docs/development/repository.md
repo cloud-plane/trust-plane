@@ -13,7 +13,7 @@ weight: 2
 | `modules/`              | Reusable NixOS modules: `trust.*` options. Importable by any NixOS system (ours or external)                                                                                                                                                                                                                          |
 | `hosts/`                | The reference Tier 1 fleet: three nodes, hardware and site placeholders, built with `lib.mkFleet`. Feeds `nixosConfigurations` **and** the colmena hive                                                                                                                                                               |
 | `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                                                                                                                                                                                                |
-| `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](consuming.md)                                                                                                                                                                                                                                       |
+| `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](consuming.md)                                                                                                                                                                                                                                        |
 | `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                                                                                                                                                                                                    |
 | `pkgs/trust-ops/`       | Rust workspace for the operator tooling (design 12): `trust-ops-core` (roster, audit chain, Shamir, secrets, the shared `[LEVEL]` log), the online `trust-ops` CLI ([reference](tier1-cli.md)) and the offline `trust-ops-tier0` CLI (a separate package, no network crates); `cargo test` runs in the package builds |
 | `pkgs/virtual-card/`    | Test-only: Nitrokey's OpenPGP and PIV applets as one virtual card behind `vpcd`, for the `virtual-card`, `piv-vpcd` and `lab-ceremony` checks and the lab                                                                                                                                                             |
@@ -73,6 +73,7 @@ spire-db.nix       -> options.trust.spireDb     + etcd/patroni/postgresql
 node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew units
 node-tls.nix        -> options.trust.nodeTls       + trust-tls (keys, requests, certificates)
 disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
+disk-layout.nix    -> options.trust.diskLayout  + the partitions, for disko and nixos-anywhere
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd
 ```
@@ -124,8 +125,8 @@ the settings interlock:
   and keys are passed as systemd credentials, so a renewed file takes effect on
   restart. No node attestor is chosen; the site configures one. The agent
   section is for downstream workloads.
-- `trust.nodeCerts` issues the database certificates from OpenBao `pki-etcd`
-  and `pki-db`, keeps their keys sealed to the TPM and renews them (design 4.4).
+- `trust.nodeCerts` issues the database certificates from OpenBao `pki-etcd` and
+  `pki-db`, keeps their keys sealed to the TPM and renews them (design 4.4).
 - `trust.adminAccess` sets `users.mutableUsers = false`, locks root, configures
   sshd (`PermitRootLogin no`, key-only, `AllowUsers` = declared users +
   `extraAllowedUsers`, agent forwarding allowed **only** for admins via a

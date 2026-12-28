@@ -397,39 +397,27 @@ def send_recovery(node):
 
 
 def install(args):
+    """The command production runs, printed as it runs: `nixos-anywhere` writes
+    the disk layout of the node and installs its system from the booted NixOS
+    installer."""
     for node in args.nodes:
         if not reachable(node, installer=True):
             die(f"{node}: not running the installer")
-        log(f"{node}: building the system")
-        system = nix_build(f"nixosConfigurations.{node}.config.system.build.toplevel")
+        write_site()
+        anywhere = nix_build("packages.x86_64-linux.nixos-anywhere")
+        # `nixos-anywhere` never checks the installer's host key, so it gets no
+        # secret: the passphrase goes over our own SSH, which production checks.
         send_recovery(node)
-        log(f"{node}: partitioning, encrypting, creating Secure Boot keys")
-        on_installer(
-            node,
-            """
-umount -R /mnt 2> /dev/null || true
-umount /var/lib/sbctl 2> /dev/null || true
-cryptsetup close cryptroot 2> /dev/null || true
-sgdisk --zap-all /dev/vda
-sgdisk -n 1:0:+1G -t 1:ef00 -c 1:ESP -n 2:0:0 -t 2:8309 -c 2:trust-root /dev/vda
-udevadm settle
-mkfs.vfat -F 32 -n ESP /dev/disk/by-partlabel/ESP
-cryptsetup luksFormat --type luks2 --batch-mode --key-file=/run/recovery /dev/disk/by-partlabel/trust-root
-cryptsetup open --key-file=/run/recovery /dev/disk/by-partlabel/trust-root cryptroot
-mkfs.ext4 -q -L nixos /dev/mapper/cryptroot
-"""
-            + MOUNT_TARGET
-            + "sbctl create-keys\n",
-        )
-        log(f"{node}: copying the system and installing")
-        echo("lab host", f"nix copy --to ssh://root@{NODES[node]['address']}?remote-store=local%3Froot%3D%2Fmnt {system}")
-        env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "root", installer=True)[1:-1]))
-        run(
-            ["nix", "copy", "--no-check-sigs", "--to",
-             f"ssh://root@{NODES[node]['address']}?remote-store=local%3Froot%3D%2Fmnt", system],
-            env=env,
-        )  # fmt: skip
-        on_installer(node, f"nixos-install --root /mnt --system {system} --no-root-passwd --no-channel-copy\n")
+        argv = [
+            f"{anywhere}/bin/nixos-anywhere",
+            # no kexec, no reboot: the installer runs, `secureboot` boots it
+            "--phases", "disko,install",
+            "-i", str(STATE / "automation"),
+            "--flake", f"git+file://{SITE}#{node}",
+            f"root@{NODES[node]['address']}",
+        ]  # fmt: skip
+        echo("lab host", shlex.join(argv))
+        run(argv)
         (STATE / f"known_hosts.{node}").unlink(missing_ok=True)
 
 

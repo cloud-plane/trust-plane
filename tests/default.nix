@@ -24,6 +24,9 @@ in
   # Encrypted root, unlocked by the TPM in the initrd (design 4.3).
   disk-encryption = import ./disk-encryption.nix args;
 
+  # The partitions an installer writes, `trust.diskLayout` (design 4.3).
+  disk-layout = import ./disk-layout.nix args;
+
   # `trust-tls`: the node's transport keys and certificates (design 4.4).
   node-tls = import ./node-tls.nix args;
 

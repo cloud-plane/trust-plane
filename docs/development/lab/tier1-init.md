@@ -21,7 +21,7 @@ tool asks for them.
 
 ## Transport certificates
 
-Script: `lab/trust-lab tls`
+**One of two ways:** run `lab/trust-lab tls`, **or** type the commands below.
 
 **Purpose.** Give each node a certificate from the transport CA, so you know you
 talk to your OpenBao before you give it a share. Keys are made on the node; only
@@ -59,10 +59,10 @@ yet valid, the node's clock has not synchronised; wait and repeat.
 
 ## Initialise OpenBao
 
-Script: `lab/trust-lab init`
+**One of two ways:** run `lab/trust-lab init`, **or** type the commands below.
 
-**Purpose.** Create the data key and split it: one share per operator, two needed.
-It happens once in the life of a cluster.
+**Purpose.** Create the data key and split it: one share per operator, two
+needed. It happens once in the life of a cluster.
 
 ```bash
 mkdir -m 700 $state/init
@@ -71,8 +71,8 @@ trust_ops ceremony init --node trust-node-01 --actor alice \
 ls $state/init
 ```
 
-Each share is encrypted to its operator; the tool never saw one in the clear.
-In production hand each operator their file and have them decrypt it before going
+Each share is encrypted to its operator; the tool never saw one in the clear. In
+production hand each operator their file and have them decrypt it before going
 on: the files are the only copy.
 
 The Tier 1 profile declares two file audit devices
@@ -81,7 +81,7 @@ sets them before this step: changing them later means restarting every node.
 
 ## Unseal
 
-Script: `lab/trust-lab unseal`
+**One of two ways:** run `lab/trust-lab unseal`, **or** type the commands below.
 
 The leader first, then each follower; a follower cannot join a sealed cluster.
 
@@ -119,8 +119,8 @@ for name in alice ci emergency; do
 done
 ```
 
-Write what OpenBao must hold into the site. This is a function because you run it
-again once the CAs exist:
+Write what OpenBao must hold into the site. This is a function because you run
+it again once the CAs exist:
 
 ```bash
 declare_bao() {
@@ -133,9 +133,9 @@ declare_bao
 roottoken | trust_ops bao apply --actor bob     # no CA is declared yet
 ```
 
-The CA keys are made inside OpenBao and stay there. etcd and PostgreSQL each
-get a self-signed CA of their own; only the public certificate comes out, and
-the site pins it:
+The CA keys are made inside OpenBao and stay there. etcd and PostgreSQL each get
+a self-signed CA of their own; only the public certificate comes out, and the
+site pins it:
 
 ```bash
 for m in pki-etcd pki-db; do
