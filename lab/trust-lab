@@ -8,6 +8,7 @@ libvirt `default` network.
 """
 
 import argparse
+import contextlib
 import functools
 import hashlib
 import json
@@ -21,6 +22,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import termios
 import time
 import urllib.error
 import urllib.request
@@ -196,11 +198,31 @@ def has_security_key():
     )
 
 
+@contextlib.contextmanager
+def no_echo():
+    """Keep a PIN typed before the prompt off the screen: `ssh-keygen` turns
+    echo off only once it asks."""
+    if not sys.stdin.isatty():
+        yield
+        return
+    before = termios.tcgetattr(sys.stdin)
+    quiet = termios.tcgetattr(sys.stdin)
+    quiet[3] &= ~termios.ECHO
+    termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, quiet)
+    try:
+        yield
+    finally:
+        # flush, so that a PIN typed too late does not reach the shell
+        termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, before)
+
+
 def admin_key(no_fido):
     fido = STATE / "admin_sk"
     if fido.exists() or (not no_fido and has_security_key() and sys.stdin.isatty()):
-        log("FIDO2 admin key: enter the PIN if asked and touch the security key")
-        return keygen(fido, "-t", "ed25519-sk", "-O", "application=ssh:trust-lab", "-N", "")
+        if not fido.exists():
+            log("FIDO2 admin key: type the PIN only at the PIN prompt, then touch the security key")
+        with no_echo():
+            return keygen(fido, "-t", "ed25519-sk", "-O", "application=ssh:trust-lab", "-N", "")
     log("admin key is a software key (no security key, no terminal, or --no-fido)")
     return keygen(STATE / "admin", "-t", "ed25519", "-N", "")
 
