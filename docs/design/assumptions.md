@@ -54,6 +54,11 @@ deployed versions before the dependent part is built.
   with `spiffe` 0.20 and `spiffe-rustls` 0.12, both ways; a certificate one
   site's `pki-spire` issues under the other's name is refused as
   `UnknownIssuer`.
+- **A32.** `spire-server entry create` and `update` with `-data` keep a given
+  entry ID, an update changes selectors and the SPIFFE ID in place, and a refused
+  entry is reported only in its result status, the exit status being 0
+  ([14.3](../workload-registration/)). Seen on SPIRE 1.16.0 with SQLite; no
+  check covers it yet.
 
 ### PostgreSQL/Patroni/etcd on NixOS
 

@@ -25,6 +25,7 @@
 - [Unseal models](design/unseal-models.md)
 - [Operator tooling](design/operator-tooling.md)
 - [Sites and federation](design/federation.md)
+- [Workload registration](design/workload-registration.md)
 - [Assumptions to verify](design/assumptions.md)
 
 # Development

@@ -33,7 +33,7 @@ parts of this design.
 | **Ceremony officer**        | Run the signed tooling                                                                                                                       | Act without quorum and a witness                                         |
 | **Security officer**        | Approve policy, PKI, Transit, audit and role-model changes; hold the PCR-policy signing approval; review audit; approve emergency operations | Deploy, SSH to hosts, hold shares or operator/admin roles                |
 | **Auditor**                 | Read-only on the external log store and audit configuration                                                                                  | Any write                                                                |
-| **Trust-plane admin**       | Author and apply NixOS/OpenBao/SPIRE changes through CI after approval; incident response                                                    | Approve own changes; change audit config; read secrets or key material   |
+| **Trust-plane admin**       | Author NixOS/OpenBao/SPIRE changes in git, applied after approval; incident response                                                         | Approve own changes; change audit config; read secrets or key material   |
 | **Trust-plane operator**    | Observability, approved runbooks (restart service, drain node), bastion SSH                                                                  | Writes to policy/PKI/Transit; sudo outside the allowlist                 |
 | **Identity operator**       | `storage-operator` management RPCs within rate limits; observability; runbooks                                                               | Read DEK/KEK/signing keys; approve own emergency rotation; change policy |
 | **Identity admin (deploy)** | Author and apply configuration, images and OPA policy through CI after approval                                                              | Approve own changes; touch the log pipeline                              |
@@ -128,8 +128,11 @@ its compensating control (extra review, logging alert) in the change system.
   roles, SPIRE entries or Transit keys for IAM or the KMS are pull requests
   against the trust-plane repository, approved by the trust-plane security
   officer.
-- **SPIRE** registration entries are code, applied by CI; the admin API is on a
-  local socket; manual entries are break-glass and alert.
+- **SPIRE** registration entries are code. The site pulls them from git and
+  applies only commits with two approvals
+  ([14](../workload-registration/)); CI has no access to SPIRE. The admin API is
+  on a local socket; manual entries are break-glass and alert. _Current state:_
+  nothing applies declared entries yet.
 
 ### 7.6 Per-area rules
 
@@ -229,7 +232,7 @@ location. Retention 1 year online, 7 years archived (adjust to compliance).
   from an unexpected token or address; seal/unseal events, TPM unseal or PCR
   failures, Raft peer changes; audit device added/removed/failing; policy,
   auth-method or mount changes not made by CI; drift; Transit key deletion or
-  config change outside schedule; SPIRE entries created outside CI; new SSH
+  config change outside schedule; SPIRE entries not declared in git; new SSH
   login or sudo outside the allowlist; PostgreSQL/etcd role changes.
 - Identity: emergency rotation, emergency-store write, quarantine or
   `ClearQuarantine`, DEK rotation outside schedule; management RPC from an

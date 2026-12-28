@@ -72,18 +72,19 @@ Multi-region OpenBao, FIPS-validated operation of the Transit path
 Section numbers are global across all parts; cross-references link to the part
 that holds the section.
 
-| Part                                             | Sections   | Content                                                                 |
-| ------------------------------------------------ | ---------- | ----------------------------------------------------------------------- |
-| [Trust Model](design/trust-model/)               | 2          | Tiers, perimeters, trust rules, threat model                            |
-| [Architecture](design/architecture/)             | 3          | Overview, cold-start order, placement, network flows                    |
-| [Tier 0](design/tier0/index.md)                  | 4.1        | Offline root: CAs, custody, ceremonies, tool, runbook                    |
-| [Building the Root of Trust](design/building/)   | 4.2–4.5    | OpenBao cluster, TPM policy, lifecycle, day-0 ceremony                  |
-| [Identity Perimeter](design/identity-perimeter/) | 5          | keystone-rs KEK, Raft DEK, learner fleet                                |
-| [KMS Perimeter](design/kms-perimeter/)           | 6          | KMS OpenBao and KMS service                                             |
-| [Administration](design/administration/)         | 7          | Roles, authentication, break-glass, two-person control, audit, staffing |
-| [Resilience](design/resilience/)                 | 8          | Events, dual-trust rollover, rekey of U, SPIRE PostgreSQL               |
-| [Crypto Inventory](design/crypto-inventory/)     | 9          | FIPS and crypto inventory                                               |
-| [Decisions](design/decisions/)                   | 10         | Resolved and open decisions                                             |
-| [Unseal models](design/unseal-models/)           | 11         | Auto-unseal security models and option comparison                      |
-| [Sites and federation](design/federation/)       | 13         | Trust domain per site, SPIRE federation, verifier trust anchors         |
-| [Assumptions](design/assumptions/)               | Appendix A | Behaviour to verify against deployed versions                           |
+| Part                                                   | Sections   | Content                                                                 |
+| ------------------------------------------------------ | ---------- | ----------------------------------------------------------------------- |
+| [Trust Model](design/trust-model/)                     | 2          | Tiers, perimeters, trust rules, threat model                            |
+| [Architecture](design/architecture/)                   | 3          | Overview, cold-start order, placement, network flows                    |
+| [Tier 0](design/tier0/index.md)                        | 4.1        | Offline root: CAs, custody, ceremonies, tool, runbook                   |
+| [Building the Root of Trust](design/building/)         | 4.2–4.5    | OpenBao cluster, TPM policy, lifecycle, day-0 ceremony                  |
+| [Identity Perimeter](design/identity-perimeter/)       | 5          | keystone-rs KEK, Raft DEK, learner fleet                                |
+| [KMS Perimeter](design/kms-perimeter/)                 | 6          | KMS OpenBao and KMS service                                             |
+| [Administration](design/administration/)               | 7          | Roles, authentication, break-glass, two-person control, audit, staffing |
+| [Resilience](design/resilience/)                       | 8          | Events, dual-trust rollover, rekey of U, SPIRE PostgreSQL               |
+| [Crypto Inventory](design/crypto-inventory/)           | 9          | FIPS and crypto inventory                                               |
+| [Decisions](design/decisions/)                         | 10         | Resolved and open decisions                                             |
+| [Unseal models](design/unseal-models/)                 | 11         | Auto-unseal security models and option comparison                       |
+| [Sites and federation](design/federation/)             | 13         | Trust domain per site, SPIRE federation, verifier trust anchors         |
+| [Workload registration](design/workload-registration/) | 14         | SPIRE entries: declaration, approval, pull and apply                    |
+| [Assumptions](design/assumptions/)                     | Appendix A | Behaviour to verify against deployed versions                           |

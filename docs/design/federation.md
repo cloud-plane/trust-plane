@@ -227,6 +227,5 @@ Open:
 - **Verifiers of OpenBao's server certificate** (Raft join, SPIRE, node renewal)
   still anchor at the offline root; the change to the site's transport CA is not
   tested.
-- **Workload registration.** How entries are declared and applied without CI
-  access to SPIRE is a separate design; [7.5](../administration/) still says CI
-  applies them.
+- **Workload registration** is designed ([14](../workload-registration/)) and
+  not implemented.

@@ -75,7 +75,7 @@ cluster.
 
 | Secret                              | In the lab (`~/trust-lab/state/`)    | In production                           | Who holds it          | If it is lost                                                              |
 | ----------------------------------- | ------------------------------------ | --------------------------------------- | --------------------- | -------------------------------------------------------------------------- |
-| Root and transport CA key shares    | `cards/t0-*.card`                    | Custodians' YubiKeys, separate sites    | 5 Tier 0 custodians   | Below 3: nothing new can be signed; a new root, pinned again everywhere.   |
+| Root and transport CA key shares    | `cards/t0-*.card`                    | Custodians' YubiKeys, separate sites    | 3 Tier 0 custodians   | Below 2: nothing new can be signed; a new root, pinned again everywhere.   |
 | Unseal shares (wrapped)             | `init/<name>.pgp`                    | Each operator's own file                | 3 Tier 1 operators    | Below 2: OpenBao stays sealed after a restart and its data is unreadable.  |
 | Operator OpenPGP keys               | `cards/<name>.card`                  | Operator's YubiKey                      | Each operator         | That operator's share.                                                     |
 | Root token                          | `init/root-token.pgp`, revoked       | Revoked after day 0                     | nobody                | Nothing: a quorum of shares makes a new one.                               |

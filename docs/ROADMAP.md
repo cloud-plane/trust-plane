@@ -74,6 +74,9 @@
   `colmena` exists.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
+  `renew` logs in to OpenBao even when nothing is due, so with manual unseal the
+  run 30 seconds after a boot finds it sealed and leaves a failed unit until the
+  next hourly run.
 - The Tier 1 profile's two audit devices are both files on the same node
   (design 7.7); shipping one off the host is left to the site.
 - The `pki-operators` intermediate has no signing profile.
@@ -95,12 +98,13 @@
 - Datastore CAs (design 13.5): the Tier 1 profile, `mkBaoConfig` and the lab use
   `pki-etcd` and `pki-db`, self-signed and pinned by the site. The CAs last one
   year and their replacement is not written or tested, so a cluster stops when
-  they expire. `tier1-cluster` covers the bootstrap; the lab itself has not been
-  run with this change.
+  they expire. `tier1-cluster` covers the bootstrap.
 - Sites (design 13): Tier 0 has a trust domain, a transport CA and a
   `pki-spire` per site, without a URI constraint, and `pki-spire` is imported
   without the root. Federation is proven by a VM test with hand-written
   settings only: `trust.spire` has no setting for it.
+- SPIRE workload registration (design 14) is not implemented: entries are
+  created by hand or by the tests.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts
