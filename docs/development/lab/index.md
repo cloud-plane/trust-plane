@@ -12,10 +12,10 @@ directory and builds against the working tree.
 ## Step by step
 
 Follow the pages in order. To practise the offline ceremony alone, go straight
-to [Tier 0](tier0.md#set-up); it needs no machines. Each step says what it is for, what to type, what to
-see and what production does instead. To rehearse the ceremony as production
-runs it, with the shipped tool and cards in a reader, use the
-[ceremony machine](ceremony.md).
+to [Tier 0](tier0.md#set-up); it needs no machines. Each step says what it is
+for, what to type, what to see and what production does instead. To rehearse the
+ceremony as production runs it, with the shipped tool and cards in a reader, use
+the [ceremony machine](ceremony.md).
 
 1. [Tier 1: build the nodes](tier1-build.md): machines, encrypted disk, Secure
    Boot, TPM.
@@ -30,9 +30,10 @@ runs it, with the shipped tool and cards in a reader, use the
 ## By hand or by script
 
 Every step has a script command and, where the lab allows it, the same work by
-hand. Both use the same files under `~/trust-lab/state`, so you can do one step
-by hand and the next by script. The script prints each command that changes
-something with the host it runs on.
+hand. They are alternatives: do one of them, not both. Both use the same files
+under `~/trust-lab/state`, so you can do one step by hand and the next by
+script. The script prints each command that changes something with the host it
+runs on.
 
 Two steps are the script's alone, because they only build the lab: creating the
 virtual machines and writing the operator keys into the simulated repository.
@@ -42,14 +43,18 @@ shell, after [the machines exist](tier1-build.md#create-the-machines):
 
 ```bash
 . lab/env.sh
-ssh-add $state/admin    # admin_sk if `create` made a FIDO2 key; sudo asks the agent
 ```
 
-`lab/env.sh` defines the few shortcuts the pages use:
-`trust_ops`, `on`, `installer`, `login`, `share`, `roottoken`. The offline
-tool is not wrapped: you type `trust-ops-tier0` with all its options.
-Read it once. Blocks are labelled **operator** (your machine), **ceremony host**
-(air-gapped in production), **installer** or **node**.
+`sudo` on a node asks for no password: it asks the SSH agent for a signature.
+`lab/trust-lab ssh` (and `on`) start an agent for the session that holds only
+the admin key. With a FIDO2 key, touch it at login and again at each `sudo`;
+nothing is printed while it waits.
+
+`lab/env.sh` defines the few shortcuts the pages use: `trust_ops`, `on`,
+`installer`, `login`, `share`, `roottoken`. The offline tool is not wrapped: you
+type `trust-ops-tier0` with all its options. Read it once. Blocks are labelled
+**operator** (your machine), **ceremony host** (air-gapped in production),
+**installer** or **node**.
 
 ## The trust chain
 
@@ -73,19 +78,19 @@ cluster.
 
 ## The secrets
 
-| Secret                              | In the lab (`~/trust-lab/state/`)    | In production                           | Who holds it          | If it is lost                                                              |
-| ----------------------------------- | ------------------------------------ | --------------------------------------- | --------------------- | -------------------------------------------------------------------------- |
-| Root and transport CA key shares    | `cards/t0-*.card`                    | Custodians' YubiKeys, separate sites    | 3 Tier 0 custodians   | Below 2: nothing new can be signed; a new root, pinned again everywhere.   |
-| Unseal shares (wrapped)             | `init/<name>.pgp`                    | Each operator's own file                | 3 Tier 1 operators    | Below 2: OpenBao stays sealed after a restart and its data is unreadable.  |
-| Operator OpenPGP keys               | `cards/<name>.card`                  | Operator's YubiKey                      | Each operator         | That operator's share.                                                     |
-| Root token                          | `init/root-token.pgp`, revoked       | Revoked after day 0                     | nobody                | Nothing: a quorum of shares makes a new one.                               |
-| `ci` identity (writes configuration) | `identities/ci.key`                 | Not decided; guard as the root token    | an operator, for now  | Declare a new certificate, apply it as `emergency`.                        |
-| `emergency` identity (break-glass)  | `identities/emergency.key`           | Sealed, offline                         | two-person custody    | Declare a new one, apply it as `ci`.                                       |
-| Admin identity `alice` (reads, Raft) | `identities/alice.key`              | PIV 9a on the person's card             | that person           | Declare the new certificate.                                               |
-| Disk recovery passphrase            | `recovery.<node>`                    | Escrow, one per node                    | the escrow            | A node whose TPM refuses cannot start: replace it.                         |
-| Secure Boot keys                    | on the node's encrypted disk         | the same                                | the node              | Make new ones and enrol them.                                              |
-| Node TLS keys                       | on the node                          | the same                                | the node              | New request, signed by the transport CA.                                   |
-| SSH admin key                       | `admin`, or `admin_sk` (FIDO2)       | The admin's security key                | each admin            | Another admin replaces it in the site.                                     |
+| Secret                               | In the lab (`~/trust-lab/state/`) | In production                        | Who holds it         | If it is lost                                                             |
+| ------------------------------------ | --------------------------------- | ------------------------------------ | -------------------- | ------------------------------------------------------------------------- |
+| Root and transport CA key shares     | `cards/t0-*.card`                 | Custodians' YubiKeys, separate sites | 3 Tier 0 custodians  | Below 2: nothing new can be signed; a new root, pinned again everywhere.  |
+| Unseal shares (wrapped)              | `init/<name>.pgp`                 | Each operator's own file             | 3 Tier 1 operators   | Below 2: OpenBao stays sealed after a restart and its data is unreadable. |
+| Operator OpenPGP keys                | `cards/<name>.card`               | Operator's YubiKey                   | Each operator        | That operator's share.                                                    |
+| Root token                           | `init/root-token.pgp`, revoked    | Revoked after day 0                  | nobody               | Nothing: a quorum of shares makes a new one.                              |
+| `ci` identity (writes configuration) | `identities/ci.key`               | Not decided; guard as the root token | an operator, for now | Declare a new certificate, apply it as `emergency`.                       |
+| `emergency` identity (break-glass)   | `identities/emergency.key`        | Sealed, offline                      | two-person custody   | Declare a new one, apply it as `ci`.                                      |
+| Admin identity `alice` (reads, Raft) | `identities/alice.key`            | PIV 9a on the person's card          | that person          | Declare the new certificate.                                              |
+| Disk recovery passphrase             | `recovery.<node>`                 | Escrow, one per node                 | the escrow           | A node whose TPM refuses cannot start: replace it.                        |
+| Secure Boot keys                     | on the node's encrypted disk      | the same                             | the node             | Make new ones and enrol them.                                             |
+| Node TLS keys                        | on the node                       | the same                             | the node             | New request, signed by the transport CA.                                  |
+| SSH admin key                        | `admin`, or `admin_sk` (FIDO2)    | The admin's security key             | each admin           | Another admin replaces it in the site.                                    |
 
 Everything in the lab is a throwaway software key in one directory. That is the
 largest difference from production.
@@ -93,8 +98,7 @@ largest difference from production.
 ## Requirements
 
 - libvirt (`qemu:///system`) with a `default` network (`create` starts it if it
-  is down), KVM, swtpm and
-  the OVMF Secure Boot firmware (`/usr/share/OVMF`).
+  is down), KVM, swtpm and the OVMF Secure Boot firmware (`/usr/share/OVMF`).
 - `vsmartcard-vpcd`, the virtual smartcard reader, with `pcscd` restarted.
 - Nix with flakes; about 12 GiB of free memory and 25 GiB of disk in `~`.
 - Your user in the `libvirt` group.

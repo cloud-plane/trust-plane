@@ -4,8 +4,8 @@ linkTitle: "Drills"
 weight: 5
 ---
 
-Break the lab and repair it without `destroy`. Start with `. lab/env.sh` and
-`ssh-add`. Ceremony drills are on the [Tier 0 page](tier0.md#break-it).
+Break the lab and repair it without `destroy`. Start with `. lab/env.sh`.
+Ceremony drills are on the [Tier 0 page](tier0.md#break-it).
 
 ## One node down
 
@@ -64,8 +64,8 @@ prompt after the reboot is the drill.
 ## The firmware refuses to boot
 
 What a rotation with unsigned boot files leads to. The console shows
-`Access Denied -- rejected probably by Secure Boot` and no passphrase prompt. The
-disk is fine, and so is the signing key on it. Empty the firmware's keys (a
+`Access Denied -- rejected probably by Secure Boot` and no passphrase prompt.
+The disk is fine, and so is the signing key on it. Empty the firmware's keys (a
 server's firmware setup; here, fresh firmware variables), boot, sign and enrol
 again:
 

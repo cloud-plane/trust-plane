@@ -1261,9 +1261,13 @@ def after_rotation(node, operators):
 
 
 def ssh(args):
+    """A session of the admin account. `sudo` on the node asks the forwarded
+    agent, so each session gets an agent of its own that holds the admin key and
+    nothing else: the desktop's keys stay at home."""
     key = next(p for p in (STATE / "admin_sk", STATE / "admin") if p.exists())
     argv = ssh_argv(args.node, "alice", key=key)
-    os.execvp("ssh", [*argv[:-1], "-A", argv[-1], *args.command])
+    argv = [*argv[:-1], "-A", argv[-1], *args.command]
+    os.execvp("ssh-agent", ["ssh-agent", "sh", "-c", 'ssh-add -q "$0" && exec "$@"', str(key), *argv])
 
 
 def status(_args):
