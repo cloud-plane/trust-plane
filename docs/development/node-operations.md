@@ -31,7 +31,7 @@ changed, `systemctl restart openbao`). For each node:
 
 1. `systemctl reboot`. The disk opens with the TPM, the node certificate keys
    are unsealed from it, etcd, Patroni and SPIRE start on their own.
-2. OpenBao comes up sealed: [unseal it](../operator-unseal/).
+2. OpenBao comes up sealed: [unseal it](operator-unseal.md).
 3. Wait for the cluster, then take the next node.
 
 A switch leaves the running OpenBao alone, so a new OpenBao configuration only
@@ -82,7 +82,7 @@ before starting. One node at a time, as root:
 3. Reboot and type the recovery passphrase on the console.
 4. `trust-disk enroll`, then reboot again: the disk opens unattended. Remove
    `/var/tmp/sbctl`, which holds the old private keys.
-5. [Unseal](../operator-unseal/). The node certificates come from OpenBao, so
+5. [Unseal](operator-unseal.md). The node certificates come from OpenBao, so
    this goes first.
 6. Get new certificates and start what was waiting for them:
 
@@ -113,7 +113,7 @@ For a node whose hardware is lost. The other two must be unsealed.
    etcdctl member remove <id>
    ```
 
-3. Install the replacement as [a new node](../consuming/) with the same name and
+3. Install the replacement as [a new node](consuming.md) with the same name and
    address: Secure Boot keys, TPM enrolment, transport certificates.
 4. Unseal it. It joins Raft and receives the data.
 5. Add it to etcd on a survivor, and tell the new node to join rather than

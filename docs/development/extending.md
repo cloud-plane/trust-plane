@@ -21,7 +21,7 @@ weight: 6
 
 1. Add the name and address to `addresses` in `hosts/default.nix` (the address
    also feeds `trust.spireDb.nodes`). Downstream repositories add it to the
-   `nodes` of their `lib.mkFleet` call instead; see [Consuming](../consuming/).
+   `nodes` of their `lib.mkFleet` call instead; see [Consuming](consuming.md).
 2. Replace `hosts/hardware-placeholder.nix` usage with the machine's generated
    hardware config (keep `mkDefault` so the placeholder keeps working for new
    machines).

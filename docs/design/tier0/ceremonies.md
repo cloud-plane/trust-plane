@@ -74,7 +74,7 @@ session with its custodian quorum ([4.1.1](hierarchy.md)).
 - `env check` — the host environment check alone ([4.1.5](host.md)).
 - `verify` — check a ceremony directory with no card (below).
 
-The audit file format is shared with Tier 1 ([12.3](../operator-tooling.md)).
+The audit file format is shared with Tier 1 ([12.3](../tier1/cli.md)).
 
 #### Ceremony directory and verification
 

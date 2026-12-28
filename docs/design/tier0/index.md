@@ -1,7 +1,7 @@
 ---
 title: "Root of Trust: Tier 0"
 linkTitle: "Tier 0"
-weight: 4
+weight: 3
 ---
 
 Part of the [Root of Trust](../../index.md) design. Section numbers are global
@@ -40,3 +40,14 @@ What the design protects, and how:
 The procedures are rehearsed in the dev lab's
 [Tier 0 page](../../development/lab/tier0.md); the tests are listed in
 [testing](../../development/testing.md).
+
+### Escrow set
+
+Reviewed annually, and escrowed beside the root for both tiers: 3-of-5 shares of
+unseal key U; PCR-policy signing key backup (same quorum as U, see
+[4.2](../tier1/openbao.md)); LUKS recovery passphrases; location and credentials
+of the OpenBao snapshots. The Tier 0 root CA escrows itself: its M-of-N
+card-held shares (4.1) are the recovery path — at or above threshold the root is
+reconstructible from the surviving cards, below it, rollover (design 8.2); the
+annual review re-attests every share object and retires cards near end of life
+via re-share ceremonies (A22).

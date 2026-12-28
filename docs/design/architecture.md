@@ -4,8 +4,8 @@ linkTitle: "Architecture"
 weight: 2
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## 3. Architecture
 
@@ -51,40 +51,41 @@ TPM / measured boot -> root OpenBao (offline-signed TLS) -> etcd -> PostgreSQL
   (tenant authorization via IAM)
 ```
 
-The SPIRE VM attestor's use of IAM JWKS (rule [2.2.3](../trust-model/)) is
+The SPIRE VM attestor's use of IAM JWKS (rule [2.2.3](trust-model.md)) is
 deliberately **not** on this path: it only gates tenant VM attestation, after
 everything above is running.
 
 - **OpenBao depends on nothing above itself.** Its listener/Raft certificates
-  and node client credentials are signed offline ([4.3](../building/)). Only the
-  JWT auth mount used by IAM and other consumers calls the SPIRE OIDC discovery
-  provider's JWKS; core OpenBao, its PKI and the node cert-auth path do not.
+  and node client credentials are signed offline ([4.3](tier1/nodes.md)). Only
+  the JWT auth mount used by IAM and other consumers calls the SPIRE OIDC
+  discovery provider's JWKS; core OpenBao, its PKI and the node cert-auth path
+  do not.
 - **SPIRE servers authenticate to OpenBao with their node certificate (cert
   auth)**, not with SPIRE-issued JWTs, for UpstreamAuthority access.
 - PostgreSQL and etcd certificates come from `pki-db` and `pki-etcd`, never from
-  SPIRE ([13.5](../federation/)).
+  SPIRE ([13.5](tier1/federation.md)).
 - SPIRE needs OpenBao only at first start and when rotating its signing CA (TTL
   7-14 days, rotation at half-life). It therefore tolerates an OpenBao outage of
   up to half the CA TTL: about 3.5 days with a 7-day TTL, 7 days with 14.
 - The Tier 1 audit sink is external to Tier 1; losing it does not stop OpenBao
-  as long as a second audit device is healthy ([7.7](../administration/)).
+  as long as a second audit device is healthy ([7.7](administration.md)).
 
 ### 3.3 Placement
 
-| Component                                                                   | Where                                                                                                        | Notes                                                                                                        |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| Offline root, escrow                                                        | Offline                                                                                                      | ceremonies only                                                                                              |
-| OpenBao, SPIRE server (+ OIDC discovery provider), PostgreSQL/Patroni, etcd | Dedicated bare-metal Tier 1 hosts (three hosts shared by these four)                                         | not on shared k8s: cycle with k8s consumers; TPM/PCR lock needs bare metal                                   |
-| IAM voters, legacy SQL                                                      | Separate Tier 2 hosts, or a dedicated k8s pool built to the same baseline                                    | never on Tier 1 hosts                                                                                        |
-| IAM learners                                                                | Tier 2 hosts or dedicated k8s pools built to the identity-perimeter baseline (rule [2.2.4](../trust-model/)) | they hold the DEK; phase 1 decrypt-only Transit role, phase 2 no root access ([5.3](../identity-perimeter/)) |
-| KMS OpenBao                                                                 | Tier 2 hosts (bare metal preferred, because its seal token is TPM-sealed) or dedicated k8s pool              | auto-unsealed by root Transit; reachable only by the KMS service and its operators                           |
-| KMS service                                                                 | Tier 2 hosts or dedicated k8s pool                                                                           | tenant-facing; talks to the KMS OpenBao                                                                      |
+| Component                                                                   | Where                                                                                                       | Notes                                                                                                       |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Offline root, escrow                                                        | Offline                                                                                                     | ceremonies only                                                                                             |
+| OpenBao, SPIRE server (+ OIDC discovery provider), PostgreSQL/Patroni, etcd | Dedicated bare-metal Tier 1 hosts (three hosts shared by these four)                                        | not on shared k8s: cycle with k8s consumers; TPM/PCR lock needs bare metal                                  |
+| IAM voters, legacy SQL                                                      | Separate Tier 2 hosts, or a dedicated k8s pool built to the same baseline                                   | never on Tier 1 hosts                                                                                       |
+| IAM learners                                                                | Tier 2 hosts or dedicated k8s pools built to the identity-perimeter baseline (rule [2.2.4](trust-model.md)) | they hold the DEK; phase 1 decrypt-only Transit role, phase 2 no root access ([5.3](identity-perimeter.md)) |
+| KMS OpenBao                                                                 | Tier 2 hosts (bare metal preferred, because its seal token is TPM-sealed) or dedicated k8s pool             | auto-unsealed by root Transit; reachable only by the KMS service and its operators                          |
+| KMS service                                                                 | Tier 2 hosts or dedicated k8s pool                                                                          | tenant-facing; talks to the KMS OpenBao                                                                     |
 
 **Why IAM is not on Tier 1 hosts:** it is the most exposed service (user API
 traffic, auth and plugin code). A compromise on a Tier 1 host reaches the local
 OpenBao socket and process memory, etcd, the database and the node's TPM-held
 identity; root on a Tier 1 host is a full trust-plane compromise
-([2.3](../trust-model/)). It also competes for fsync-sensitive NVMe with etcd,
+([2.3](trust-model.md)). It also competes for fsync-sensitive NVMe with etcd,
 OpenBao Raft and the PostgreSQL WAL, so bursts or snapshot catch-up can trigger
 etcd elections or Patroni failovers.
 
@@ -113,11 +114,11 @@ k8s API that does **not** authenticate through IAM.
 | Tier 1 services and OpenBao Agents | OpenBao API (8200)                       | cert issuance and renewal, SPIRE upstream authority                                                        |
 | Root OpenBao                       | SPIRE OIDC discovery provider (443)      | JWKS for the JWT auth mount                                                                                |
 | SPIRE servers                      | PostgreSQL (5432) via HAProxy/multi-host | datastore                                                                                                  |
-| SPIRE servers                      | IAM attestation JWKS                     | VM attestor, tenant SVIDs only, fail closed (rule [2.2.3](../trust-model/))                                |
+| SPIRE servers                      | IAM attestation JWKS                     | VM attestor, tenant SVIDs only, fail closed (rule [2.2.3](trust-model.md))                                 |
 | SPIRE agents                       | SPIRE servers (8081)                     | attestation, SVIDs                                                                                         |
-| SPIRE servers                      | SPIRE servers of federated sites (8443)  | trust bundle exchange ([13.3](../federation/))                                                             |
+| SPIRE servers                      | SPIRE servers of federated sites (8443)  | trust bundle exchange ([13.3](tier1/federation.md))                                                        |
 | IAM voters                         | Root OpenBao API (8200)                  | Transit KEK (JWT-SVID auth)                                                                                |
-| IAM learners (phase 1 only)        | Root OpenBao API (8200)                  | Transit decrypt (JWT-SVID auth), rate-limited; removed in phase 2 ([5.3](../identity-perimeter/))          |
+| IAM learners (phase 1 only)        | Root OpenBao API (8200)                  | Transit decrypt (JWT-SVID auth), rate-limited; removed in phase 2 ([5.3](identity-perimeter.md))           |
 | IAM voters                         | IAM voters and learners                  | Raft replication, `FetchDek` (SVID mTLS)                                                                   |
 | IAM learners                       | IAM voters                               | Raft, `FetchDek`, write forwarding (SVID mTLS)                                                             |
 | IAM                                | Legacy SQL database                      | SQL over SVID mTLS                                                                                         |

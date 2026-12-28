@@ -33,10 +33,11 @@ virsh -c qemu:///system destroy trust-lab-node-03
 login alice | trust_ops cluster status; echo "exit $?"
 ```
 
-Expected: `bao login failed: openbao returned 307: no error text`, then
-`cluster status failed: no token on stdin`, exit 1. The 307 is a standby sending
-you to a leader that does not exist: one node of three cannot commit anything,
-so nothing that needs a new token works, `alice`'s included.
+Expected: `bao login failed: openbao returned ...`, then
+`cluster status failed: no token on stdin`, exit 1. The login fails with 500
+`local node not active but active cluster node not found`, or with 307 while the
+remaining node still points at the old leader: one node of three cannot commit
+anything, so nothing that needs a new token works, `alice`'s included.
 `trust_ops node seal-status` still answers, `sealed=false`: unsealed is not the
 same as usable.
 

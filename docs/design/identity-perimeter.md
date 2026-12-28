@@ -1,11 +1,11 @@
 ---
 title: "Root of Trust: Identity Perimeter (IAM)"
 linkTitle: "Identity Perimeter"
-weight: 4
+weight: 5
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## 5. Identity perimeter: IAM
 
@@ -30,7 +30,7 @@ Required new work:
    into another cluster or substituted with an older DEK version.
 2. **Auth to the root OpenBao with a JWT-SVID** (audience `bao`) through the JWT
    auth method against the SPIRE OIDC discovery provider's JWKS
-   ([item A4](../assumptions/)), with separate roles bound to the voter and
+   ([item A4](assumptions.md)), with separate roles bound to the voter and
    learner SPIFFE ID patterns (e.g. `spiffe://<td>/keystone/raft/voter/*`,
    `.../learner/*`).
 3. **Least privilege:** voters (and any node that may lead and rotate) get
@@ -61,7 +61,7 @@ Required new work:
 
 **Learners hold the DEK.** Whatever path delivers it, a learner can read all
 Raft data, so learner hosts are in the identity perimeter and meet the Tier 2
-baseline (rule [2.2.4](../trust-model/)). Decrypt-only Transit stops a learner
+baseline (rule [2.2.4](trust-model.md)). Decrypt-only Transit stops a learner
 from creating wraps; it does not limit what a compromised learner can read.
 
 #### Phased DEK delivery to learners

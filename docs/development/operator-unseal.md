@@ -9,7 +9,7 @@ baseline, and what it costs. The security rationale for the unseal models
 overall (the trilemma and the four options) is design 11; this page is the
 operational companion. Manual unseal is **not** the default: routine reboots
 unseal unattended from the TPM (design 4.3), as covered in
-[TPM tools](../tpm-tools/). Under a recorded decision (design 10) a site may
+[TPM tools](tpm-tools.md). Under a recorded decision (design 10) a site may
 adopt it as its **primary** model; that mode is covered in
 [Manual unseal as the primary model](#manual-unseal-as-the-primary-model).
 
@@ -198,5 +198,5 @@ unseal through the local unix listener.
 - Design 10 - the recorded decision making option D a supported opt-in mode.
 - Design 4.3 and 4.5 - TPM policy, the lock PCR, the day-0 ceremony and escrow.
 - Design 7.3, 7.6, 7.7 - identities, ceremonies, logging and alerts.
-- [TPM tools](../tpm-tools/) and [Testing](../testing/) - the automatic path and
+- [TPM tools](tpm-tools.md) and [Testing](testing.md) - the automatic path and
   how it is proven.

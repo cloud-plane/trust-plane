@@ -27,7 +27,7 @@ A′); U's escrow stays offline media per design 4.5.
 
 - [ ] Closures built from a reviewed revision; three nodes booted into their
       signed closure; the bootstrap node identified (`bootstrapNode`,
-      [Consuming](../consuming/)).
+      [Consuming](consuming.md)).
 - [ ] Hardware enrolled: each TPM's EK certificate chain verified against the
       receiving inventory and fingerprint-compared (design 4.5 step 1) — a rogue
       machine must never receive U.
@@ -79,7 +79,7 @@ before etcd, Patroni and SPIRE can start. Do it between steps 6 and 8. What
 OpenBao must hold is
 [declared in the site repository](#the-declared-configuration); every command
 takes the token on stdin, and the site options of
-[Operator unseal](../operator-unseal/) (`--site-dir`, `--node`):
+[Operator unseal](operator-unseal.md) (`--site-dir`, `--node`):
 
 ```sh
 alias token='gpg --decrypt root-token.pgp'
@@ -111,7 +111,7 @@ alias token='gpg --decrypt root-token.pgp'
 3. The CA keys. Each is generated inside OpenBao and stays there.
 
    etcd and PostgreSQL each trust a self-signed CA of their own
-   ([design 13.5](../design/federation.md#135-which-ca-each-verifier-trusts)).
+   ([design 13.5](../design/tier1/federation.md#135-which-ca-each-verifier-trusts)).
    `generate-ca` prints the public certificate:
 
    ```sh
@@ -315,7 +315,7 @@ is seen only in the audit log. Nothing runs it on a schedule yet.
 - The site sets `trust.tpmUnseal.enable = false` (design 11.5); OpenBao boots
   **sealed** and stays sealed until operators unseal.
 - Sealed window: operators decrypt their own artifact on-card and submit via the
-  transports and rules of [Operator unseal](../operator-unseal/) — mlocked
+  transports and rules of [Operator unseal](operator-unseal.md) — mlocked
   buffers, stdin only, never argv. Threshold M-of-N, server-side reconstruction;
   duplicate shares do not advance progress.
 - Migrating an existing 1/1 seal to M-of-N: the `rotate-keys` nonce flow (design
@@ -360,7 +360,7 @@ nix build -L .#checks.x86_64-linux.bao-init-pgp
 
 VM-level coverage: `manual-unseal` (model D: sealed boot, threshold behaviour,
 in-place re-unseal) and `bao-cluster` (model A: EK-bound delivery, cold start,
-tamper-stays-sealed) — [Testing](../testing/).
+tamper-stays-sealed) — [Testing](testing.md).
 
 ## See also
 
@@ -368,5 +368,5 @@ tamper-stays-sealed) — [Testing](../testing/).
   (recovery), 10 (model D opt-in), 11 (seal models), 12.2/12.3/12.5/12.7
   (tooling, records, roster, protocol).
 - [Tier 0 root CA ceremony](../design/tier0/runbook.md),
-  [Operator unseal](../operator-unseal/), [TPM tools](../tpm-tools/),
-  [Testing](../testing/).
+  [Operator unseal](operator-unseal.md), [TPM tools](tpm-tools.md),
+  [Testing](testing.md).

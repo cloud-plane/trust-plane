@@ -16,39 +16,39 @@ parts of the Root of Trust design.
   the roster). Each share is PGP-wrapped to the holder's roster **Tier 0**
   OpenPGP key (never a key that also wraps a Tier 1 unseal artifact, design
   12.5), and only the ciphertext is written, **only** as a PIV data object, by
-  one of the retired certificate objects (`5fc10d`–`5fc120`, one per CA),
-  which YubiKeys and other PIV cards both store
-  (`ykman piv objects import`, management key; reads need no PIN, A17), one
-  share per custodian card and CA; the same dual-applet card holds the OpenPGP
-  decryption key. A roster may name another object per holder, also in the
-  Yubico-writable range (`5f0000`–`5fffff`) on a YubiKey. A card other than a
-  YubiKey needs an AES management key. The OpenPGP applet's private use object
-  `0102` was not selected as storage: seven Curve25519 shares take 2116 of its
-  4096 bytes, seven RSA-4096 ones would take 5224. Objects are hash-attested at
-  write and re-attested at every read, the plaintext share after decryption
-  (`card write`, `card attest`, `card read` — [4.1.4](ceremonies.md)). Nothing
-  is ever written down: no paper, no files, no disk copies — the cards are the
-  only resting place and the escrow. Secrecy does not ride on unverified
-  firmware object gating: an unprotected export yields ciphertext only, and
-  decryption needs the holder's card and OpenPGP PIN, with touch required on the
-  OpenPGP decryption key (A18; gating A17 hardens the object layer instead of
-  guarding it). Provisioning generates that key **on the card** (never imported,
-  so it is non-exportable, A23), sets the touch policy and unique non-default
-  PINs per card — design 4.1.4. The ceremony host and live ISO are fully trusted
-  with the whole key while it exists in RAM: the recombine-and-sign step runs
-  in-process in the ceremony tool's memory (design 12.4; not yet page-locked, so
-  the host check refuses swap and core dumps), never through a shell-out that
-  would place the key in a file or another process. Signing (annual intermediate
-  signing, transport CA renewal, rollover) is a ceremony on the air-gapped
-  signing machine: verify the quorum approvals, export the M ciphertext objects,
-  decrypt each on-card with the holder's PIN into zeroized buffers, recombine,
-  sign, and wipe — software signing, because the recombined key lives in RAM and
-  not in a token (ykman exposes no signing operation); RAM signing carries no
-  touch approval — the touch-gated import variant stays an open option (design
-  12.8, assumption A21). Loss below threshold is answered by a new root ceremony
-  plus dual-trust rollover ([8.1](../resilience.md), [8.2](../resilience.md)); a
-  dead card above threshold is a re-share (re-import) ceremony, not a rekey. A
-  card also holds its custodian's key for the externally stored unseal artifact
+  one of the retired certificate objects (`5fc10d`–`5fc120`, one per CA), which
+  YubiKeys and other PIV cards both store (`ykman piv objects import`,
+  management key; reads need no PIN, A17), one share per custodian card and CA;
+  the same dual-applet card holds the OpenPGP decryption key. A roster may name
+  another object per holder, also in the Yubico-writable range
+  (`5f0000`–`5fffff`) on a YubiKey. A card other than a YubiKey needs an AES
+  management key. The OpenPGP applet's private use object `0102` was not
+  selected as storage: seven Curve25519 shares take 2116 of its 4096 bytes,
+  seven RSA-4096 ones would take 5224. Objects are hash-attested at write and
+  re-attested at every read, the plaintext share after decryption (`card write`,
+  `card attest`, `card read` — [4.1.4](ceremonies.md)). Nothing is ever written
+  down: no paper, no files, no disk copies — the cards are the only resting
+  place and the escrow. Secrecy does not ride on unverified firmware object
+  gating: an unprotected export yields ciphertext only, and decryption needs the
+  holder's card and OpenPGP PIN, with touch required on the OpenPGP decryption
+  key (A18; gating A17 hardens the object layer instead of guarding it).
+  Provisioning generates that key **on the card** (never imported, so it is
+  non-exportable, A23), sets the touch policy and unique non-default PINs per
+  card — design 4.1.4. The ceremony host and live ISO are fully trusted with the
+  whole key while it exists in RAM: the recombine-and-sign step runs in-process
+  in the ceremony tool's memory (design 12.4; not yet page-locked, so the host
+  check refuses swap and core dumps), never through a shell-out that would place
+  the key in a file or another process. Signing (annual intermediate signing,
+  transport CA renewal, rollover) is a ceremony on the air-gapped signing
+  machine: verify the quorum approvals, export the M ciphertext objects, decrypt
+  each on-card with the holder's PIN into zeroized buffers, recombine, sign, and
+  wipe — software signing, because the recombined key lives in RAM and not in a
+  token (ykman exposes no signing operation); RAM signing carries no touch
+  approval — the touch-gated import variant stays an open option (design 12.8,
+  assumption A21). Loss below threshold is answered by a new root ceremony plus
+  dual-trust rollover ([8.1](../resilience.md), [8.2](../resilience.md)); a dead
+  card above threshold is a re-share (re-import) ceremony, not a rekey. A card
+  also holds its custodian's key for the externally stored unseal artifact
   (design 12.7), so one dead card costs that holder both the root share and
   their U share, and the on-card key has no backup: the U share is recoverable
   only through a new `rotate-keys` (design 8.3), and roster design must keep the

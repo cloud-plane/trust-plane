@@ -140,6 +140,11 @@ jobs:
             echo "::error::KVM is not available on this runner; the NixOS VM tests require it"
             exit 1
           fi
+      # The disk images of secure-boot are built by systemd-repart, which
+      # needs a user namespace inside the build sandbox; Ubuntu's AppArmor
+      # policy refuses that to unprivileged processes by default.
+      - name: Allow user namespaces in the build sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The tests run one at a time: the hosted runner is 4 vCPU / 16 GiB,
       # and these tests together start eighteen QEMU VMs (~23 GiB of guest
       # RAM), which thrashes the runner into the 3600 s driver timeout.

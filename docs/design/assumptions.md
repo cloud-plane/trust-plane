@@ -1,11 +1,11 @@
 ---
 title: "Root of Trust: Assumptions to Verify"
 linkTitle: "Assumptions"
-weight: 10
+weight: 11
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## Appendix A: Assumptions to verify against deployed versions
 
@@ -16,69 +16,69 @@ deployed versions before the dependent part is built.
 
 - **A1.** Transit seal authenticates with a token only (no auth method);
   periodic-token renewal works for the seal; `token_bound_cidrs` is enforced
-  ([4.2](../building/)).
+  ([4.2](tier1/openbao.md)).
 - **A2.** Static-key or PKCS#11 seal availability, and the resulting
-  recovery-key model ([4.2](../building/)).
+  recovery-key model ([4.2](tier1/openbao.md)).
 - **A3.** Namespaces, if used to separate consumers.
 - **A4.** JWT auth against the SPIRE OIDC discovery provider's JWKS
-  ([5.1](../identity-perimeter/)).
+  ([5.1](identity-perimeter.md)).
 - **A5.** Behaviour of `generate-root`, `operator rotate-keys` and
-  `operator rotate` with the 1/1 Shamir seal ([7.4](../administration/),
-  [8.3](../resilience/)); the legacy `operator rekey` endpoint is probed removed
+  `operator rotate` with the 1/1 Shamir seal ([7.4](administration.md),
+  [8.3](resilience.md)); the legacy `operator rekey` endpoint is probed removed
   on OpenBao 2.7.3 (`PUT /sys/rekey/init` → 405).
 - **A6.** Absence of control groups; the CI gate is used instead
-  ([7.5](../administration/)).
+  ([7.5](administration.md)).
 - **A7.** Audit-device failover: requests continue while one of two devices is
-  healthy ([7.7](../administration/)).
-- **A8.** Rate-limit quotas per auth role or path ([3.4](../architecture/),
-  [5.3](../identity-perimeter/)).
+  healthy ([7.7](administration.md)).
+- **A8.** Rate-limit quotas per auth role or path ([3.4](architecture.md),
+  [5.3](identity-perimeter.md)).
 
 ### SPIRE
 
 - **A9.** Vault-compatible UpstreamAuthority plugin against OpenBao
-  ([4.4](../building/)).
+  ([4.4](tier1/certificates.md)).
 - **A10.** Maintained TPM node attestor (10, open item 3).
 - **A11.** Bundle rotation across a changing upstream root
-  ([8.2](../resilience/)).
+  ([8.2](resilience.md)).
 - **A28.** OpenBao's `ca_chain` ends at an imported intermediate whose root was
-  never imported, and SPIRE publishes it as the bundle ([13.2](../federation/)).
-  **Verified** on OpenBao 2.7.3 and SPIRE 1.16.0 by the `spire-federation`
-  check; with the root imported too, the bundle is the root.
+  never imported, and SPIRE publishes it as the bundle
+  ([13.2](tier1/federation.md)). **Verified** on OpenBao 2.7.3 and SPIRE 1.16.0
+  by the `spire-federation` check; with the root imported too, the bundle is the
+  root.
 - **A29.** A renewed `pki-spire` certificate (same key) reaches agents and
-  federated peers before the old one expires ([13.4](../federation/)).
+  federated peers before the old one expires ([13.4](tier1/federation.md)).
   **Verified** by `spire-federation`, with the mount's default issuer switched
   and the SPIRE CA rotation forced. The wait for a rotation on schedule is not
   exercised.
 - **A30.** The `spiffe` crate accepts federated bundles whose authorities are
-  not self-signed ([13.3](../federation/)). **Verified** by `spire-federation`
-  with `spiffe` 0.20 and `spiffe-rustls` 0.12, both ways; a certificate one
-  site's `pki-spire` issues under the other's name is refused as
+  not self-signed ([13.3](tier1/federation.md)). **Verified** by
+  `spire-federation` with `spiffe` 0.20 and `spiffe-rustls` 0.12, both ways; a
+  certificate one site's `pki-spire` issues under the other's name is refused as
   `UnknownIssuer`.
 - **A32.** `spire-server entry create` and `update` with `-data` keep a given
-  entry ID, an update changes selectors and the SPIFFE ID in place, and a refused
-  entry is reported only in its result status, the exit status being 0
-  ([14.3](../workload-registration/)). Seen on SPIRE 1.16.0 with SQLite; no
-  check covers it yet.
+  entry ID, an update changes selectors and the SPIFFE ID in place, and a
+  refused entry is reported only in its result status, the exit status being 0
+  ([14.3](tier1/spire.md)). Seen on SPIRE 1.16.0 with SQLite; no check covers it
+  yet.
 
 ### PostgreSQL/Patroni/etcd on NixOS
 
-- **A31.** etcd and PostgreSQL each accept only their own site's self-signed CA
-  ([13.5](../federation/)). **Verified** on etcd 3.7.4 and PostgreSQL 17.12;
-  the CA separation by the `spire-db` check. PostgreSQL given an intermediate
-  alone refuses its own certificates (tried by hand, no check).
-
 - **A12.** `services.patroni` options.
 - **A13.** etcd reloading rotated TLS files on new connections.
+- **A31.** etcd and PostgreSQL each accept only their own site's self-signed CA
+  ([13.5](tier1/federation.md)). **Verified** on etcd 3.7.4 and PostgreSQL
+  17.12; the CA separation by the `spire-db` check. PostgreSQL given an
+  intermediate alone refuses its own certificates (tried by hand, no check).
 
 ### TPM and boot
 
 - **A14.** Nothing in the boot chain (firmware, systemd, initrd) extends PCR 14
   (non-resettable, unused without shim) before the unseal step
-  ([4.3](../building/)).
+  ([4.3](tier1/nodes.md)).
 - **A15.** `systemd-measure` signed PCR 11 policy flow with lanzaboote on the
-  chosen hardware ([4.3](../building/); open item 1).
+  chosen hardware ([4.3](tier1/nodes.md); open item 1).
 - **A16.** TPM PKCS#11 provider with a PCR policy on the node client key
-  ([4.3](../building/)).
+  ([4.3](tier1/nodes.md)).
 
 ### Hardware tokens (PIV data objects)
 
@@ -144,7 +144,7 @@ depend on these items.
   10-year root validity — load-bearing for the share cards (with A19's object
   persistence): a card nearing end of firmware support is re-shared before its
   objects mature out. Rollover and re-share cadence, and renewal-ceremony
-  reproducibility ([4.1](tier0/index.md), [8.2](../resilience/)).
+  reproducibility ([4.1](tier0/index.md), [8.2](resilience.md)).
 - **A23.** The OpenPGP decryption key generated on-card is non-exportable on the
   chosen firmware, and decryption requires the PIN (and touch, A18).
   Load-bearing under A′: the wrapped share and its key share one card, so
@@ -172,6 +172,15 @@ depend on these items.
   accepted, `init` and the threshold unseal work through it. The second listener
   needs its own `cluster_address`. This is the mechanism of the optional
   operator listener (design 12.9) and of the admin-CA hardening.
+- **A25.** A P-384 PIV key in slot 9a generated on-card with PIN and touch
+  policies `ALWAYS` is attestable (`ykman piv keys attest`), and signs a TLS 1.3
+  handshake through the PIV applet over PC/SC (the Rust card crate) on the
+  chosen model, on Linux and macOS.
+- **A26.** `bao operator init -pgp-keys` and `rotate-keys -pgp-keys` accept the
+  OpenPGP recipient key type chosen for the cards. **Verified** on OpenBao 2.7.3
+  for RSA-4096, Curve25519 and NIST P-384 recipients by the `bao-pgp-key-types`
+  check (artifacts 644, 213 and 277 bytes). Whether the chosen YubiKey model can
+  hold the key type on-card is the hardware part, with A23.
 - **A27.** A **self-signed leaf** certificate placed directly in
   `tls_client_ca_file` is accepted as a client certificate (a chain of one), a
   different self-signed certificate with the same CN is refused, and OpenBao
@@ -182,12 +191,3 @@ depend on these items.
   CA-signed certificate are refused, and cert auth logs the pinned leaf in and
   refuses the impostor. The on-card key and certificate (A25) are the hardware
   part.
-- **A25.** A P-384 PIV key in slot 9a generated on-card with PIN and touch
-  policies `ALWAYS` is attestable (`ykman piv keys attest`), and signs a TLS 1.3
-  handshake through the PIV applet over PC/SC (the Rust card crate) on the
-  chosen model, on Linux and macOS.
-- **A26.** `bao operator init -pgp-keys` and `rotate-keys -pgp-keys` accept the
-  OpenPGP recipient key type chosen for the cards. **Verified** on OpenBao 2.7.3
-  for RSA-4096, Curve25519 and NIST P-384 recipients by the `bao-pgp-key-types`
-  check (artifacts 644, 213 and 277 bytes). Whether the chosen YubiKey model can
-  hold the key type on-card is the hardware part, with A23.

@@ -1,8 +1,11 @@
 ---
-title: "Development: Tier 0 CLI (trust-ops-tier0)"
+title: "Root of Trust: Tier 0 CLI (trust-ops-tier0)"
 linkTitle: "Tier 0 CLI"
 weight: 10
 ---
+
+Part of the [Tier 0 design](index.md). Section numbers are global across the
+parts of the Root of Trust design.
 
 `trust-ops-tier0` is the offline operator tool for the Tier 0 CAs: it creates a
 CA key, splits it over the custodians' YubiKeys, and later reconstructs it in
@@ -391,8 +394,8 @@ build is refused by the shipped binary.
 ## Walkthrough: from an empty directory to a node certificate
 
 The example is one env (`prod`) with one site (`site-a`): a root and a transport
-CA. Every step runs on
-the ceremony host, with the roles of the ceremony page present.
+CA. Every step runs on the ceremony host, with the roles of the ceremony page
+present.
 
 1. **Prepare the directory.** Put `tier0.json` and the Tier 1 exports in the
    layout above. `mkdir -p DIR/tier1 DIR/audit`. Compute the pin and compare it
@@ -442,8 +445,8 @@ the ceremony host, with the roles of the ceremony page present.
      --manifest-sha256 PIN --actor officer
    ```
 
-   This leaves `DIR/ca/prod-site-a-transport/ca.csr.pem` and its record. The CA has no
-   certificate yet.
+   This leaves `DIR/ca/prod-site-a-transport/ca.csr.pem` and its record. The CA
+   has no certificate yet.
 
 6. **Have the root sign the transport CA.** Write the ticket, with the hash of
    the CSR exactly as given to `--csr`:
@@ -477,8 +480,8 @@ the ceremony host, with the roles of the ceremony page present.
    ```
 
    The certificate is `DIR/issued/transport-ca/cert.crt.pem`, and also the
-   transport CA's own, `DIR/ca/prod-site-a-transport/ca.crt.pem`. Verify the chain with
-   openssl before anyone leaves:
+   transport CA's own, `DIR/ca/prod-site-a-transport/ca.crt.pem`. Verify the
+   chain with openssl before anyone leaves:
 
    ```sh
    openssl verify -CAfile DIR/ca/root/ca.crt.pem DIR/ca/prod-site-a-transport/ca.crt.pem

@@ -4,8 +4,8 @@ linkTitle: "Trust Model"
 weight: 1
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## 2. Trust model
 
@@ -58,17 +58,17 @@ of trust.
    - It is **not on the start path**: SPIRE server start, node attestation of
      Tier 1/Tier 2 hosts and infrastructure SVID issuance never wait for IAM.
    - The attestation key has its own rotation, audit and access policy, and the
-     flow is listed in [3.4](../architecture/).
+     flow is listed in [3.4](architecture.md).
 4. **Hardening follows perimeter membership, not tier.** Tier 2 hosts meet the
    Tier 1 baseline (measured boot, TPM, NixOS profile, restricted admin access,
    external audit).
 5. **Caller identity is not key custody.** The KMS OpenBao's custody does not
    depend on IAM; the KMS service's tenant authorization may. A forged keystone
    token can at worst _use_ the KMS API for a tenant, not extract key material
-   or reach Tier 1 ([section 6](../kms-perimeter/)).
+   or reach Tier 1 ([section 6](kms-perimeter.md)).
 6. **No perimeter grants itself trust-plane access.** New OpenBao roles, SPIRE
    entries and Transit keys for another perimeter are reviewed and approved by
-   the trust plane ([7.5](../administration/)).
+   the trust plane ([7.5](administration.md)).
 7. **Few direct users of the root; everything else goes through them.** The only
    direct users of the root OpenBao are the trust plane itself (SPIRE upstream
    authority, PostgreSQL/etcd certificates, node identities), IAM (KEK) and the
@@ -92,9 +92,9 @@ of trust.
 | Tampered boot chain / evil maid    | Secure Boot + PCR 7 + signed PCR 11 policy                                                                                                                                                                                                                                                                                                       |
 | Runtime root on a Tier 1 host      | **Not contained: equals full trust-plane compromise**, because OpenBao's process memory holds the keyring. Controls aim to prevent and detect it: immutable NixOS, no standing interactive root, per-service sandboxing, allowlisted sudo with session recording, external audit. The PCR 14 lock only stops a second TPM unseal of U after boot |
 | Malicious or compromised CI/deploy | Closures need signed PCR 11 values, which only the security officer can authorise; trust-changing OpenBao writes need two approvals                                                                                                                                                                                                              |
-| Compromised PCR-policy signing key | **As critical as the escrow quorum**: whoever holds it can sign a closure that unseals U on any node. Kept in an HSM, used only by the security officer with a second approver, separate from the CI runner; compromise triggers rekey ([8.3](../resilience/))                                                                                   |
+| Compromised PCR-policy signing key | **As critical as the escrow quorum**: whoever holds it can sign a closure that unseals U on any node. Kept in an HSM, used only by the security officer with a second approver, separate from the CI runner; compromise triggers rekey ([8.3](resilience.md))                                                                                    |
 | Stolen intermediate CA             | Name constraints, short leaf TTLs, dual-trust rollover (revocation by CRL is not relied on)                                                                                                                                                                                                                                                      |
-| Insider with one role              | Separation of duties and two-person control ([7.2](../administration/), [7.3](../administration/))                                                                                                                                                                                                                                               |
+| Insider with one role              | Separation of duties and two-person control ([7.2](administration.md), [7.3](administration.md))                                                                                                                                                                                                                                                 |
 | Loss of all Tier 1 TPMs or hosts   | 3-of-5 escrow of the unseal key, off-cluster snapshots, restore drills                                                                                                                                                                                                                                                                           |
-| Compromised IAM                    | Own perimeter; reserved SPIFFE namespace. **Any node that holds the DEK, a learner included, can read all Raft data**; decrypt-only Transit stops a learner from creating wraps, not from reading. Hence learners run on Tier 2-baseline hosts and, in phase 2, lose Transit access entirely ([5.3](../identity-perimeter/))                     |
-| Root OpenBao outage or compromise  | Outage: running IAM and KMS OpenBao nodes keep serving, restarts wait ([8.1](../resilience/)). Compromise: IAM's KEK and the KMS seal key are exposed, which is inherent to the trust plane; seal-key access is node-bound and audited ([4.2](../building/))                                                                                     |
+| Compromised IAM                    | Own perimeter; reserved SPIFFE namespace. **Any node that holds the DEK, a learner included, can read all Raft data**; decrypt-only Transit stops a learner from creating wraps, not from reading. Hence learners run on Tier 2-baseline hosts and, in phase 2, lose Transit access entirely ([5.3](identity-perimeter.md))                      |
+| Root OpenBao outage or compromise  | Outage: running IAM and KMS OpenBao nodes keep serving, restarts wait ([8.1](resilience.md)). Compromise: IAM's KEK and the KMS seal key are exposed, which is inherent to the trust plane; seal-key access is node-bound and audited ([4.2](tier1/openbao.md))                                                                                  |

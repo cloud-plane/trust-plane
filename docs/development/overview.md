@@ -19,16 +19,16 @@ Everything is declarative Nix. The flake is the single entry point: hosts,
 packages, tests, docs and deployment metadata are all attributes of it.
 
 This section is the developer guide. For the _why_ (security goals, perimeters,
-ceremonies) read the design documents ([index](../)).
+ceremonies) read the design documents ([index](../index.md)).
 
-| Page                         | Content                                                        |
-| ---------------------------- | -------------------------------------------------------------- |
-| [Repository](../repository/) | Repository map, flake inputs, how modules and hosts are merged |
-| [TPM tools](../tpm-tools/)   | The `trust-tpm-*` shell tools and their runtime contract       |
-| [Testing](../testing/)       | NixOS VM tests and the interactive playground                  |
-| [CI](../ci/)                 | GitHub Actions jobs                                            |
-| [Extending](../extending/)   | Adding a module or a host; code conventions                    |
-| [Documentation](../docs/)    | How this site is built; adding chapters                        |
+| Page                        | Content                                                        |
+| --------------------------- | -------------------------------------------------------------- |
+| [Repository](repository.md) | Repository map, flake inputs, how modules and hosts are merged |
+| [TPM tools](tpm-tools.md)   | The `trust-tpm-*` shell tools and their runtime contract       |
+| [Testing](testing.md)       | NixOS VM tests and the interactive playground                  |
+| [CI](ci.md)                 | GitHub Actions jobs                                            |
+| [Extending](extending.md)   | Adding a module or a host; code conventions                    |
+| [Documentation](docs.md)    | How this site is built; adding chapters                        |
 
 ## Setup
 

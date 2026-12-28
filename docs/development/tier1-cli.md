@@ -323,7 +323,7 @@ audit devices: file-1, file-2
 
 Reads every node of the roster, and through one of them the Raft members,
 autopilot and the audit devices. The token on stdin is an operator's
-([certificate login](../openbao-bootstrap/#retiring-the-root-token) of an admin
+([certificate login](openbao-bootstrap.md#retiring-the-root-token) of an admin
 with `operator`). `--unauthenticated` prints the node table only, for a sealed
 or broken cluster.
 

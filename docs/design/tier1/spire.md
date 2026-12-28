@@ -1,11 +1,11 @@
 ---
 title: "Root of Trust: Workload Registration"
 linkTitle: "Workload Registration"
-weight: 14
+weight: 7
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Tier 1 design](index.md). Section numbers are global across the
+parts of the Root of Trust design.
 
 ## 14. SPIRE workload registration
 
@@ -15,7 +15,7 @@ A registration entry decides which process receives which identity. It is as
 trust-changing as an OpenBao policy, so it is declared in git, approved by two
 people and applied by the site itself: CI has no access to SPIRE. Nobody is at
 the keyboard when a change is applied, unlike with the OpenBao configuration
-([7.5](../administration/)).
+([7.5](../administration.md)).
 
 ```text
 downstream repository (main)          one Tier 1 node of the site
@@ -29,7 +29,8 @@ downstream repository (main)          one Tier 1 node of the site
 ### 14.1 Declaration
 
 One JSON file per site, `spire/<trust domain>.json`, committed as it is applied:
-nothing renders or templates it, so what the approvers signed is what SPIRE gets.
+nothing renders or templates it, so what the approvers signed is what SPIRE
+gets.
 
 ```json
 {
@@ -59,7 +60,7 @@ The file is validated as a whole before anything is written. It is refused if:
 - `selectors` is empty, or two entries have the same SPIFFE ID, parent and
   selectors (SPIRE holds only one of them);
 - `federates_with` names a trust domain that is not a declared peer
-  ([13.3](../federation/));
+  ([13.3](federation.md));
 - `entries` is empty.
 
 `admin`, `downstream` and `storeSVID` cannot be expressed. An identity that may
@@ -69,7 +70,7 @@ line in the file.
 Node entries, which group agents under a parent ID (`parent_id` is
 `spiffe://<trust domain>/spire/server`), are declared the same way. Their
 selectors depend on the node attestor, which is not chosen yet
-([item A10](../assumptions/)).
+([item A10](../assumptions.md)).
 
 Every entry is written out. There is no template that makes entries per pod or
 per new Kubernetes namespace.
@@ -80,11 +81,11 @@ A commit is applied only if:
 
 - the commit is signed by an allowed signer (the author);
 - annotated tags on it are signed by **at least two other** allowed signers, one
-  of them a security officer (the rule of [7.5](../administration/));
+  of them a security officer (the rule of [7.5](../administration.md));
 - it is on the tracked branch and descends from the commit accepted before.
 
 Signatures are SSH signatures of the hardware-backed keys of
-[7.3](../administration/), and the signer is identified by the key, not by the
+[7.3](../administration.md), and the signer is identified by the key, not by the
 name written in the commit or tag.
 
 **The allowed signers, their roles, the threshold, the repository, the branch,
@@ -108,8 +109,8 @@ A timer runs the reconciler. Each run:
 6. deletes, then updates, then creates;
 7. records the commit as applied if every operation succeeded.
 
-A run compares and repairs even without a new commit, from the local clone, so
-a manual edit is put back while the git server is unreachable.
+A run compares and repairs even without a new commit, from the local clone, so a
+manual edit is put back while the git server is unreachable.
 
 - **Entry ID** is `git.<name>`. A change to an entry, its selectors and SPIFFE
   ID included, is an update in place. A rename is a delete and a create.
@@ -120,11 +121,11 @@ a manual edit is put back while the git server is unreachable.
   entry that is neither declared nor the default is a finding, including a field
   the tool does not know.
 
-| Found in SPIRE                        | What happens                               |
-| ------------------------------------- | ------------------------------------------ |
-| declared entry missing or different   | written as declared                        |
-| `git.` entry that is not declared     | deleted                                    |
-| any other entry that is not declared  | reported and alerted, deleted only by name |
+| Found in SPIRE                       | What happens                               |
+| ------------------------------------ | ------------------------------------------ |
+| declared entry missing or different  | written as declared                        |
+| `git.` entry that is not declared    | deleted                                    |
+| any other entry that is not declared | reported and alerted, deleted only by name |
 
 The last row covers a manual break-glass entry: it stays until a person removes
 it (`--prune`) or it expires. Deleting `git.` entries without asking is safe to
@@ -145,7 +146,7 @@ plus the SVID lifetime.
 **Break-glass removal.** To delete a declared entry without waiting for
 approvals, an operator stops the timer first, or the next run restores the
 entry. A commit that removes it follows within the time of
-[7.4](../administration/).
+[7.4](../administration.md).
 
 ### 14.4 Where it runs
 
@@ -163,7 +164,7 @@ it parses the file.
 The operator's commands are `trust-ops spire verify` (compare and report, write
 nothing) and `trust-ops spire apply`. The unit logs the accepted and applied
 commit, every write and every finding to the audit stream
-([7.7](../administration/)).
+([7.7](../administration.md)).
 
 ### 14.5 Limits
 
@@ -178,9 +179,9 @@ commit, every write and every finding to the audit stream
 
 ### 14.6 Not using spire-controller-manager
 
-`spire-controller-manager` 0.7.1 also reconciles entries without Kubernetes, from
-a directory of manifests. A spike against SPIRE 1.16.0 showed behaviour that a
-root of trust cannot accept without a second validator in front of it:
+`spire-controller-manager` 0.7.1 also reconciles entries without Kubernetes,
+from a directory of manifests. A spike against SPIRE 1.16.0 showed behaviour
+that a root of trust cannot accept without a second validator in front of it:
 
 - a manifest it cannot render (a malformed selector) has its live entry deleted;
 - an empty directory deletes every managed entry;
@@ -189,16 +190,16 @@ root of trust cannot accept without a second validator in front of it:
 - entries outside its ID prefix are invisible to it, and without a prefix it
   deletes them.
 
-With the validator, two parsers would have to agree on every file, and the closed
-world of [14.3](#143-apply) would still be missing. It remains the candidate if
-Kubernetes workloads ever need entries generated per pod, which means running it
-inside the cluster with administrator rights in SPIRE.
+With the validator, two parsers would have to agree on every file, and the
+closed world of [14.3](#143-apply) would still be missing. It remains the
+candidate if Kubernetes workloads ever need entries generated per pod, which
+means running it inside the cluster with administrator rights in SPIRE.
 
 ### 14.7 Verification
 
 A VM test covers, at least: an approved change applied and an SVID fetched by a
 workload; a commit without the author's signature, with too few approvals, with
-an approval by a removed signer, and an older commit, all refused; each rejection
-of [14.1](#141-declaration) leaving SPIRE unchanged; a manual edit and a manual
-delete repaired; a foreign entry reported and kept; the deletion limit; a refused
-write giving a failed unit; and the git server being unreachable.
+an approval by a removed signer, and an older commit, all refused; each
+rejection of [14.1](#141-declaration) leaving SPIRE unchanged; a manual edit and
+a manual delete repaired; a foreign entry reported and kept; the deletion limit;
+a refused write giving a failed unit; and the git server being unreachable.

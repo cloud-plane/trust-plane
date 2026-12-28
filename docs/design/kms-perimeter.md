@@ -1,11 +1,11 @@
 ---
 title: "Root of Trust: KMS Perimeter"
 linkTitle: "KMS Perimeter"
-weight: 5
+weight: 6
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## 6. KMS perimeter
 
@@ -20,7 +20,7 @@ parts of this design.
 ### 6.2 Properties and rules
 
 - **IAM does not depend on any KMS component.** Its KEK is on the root
-  ([5.1](../identity-perimeter/)); a KMS OpenBao or KMS service outage or
+  ([5.1](identity-perimeter.md)); a KMS OpenBao or KMS service outage or
   compromise cannot block or expose IAM.
 - **Custody vs authorization.** Custody lives in the KMS OpenBao and never
   depends on IAM. The KMS service's tenant authorization does. Controls: service

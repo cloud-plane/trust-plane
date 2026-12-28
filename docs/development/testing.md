@@ -100,7 +100,7 @@ PGP keys stand in for the roster operator keys (design 12.5 inventory shape),
 the ceremony writes out the encrypted artifacts plus a key-free manifest, a 3×3
 binding matrix proves per-recipient encryption and roster order, and threshold
 unseal with the raw share content finishes the loop. Building the check runs it;
-[OpenBao bootstrap](../openbao-bootstrap/) is the procedure companion.
+[OpenBao bootstrap](openbao-bootstrap.md) is the procedure companion.
 
 Two more host-side checks follow the same shape. `bao-operator-listener`
 (assumption A24) proves, against a **sealed** node, that a second listener with

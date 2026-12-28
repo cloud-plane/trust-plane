@@ -14,7 +14,7 @@ options_page=$3
 src=$out/src
 
 rm -rf "$out"
-mkdir -p "$src/design/tier0" "$src/development/lab"
+mkdir -p "$src/design/tier0" "$src/design/tier1" "$src/development/lab"
 cp "$repo/book/book.toml" "$out/book.toml"
 cp "$repo/book/SUMMARY.md" "$src/SUMMARY.md"
 

@@ -1,8 +1,11 @@
 ---
-title: "Development: Tier 0 Root CA Ceremony"
+title: "Root of Trust: Tier 0 Root CA Ceremony"
 linkTitle: "Tier 0 ceremony"
 weight: 9
 ---
+
+Part of the [Tier 0 design](index.md). Section numbers are global across the
+parts of the Root of Trust design.
 
 Step-by-step procedure for the Tier 0 root CA — the offline root that anchors
 the whole PKI hierarchy (design 4.1). The custody decision and its rationale
@@ -22,12 +25,12 @@ Design 4.1 selects **Option A′** as the default (decision recorded in design
 10). A deployer with different hardware or regulatory constraints may select
 another option; the procedure changes only at "stage shares" and "sign".
 
-| Option           | Share storage                                                                                                                                                              | Recovery above threshold                                                     | Recovery below threshold                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------- |
-| **A′ (default)** | Shamir shares, PGP-wrapped to each holder's roster OpenPGP key, written **only** as PIN-gated PIV data objects (`5f0000`–`5fffff`) on the custodians' dual-applet YubiKeys | Reconstruct in RAM on the air-gapped signing machine; software-sign from RAM | New root ceremony + dual-trust rollover (design 8.2) |
-| A                | The same split on offline media (paper, encrypted files)                                                                                                                   | Same, from media                                                             | Same                                                 |
-| A″               | Nothing written: a non-exportable touch-always key generated inside one token                                                                                              | — (no shares exist)                                                          | Full rollover only                                   |
-| B                | Key generated inside a quorum HSM (YubiHSM 2 or similar), kept offline                                                                                                     | Hardware-enforced quorum at execution time                                   | Rollover                                             |
+| Option           | Share storage                                                                                                                                                                             | Recovery above threshold                                                     | Recovery below threshold                             |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------- |
+| **A′ (default)** | Shamir shares, PGP-wrapped to each holder's roster OpenPGP key, written **only** to PIV data objects (retired certificate objects, `5fc10d` onwards) on the custodians' dual-applet cards | Reconstruct in RAM on the air-gapped signing machine; software-sign from RAM | New root ceremony + dual-trust rollover (design 8.2) |
+| A                | The same split on offline media (paper, encrypted files)                                                                                                                                  | Same, from media                                                             | Same                                                 |
+| A″               | Nothing written: a non-exportable touch-always key generated inside one token                                                                                                             | — (no shares exist)                                                          | Full rollover only                                   |
+| B                | Key generated inside a quorum HSM (YubiHSM 2 or similar), kept offline                                                                                                                    | Hardware-enforced quorum at execution time                                   | Rollover                                             |
 
 Design 4.1 records why A and A″ were rejected as the default (written-down key
 material; no recovery below a full rollover) and B as the heavier option.

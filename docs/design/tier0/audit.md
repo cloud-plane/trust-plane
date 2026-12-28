@@ -1,8 +1,11 @@
 ---
-title: "Development: Tier 0 CLI audit guide"
+title: "Root of Trust: Tier 0 CLI audit guide"
 linkTitle: "Tier 0 audit guide"
 weight: 11
 ---
+
+Part of the [Tier 0 design](index.md). Section numbers are global across the
+parts of the Root of Trust design.
 
 This page is for whoever reviews `trust-ops-tier0`: what the crate is made of,
 what it relies on, which measures it takes and where, and what it does not

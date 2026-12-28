@@ -1,11 +1,11 @@
 ---
 title: "Root of Trust: Administration, Access and Audit"
 linkTitle: "Administration"
-weight: 6
+weight: 7
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## 7. Administration, access and audit
 
@@ -83,7 +83,7 @@ its compensating control (extra review, logging alert) in the change system.
   stored, put in CI or used for routine work.
 - **Quorum path:** `generate-root` requires U. The intended path is **3 of 5
   custodians** in a Tier 0 ceremony. U can also be obtained from any node's TPM
-  by someone who controls the PCR-policy signing key ([4.2](../building/)),
+  by someone who controls the PCR-policy signing key ([4.2](tier1/openbao.md)),
   which is why that key has the same custody as the escrow. The root token is
   used for one approved task, short TTL, revoked immediately, alerted and
   reviewed within 24 hours.
@@ -106,33 +106,32 @@ its compensating control (extra review, logging alert) in the change system.
   including the security officer; human admin policies are denied write there.
   The only exception is the sealed emergency identity (7.4).
   Vault-Enterprise-style control groups are not assumed in OpenBao
-  ([item A6](../assumptions/)). A scheduled job diffs live configuration against
+  ([item A6](assumptions.md)). A scheduled job diffs live configuration against
   the repository and alerts on drift. _Current state:_ an operator applies the
   merged repository with the `ci` login; nothing enforces the approvals, and no
-  job diffs on a schedule. Who may hold that login is undecided. Nodes are to
-  pull and apply their own system configuration instead of being pushed to.
-- **Deployment** (colmena) runs from a dedicated CI runner in the Tier 1 admin
-  network: protected `main`, signed commits, two approvals, CI builds and signs
-  the closure; deploy credentials are short-lived and held by the runner. A new
-  closure also needs a **signed PCR 11 policy**: a separate gate performed by
-  the security officer with the signing key in an HSM, never on the runner. A
-  compromised runner can therefore not ship a closure that unseals U.
+  job diffs on a schedule. Who may hold that login is undecided.
+- **Deployment:** nodes pull their system configuration and apply it themselves;
+  nothing pushes to them. It comes from protected `main` (signed commits, two
+  approvals), and CI builds and signs the closure. A new closure also needs a
+  **signed PCR 11 policy**: a separate gate performed by the security officer
+  with the signing key in an HSM, never on the CI runner. A compromised runner
+  can therefore not ship a closure that unseals U. _Current state:_ nodes are
+  deployed by push with colmena; the pull mechanism is not designed.
 - **The PCR-policy signing key is equivalent to the escrow quorum**
-  ([4.2](../building/)): a signed policy for a malicious closure releases U on
-  any node. Signing therefore needs the security officer **and** a second
+  ([4.2](tier1/openbao.md)): a signed policy for a malicious closure releases U
+  on any node. Signing therefore needs the security officer **and** a second
   approver present (HSM M-of-N authentication or dual-control access), every
   signature is logged to the external store with the closure hash, and its
   backup lives in the escrow set. Suspected compromise triggers revocation of
-  the key epoch and a rekey of U ([8.3](../resilience/)).
-- **Cross-perimeter requests** (rule [2.2.6](../trust-model/)): new OpenBao
+  the key epoch and a rekey of U ([8.3](resilience.md)).
+- **Cross-perimeter requests** (rule [2.2.6](trust-model.md)): new OpenBao
   roles, SPIRE entries or Transit keys for IAM or the KMS are pull requests
   against the trust-plane repository, approved by the trust-plane security
   officer.
 - **SPIRE** registration entries are code. The site pulls them from git and
-  applies only commits with two approvals
-  ([14](../workload-registration/)); CI has no access to SPIRE. The admin API is
-  on a local socket; manual entries are break-glass and alert. _Current state:_
-  nothing applies declared entries yet.
+  applies only commits with two approvals ([14](tier1/spire.md)); CI has no
+  access to SPIRE. The admin API is on a local socket; manual entries are
+  break-glass and alert. _Current state:_ nothing applies declared entries yet.
 
 ### 7.6 Per-area rules
 

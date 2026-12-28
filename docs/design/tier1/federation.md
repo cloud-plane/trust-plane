@@ -1,15 +1,15 @@
 ---
 title: "Root of Trust: Sites and Federation"
 linkTitle: "Sites and Federation"
-weight: 13
+weight: 6
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Tier 1 design](index.md). Section numbers are global across the
+parts of the Root of Trust design.
 
 ## 13. Sites and federation
 
-**Status: designed, not implemented** ([13.7](#137-what-is-not-there-yet)).
+**Status: partly implemented** ([13.7](#137-what-is-not-there-yet)).
 
 ### 13.1 Sites and trust domains
 
@@ -51,7 +51,8 @@ env prod                                      suffix prod.cloud (naming only)
 
 `pki-spire` stays an intermediate under the offline root, with its key generated
 in the site's OpenBao and its certificate signed at the yearly ceremony
-([4.1](tier0/index.md)). What changes is where the SPIFFE trust bundle **ends**.
+([4.1](../tier0/index.md)). What changes is where the SPIFFE trust bundle
+**ends**.
 
 - **Only the signed intermediate is imported** into the site's `pki-spire`
   mount, without the root certificate. The SPIRE `vault` UpstreamAuthority takes
@@ -82,7 +83,7 @@ never from the root certificate on disk.
   generated from one explicit list of sites in git, which assumes nothing about
   where a site runs, and reach the nodes like the rest of their configuration.
   Adding or removing a peer is a reviewed change approved by the trust plane
-  (rule [2.2.6](../trust-model/)).
+  (rule [2.2.6](../trust-model.md)).
 - Each server offers its bundle on a bundle endpoint with the `https_spiffe`
   profile (port 8443). Every server of a site serves the same bundle.
 - **The first bundle of a peer is set by an operator**, on both sides, and is
@@ -103,16 +104,16 @@ never from the root certificate on disk.
 ### 13.4 Rotation and removal
 
 - **Yearly renewal re-signs the same key** with the same subject
-  ([4.1](tier0/index.md)), so chains stay valid under the old and the new anchor
-  certificate. The new certificate must reach every peer's bundle before the old
-  one expires (item A29).
+  ([4.1](../tier0/index.md)), so chains stay valid under the old and the new
+  anchor certificate. The new certificate must reach every peer's bundle before
+  the old one expires (item A29).
 - **Importing the renewed certificate is not enough.** OpenBao adds it as a
   second issuer of the same key and keeps signing under the old one until the
   mount's default issuer is switched. SPIRE then picks it up at its next X.509
   CA rotation (`ca_ttl`), or at once with
   `spire-server localauthority x509 prepare` and `activate`.
 - **A new key** for a site's `pki-spire` is a dual-trust rollover
-  ([8.2](../resilience/)): peers hold both authorities until no SVID chains to
+  ([8.2](../resilience.md)): peers hold both authorities until no SVID chains to
   the old one.
 - **A compromised site** is removed from every peer's list, and its bundle is
   deleted from their SPIRE servers. It can then authenticate to nobody outside
@@ -157,12 +158,12 @@ do not stop a client certificate that carries its name in the common name only.
 ### 13.6 What this changes elsewhere
 
 - **Tier 0 manifest and ceremony.** `trust_domain`, the transport CA and
-  `pki-spire` are per env today. They have to be per site. The manifest lists
-  the sites of an env; each site's OpenBao makes its own `pki-spire` request,
-  and the root signs one intermediate per site, without a URI constraint.
-  Today's per-env transport CA lets certificate login of one site accept a
-  same-named node of another. The root no longer signs `pki-infra`, which
-  `pki-etcd` and `pki-db` replace, so the `intermediates` level goes away.
+  `pki-spire` are per site. The manifest lists the sites of an env; each site's
+  OpenBao makes its own `pki-spire` request, and the root signs one intermediate
+  per site, without a URI constraint. A transport CA per env would let
+  certificate login of one site accept a same-named node of another. The root
+  does not sign a datastore intermediate: `pki-etcd` and `pki-db` are
+  self-signed ([13.5](#135-which-ca-each-verifier-trusts)).
 
   ```json
   "envs": {
@@ -180,7 +181,7 @@ do not stop a client certificate that carries its name in the common name only.
   }
   ```
 
-  |                      | Per env today              | Per site                          |
+  |                      | One env-wide domain        | Per site                          |
   | -------------------- | -------------------------- | --------------------------------- |
   | CA label             | `prod-transport`           | `prod-site-a-transport`           |
   | `pki-spire` subject  | `<root> prod-pki-spire CA` | `<root> prod-site-a-pki-spire CA` |
@@ -189,8 +190,9 @@ do not stop a client certificate that carries its name in the common name only.
   The root, the custodians, the card policy and the optional admin CA do not
   change. The manifest's site name is the roster's `site`: a lowercase DNS label
   of at most 24 characters, and `<root> <env>-<site>-pki-spire CA` must fit the
-  64 characters of a common name. This has to be done before a production root
-  ceremony: CA subjects and the manifest hash are fixed there.
+  64 characters of a common name. CA subjects and the manifest hash are fixed at
+  the production root ceremony.
+
 - **Card objects.** Each site names the PIV object its transport CA's shares go
   to (`piv_object`; a holder may override it): no fixed table holds any number
   of sites. A card has 20 retired certificate objects, and the root and the
@@ -198,8 +200,8 @@ do not stop a client certificate that carries its name in the common name only.
 
 - **Tier 1.** `set-signed` for `pki-spire` imports the certificate alone.
   `trust.domain` is the site's trust domain.
-- **Network** ([3.4](../architecture/)): SPIRE servers of federated sites reach
-  each other on the bundle endpoint.
+- **Network** ([3.4](../architecture.md)): SPIRE servers of federated sites
+  reach each other on the bundle endpoint.
 
 ### 13.7 What is not there yet
 
@@ -227,5 +229,4 @@ Open:
 - **Verifiers of OpenBao's server certificate** (Raft join, SPIRE, node renewal)
   still anchor at the offline root; the change to the site's transport CA is not
   tested.
-- **Workload registration** is designed ([14](../workload-registration/)) and
-  not implemented.
+- **Workload registration** is designed ([14](spire.md)) and not implemented.

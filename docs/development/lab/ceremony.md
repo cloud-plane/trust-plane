@@ -55,7 +55,7 @@ jq 'del(.custodians[].public_key_armor)' $C/tier0.json
 
 One thing differs from a manifest for YubiKeys: `card_serial` is the number the
 tool reads from the card, here 3237998081 to 3237998085. The share objects are
-the derived ones on both ([building blocks](../../design/building.md)).
+the derived ones on both ([share custody](../../design/tier0/custody.md)).
 
 The management key on all four is `5a` 32 times, the PIN is `123456`:
 
