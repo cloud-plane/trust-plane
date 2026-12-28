@@ -12,7 +12,6 @@
 use std::fs;
 #[cfg(feature = "dev")]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(feature = "dev")]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -42,11 +41,15 @@ fn document() -> Value {
         "root": {"threshold": 5, "holders": holders("5f0001"),
                  "card_policy": {"touch": "on", "min_pin_retries": 3}},
         "envs": {
-            "dev": {"transport": {"threshold": 3, "passphrase_layer": true,
-                                  "holders": holders("5f0002")}},
+            "dev": {"sites": {"site-a": {
+                "trust_domain": "site-a.dev.test", "piv_object": "5f0002",
+                "transport": {"threshold": 3, "passphrase_layer": true,
+                              "holders": holders("5f0002")}}}},
             "prod": {"card_policy": {"touch": "on", "min_pin_retries": 3},
-                     "transport": {"threshold": 3, "passphrase_layer": true,
-                                   "holders": holders("5f0003")}}
+                     "sites": {"site-a": {
+                         "trust_domain": "site-a.prod.test", "piv_object": "5f0003",
+                         "transport": {"threshold": 3, "passphrase_layer": true,
+                                       "holders": holders("5f0003")}}}}
         }
     })
 }
@@ -190,14 +193,14 @@ fn the_pin_the_exports_the_actor_and_the_directory_are_required() {
     let o = run(&b, &["--actor", "ci"]);
     assert!(!o.status.success());
     assert!(
-        stderr(&o).contains("manifest-sha256 is required"),
+        stderr(&o).contains("--manifest-sha256 <MANIFEST_SHA256>"),
         "{}",
         stderr(&o)
     );
 
     let o = run(&b, &["--manifest-sha256", &b.pin]);
     assert!(!o.status.success());
-    assert!(stderr(&o).contains("--actor is required"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("--actor <ACTOR>"), "{}", stderr(&o));
 
     let b = Bench::new();
     fs::remove_file(&b.export).unwrap();
@@ -257,7 +260,7 @@ fn a_dev_build_refuses_prod_and_degraded_is_refused_for_prod_and_a_missing_env()
 
     let o = b.validate("stage", &["--degraded"]);
     assert!(!o.status.success());
-    assert!(stderr(&o).contains("no Stage env"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("no stage env"), "{}", stderr(&o));
 
     assert!(!b.audit_dir().exists() && !b.audit_dir().exists());
 
@@ -379,9 +382,9 @@ fn a_foreign_export_is_refused() {
     assert!(!b.audit_dir().exists());
 }
 
-/// The shipped binary is the build without the `dev` feature: the bypass and
-/// the software cards are not options of it at all, so no argument, file or
-/// environment variable can turn them on.
+/// The shipped binary is the build without the `dev` feature: the bypass is not
+/// an option of it at all, and no argument, file or environment variable can
+/// turn it on.
 #[cfg(not(feature = "dev"))]
 mod shipped_build {
     use super::*;
@@ -459,7 +462,7 @@ mod shipped_build {
                 "--serial",
                 "1",
                 "--object",
-                "5f0100",
+                "5fc10d",
                 "--out",
                 "o",
                 "--cards",
@@ -508,6 +511,133 @@ fn a_refusal_is_a_tagged_line_on_stderr_and_stdout_stays_empty() {
             .all(|l| ["[ERROR]", "[WARN ]", "[INFO ]", "       "]
                 .iter()
                 .any(|t| l.starts_with(t))),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn a_first_ceremony_needs_no_export_only_when_told() {
+    let b = Bench::new();
+    fs::remove_file(&b.export).unwrap();
+    let args = [
+        "roster",
+        "validate",
+        "--env",
+        "dev",
+        "--manifest-sha256",
+        &b.pin,
+        "--actor",
+        "ci",
+    ];
+    let run = |extra: &[&str]| {
+        let mut c = tier0();
+        c.args(args)
+            .arg("--ceremony-dir")
+            .arg(b.dir.path())
+            .args(extra);
+        c.output().unwrap()
+    };
+
+    let o = run(&[]);
+    assert!(
+        stderr(&o).contains("--no-tier1-exports"),
+        "names the way out: {}",
+        stderr(&o)
+    );
+
+    // past the inputs: whatever the host check says, the exports are not asked for
+    let o = run(&["--no-tier1-exports"]);
+    assert!(!stderr(&o).contains("no Tier 1 exports"), "{}", stderr(&o));
+    assert!(
+        !stderr(&o).contains("unexpected argument"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn skipping_exports_that_are_there_is_refused() {
+    let b = Bench::new();
+    let o = b.validate("dev", &["--no-tier1-exports"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("tier1/ holds exports"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!b.audit_dir().exists(), "a refused run writes nothing");
+}
+
+#[cfg(feature = "dev")]
+#[test]
+fn a_run_without_exports_says_so_in_the_audit_log() {
+    let b = Bench::new();
+    fs::remove_file(&b.export).unwrap();
+    let o = b.validate("dev", &["--degraded", "--no-tier1-exports"]);
+    assert!(o.status.success(), "{}{}", stdout(&o), stderr(&o));
+    let body = fs::read_to_string(only_log(&b.audit_dir())).unwrap();
+    assert!(body.contains(r#""no_tier1_exports":true"#), "{body}");
+}
+
+#[test]
+fn export_custodians_writes_identities_from_the_pinned_document_only() {
+    let b = Bench::new();
+    let out = b.dir.path().join("custodians.json");
+    let run = |pin: &str, out: &Path| {
+        let mut c = tier0();
+        c.args(["roster", "export-custodians", "--manifest-sha256", pin])
+            .arg("--ceremony-dir")
+            .arg(b.dir.path())
+            .arg("--out")
+            .arg(out);
+        c.output().unwrap()
+    };
+
+    let o = run(&"0".repeat(64), &out);
+    assert!(!o.status.success() && !out.exists(), "{}", stderr(&o));
+
+    let o = run(&b.pin, &out);
+    assert!(o.status.success(), "{}{}", stdout(&o), stderr(&o));
+    let body = fs::read_to_string(&out).unwrap();
+    assert!(!body.contains("PGP"), "{body}");
+    let export = trust_ops_core::roster::cross::parse_custodians(&body).unwrap();
+    assert!(!export.custodians.is_empty());
+    assert!(
+        stdout(&o).contains(Sha256Hex::of(body.as_bytes()).as_str()),
+        "{}",
+        stdout(&o)
+    );
+
+    let o = run(&b.pin, &out);
+    assert!(!o.status.success(), "never overwrites");
+    assert_eq!(fs::read_to_string(&out).unwrap(), body);
+}
+
+#[test]
+fn verify_accepts_a_tree_without_exports_only_when_told() {
+    let b = Bench::new();
+    let run = |extra: &[&str]| {
+        let mut c = tier0();
+        c.args(["verify", "--manifest-sha256", &b.pin, "--ceremony-dir"])
+            .arg(b.dir.path())
+            .args(extra);
+        c.output().unwrap()
+    };
+    let o = run(&["--no-tier1-exports"]);
+    assert!(
+        stderr(&o).contains("tier1/ holds exports"),
+        "{}",
+        stderr(&o)
+    );
+
+    fs::remove_file(&b.export).unwrap();
+    let o = run(&[]);
+    assert!(stderr(&o).contains("holds no export"), "{}", stderr(&o));
+    let o = run(&["--no-tier1-exports"]);
+    assert!(o.status.success(), "{}{}", stdout(&o), stderr(&o));
+    assert!(
+        stderr(&o).contains("disjointness was not checked"),
         "{}",
         stderr(&o)
     );

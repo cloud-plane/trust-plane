@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the `card` commands share: the session, the card and the audit entry.
 
-#[cfg(feature = "dev")]
-use std::path::PathBuf;
-
 use clap::Args as ClapArgs;
 use trust_ops_core::audit::{Action, Detail, Outcome, Sha256Hex};
 
@@ -21,11 +18,6 @@ pub struct CardArgs {
     /// The card's YubiKey serial (a custodian's `card_serial` in the manifest).
     #[arg(long)]
     pub serial: String,
-    /// Directory of software cards (one subdirectory per serial). Without it,
-    /// the YubiKeys on this machine are used. Dev builds only.
-    #[cfg(feature = "dev")]
-    #[arg(long)]
-    pub cards: Option<PathBuf>,
 }
 
 /// Which card and which object.
@@ -47,13 +39,8 @@ impl std::ops::Deref for Target {
     }
 }
 
-/// The card set for this build and these arguments.
-pub fn card_set(card: &CardArgs) -> Box<dyn CardSet> {
-    #[cfg(feature = "dev")]
-    if let Some(dir) = &card.cards {
-        return Box::new(crate::card::SimCards::new(dir, crate::gpg::Gpg::new("gpg")));
-    }
-    let _ = card;
+/// The card set every `card` command works on.
+pub fn card_set() -> Box<dyn CardSet> {
     Box::new(hardware())
 }
 
@@ -105,20 +92,11 @@ pub fn open_card(
     probe: &dyn HostProbe,
     cards: &mut dyn CardSet,
 ) -> Result<(Session, Box<dyn Card>), String> {
-    let mut session = target.session.open_scoped(operation, probe, scope)?;
-    if session.log.is_none() {
-        return Err("--actor is required (every ceremony is audited)".into());
-    }
-    if !session.report.ok() {
-        for e in &session.report.errors {
-            error!("{}: {}", e.code, e.message);
-        }
-        return Err(session.refuse(
-            action,
-            &target.serial,
-            "the roster is invalid; run `roster validate`",
-        ));
-    }
+    let mut session = target
+        .session
+        .open_scoped(operation, probe, scope)
+        .map_err(|e| e.to_string())?;
+    session.require_valid_roster(action, &target.serial)?;
     let Some(holder) = session
         .t0
         .custodians

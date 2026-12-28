@@ -7,19 +7,20 @@ weight: 7
 trust-plane is meant to be an **upstream** flake. A site repository (the
 downstream) pins it as an input and supplies everything site-specific: node
 names and addresses, hardware, administrators and their FIDO2 keys, management
-networks, TLS material paths. The upstream owns the modules, the Tier 1
-baseline and the fleet builder.
+networks, TLS material paths. The upstream owns the modules, the Tier 1 baseline
+and the fleet builder.
 
 ## What upstream exports
 
-| Output                      | Purpose                                                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `nixosModules.default`      | The `trust.*` option set (all six modules). Enables nothing by itself                                                                       |
-| `nixosModules.<component>`  | Each module on its own (`tpm-unseal`, `openbao-root`, `spire-db`, `spire`, `admin-access`, `trust-common`)                                  |
-| `nixosModules.tier1`        | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
-| `lib.mkFleet`               | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                          |
-| `lib.mkInventory`           | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                              |
-| `templates.fleet`           | A skeleton downstream flake                                                                                                                 |
+| Output                     | Purpose                                                                                                                                      |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nixosModules.default`     | The `trust.*` option set (all six modules). Enables nothing by itself                                                                        |
+| `nixosModules.<component>` | Each module on its own (`tpm-unseal`, `openbao-root`, `spire-db`, `spire`, `admin-access`, `trust-common`)                                   |
+| `nixosModules.tier1`       | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
+| `lib.mkFleet`              | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                           |
+| `lib.mkInventory`          | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                             |
+| `lib.mkBaoConfig`          | [What the root OpenBao must hold](openbao-bootstrap.md#the-declared-configuration)                                                          |
+| `templates.fleet`          | A skeleton downstream flake                                                                                                                  |
 
 `nixosModules.tier1` sets no site data. It does not declare administrators or
 the bastion network; you must set `trust.adminAccess.users` and
@@ -36,11 +37,11 @@ git init && git add -A
 
 The template contains:
 
-| File                      | What you edit                                                                    |
-| ------------------------- | -------------------------------------------------------------------------------- |
-| `flake.nix`               | The node list: name, management `address`, per-node `modules`                    |
-| `site.nix`                | Administrators (`role`, FIDO2 `sshKeys`), `bastionSources`, deploy key           |
-| `hardware/<node>.nix`     | Each machine's `nixos-generate-config` output (replace the placeholders)        |
+| File                  | What you edit                                                            |
+| --------------------- | ------------------------------------------------------------------------ |
+| `flake.nix`           | The node list: name, management `address`, per-node `modules`            |
+| `site.nix`            | Administrators (`role`, FIDO2 `sshKeys`), `bastionSources`, deploy key   |
+| `hardware/<node>.nix` | Each machine's `nixos-generate-config` output (replace the placeholders) |
 
 Then, as in this repository:
 
@@ -84,10 +85,75 @@ Rules of thumb:
 - Run the upstream VM tests against a new trust-plane revision before bumping
   the pin; the downstream repository only needs to evaluate and build its hosts.
 
+## Installing a node
+
+A tier1 node has an encrypted root (`trust.diskEncryption`). The installer
+creates it; there is no in-place conversion. The [dev lab](lab/index.md) runs
+these steps on virtual machines, with a key file in place of the passphrase
+prompt and a prebuilt system; real hardware has not been tried.
+
+From the NixOS installer, with the firmware's Secure Boot key store empty:
+
+```bash
+# Partitions: an ESP labelled ESP, and the rest with partition label trust-root.
+cryptsetup luksFormat /dev/disk/by-partlabel/trust-root   # recovery passphrase: escrow it
+cryptsetup open /dev/disk/by-partlabel/trust-root cryptroot
+mkfs.ext4 /dev/mapper/cryptroot
+mount /dev/mapper/cryptroot /mnt
+mkdir -p /mnt/boot && mount /dev/disk/by-label/ESP /mnt/boot
+# Create the signing key on the encrypted disk, never outside it.
+mkdir -p /mnt/var/lib/sbctl /var/lib/sbctl
+mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
+sbctl create-keys
+nixos-install --flake .#trust-node-01
+```
+
+The node's hardware configuration mounts `/` from `/dev/mapper/cryptroot`.
+
+Then enrol the keys in the firmware, turn Secure Boot on, and boot. The first
+boot asks for the recovery passphrase on the console. Run `trust-disk enroll` as
+root and reboot: from then on the TPM unlocks the disk. After a change of the
+Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again
+([Secure Boot key rotation](node-operations.md#secure-boot-key-rotation)).
+
+## Transport certificates
+
+The OpenBao listener and the node's client certificate come from the offline
+transport CA (design 4.3, 4.4). The keys are made on the node by `trust-tls`
+(`trust.nodeTls`, on in the Tier 1 profile); only requests and certificates are
+carried to the [ceremony](../design/tier0/cli.md) and back. On each node, as
+root:
+
+```bash
+trust-tls install root < root.pem       # compare its printed fingerprint with the ceremony's
+trust-tls csr server > server.csr       # ticket: profile node, SAN = node name and address
+trust-tls csr client > client.csr       # ticket: profile node, SAN = node name
+```
+
+Sign both requests (`ca sign --ca transport --site <site>`, subject = node
+name), carry the
+`chain.pem` of each back and install it:
+
+```bash
+trust-tls install server < server.chain.pem
+trust-tls install client < client.chain.pem
+trust-tls status
+systemctl reset-failed openbao && systemctl start openbao
+```
+
+`install` refuses a certificate that is not for this node's key, does not name
+the node or does not chain to the installed root, and refuses to change the root
+without `--replace`. `reset-failed` is needed because OpenBao has been
+restart-looping into systemd's start limit while the files were missing.
+
+For the yearly renewal, run `csr`, sign and `install` again. The key is reused.
+OpenBao reads the files when it starts, so a renewed certificate takes effect at
+the node's next restart, which reseals it.
+
 ## `lib.mkOperatorTrust`
 
-Builds the pinned operator pool for the optional operator listener (design
-12.9) from the roster and the operators' public certificates:
+Builds the pinned operator pool for the optional operator listener (design 12.9)
+from the roster and the operators' public certificates:
 
 ```nix
 operatorTrustFile = trust-plane.lib.mkOperatorTrust {
@@ -136,15 +202,15 @@ inventory = trust-plane.lib.mkInventory {
 
 It returns `{ manifest, file, write, check }`: the roster as an attrset, as a
 JSON file with sorted keys (`inventory.file`), the `write` program and the
-`check` derivation. Taken from the
-fleet: the nodes and addresses, `api_url` from `trust.openbaoRoot.apiPort`,
-`operator_url` on exactly the nodes whose operator listener is enabled, and each
-operator's `ssh_pub` from `trust.adminAccess.users.<name>.sshKeys` (an explicit
-`sshPub` must be one of those keys, or evaluation fails). Only the roster knows
-the OpenPGP key, fingerprint, card serial and certificate pin, so those are
-arguments. Pass `inventory.manifest` as `manifest` to `lib.mkOperatorTrust` and
-one description feeds both the roster and the listener's trust pool.
-The roster belongs in the site repository as `roster.json` of the site directory
+`check` derivation. Taken from the fleet: the nodes and addresses, `api_url`
+from `trust.openbaoRoot.apiPort`, `operator_url` on exactly the nodes whose
+operator listener is enabled, and each operator's `ssh_pub` from
+`trust.adminAccess.users.<name>.sshKeys` (an explicit `sshPub` must be one of
+those keys, or evaluation fails). Only the roster knows the OpenPGP key,
+fingerprint, card serial and certificate pin, so those are arguments. Pass
+`inventory.manifest` as `manifest` to `lib.mkOperatorTrust` and one description
+feeds both the roster and the listener's trust pool. The roster belongs in the
+site repository as `roster.json` of the site directory
 ([`trust-ops --site-dir`](tier1-cli.md#the-site-directory)), so a change of it
 is a reviewed, signed commit that the operators pin by hash. Two things keep the
 checked-in file and the fleet from drifting:
@@ -174,5 +240,5 @@ checked-in file and the fleet from drifting:
 
 This repository uses `lib.mkFleet` itself: `hosts/default.nix` declares the
 three placeholder nodes and passes `hosts/hardware-placeholder.nix` and
-`hosts/site-placeholder.nix` (the `alice`/`bob` accounts and bastion network)
-as `extraModules`. It is the worked example, and CI builds it.
+`hosts/site-placeholder.nix` (the `alice`/`bob` accounts and bastion network) as
+`extraModules`. It is the worked example, and CI builds it.

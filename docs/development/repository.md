@@ -6,20 +6,23 @@ weight: 2
 
 ## Repository map
 
-| Path                    | What it is                                                                                                                                                                                                                                                                                |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `flake.nix`             | The whole build: inputs, `nixosModules`, `packages`, `devShells`, `formatter`, `nixosConfigurations`, `colmenaHive`, `checks`                                                                                                                                                             |
-| `flake.lock`            | Locked inputs (nixpkgs `nixos-26.05`, lanzaboote, colmena). Commit it; update with `nix flake update`                                                                                                                                                                                     |
-| `modules/`              | Reusable NixOS modules: `trust.*` options. Importable by any NixOS system (ours or external)                                                                                                                                                                                              |
-| `hosts/`                | The reference Tier 1 fleet: three nodes, hardware and site placeholders, built with `lib.mkFleet`. Feeds `nixosConfigurations` **and** the colmena hive                                                                                                                                   |
-| `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                                                                                                                                                                    |
-| `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](../consuming/)                                                                                                                                                                                                           |
-| `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                                                                                                                                                                        |
+| Path                    | What it is                                                                                                                                                                                                                                                                                                            |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `flake.nix`             | The whole build: inputs, `nixosModules`, `packages`, `devShells`, `formatter`, `nixosConfigurations`, `colmenaHive`, `checks`                                                                                                                                                                                         |
+| `flake.lock`            | Locked inputs (nixpkgs `nixos-26.05`, lanzaboote, colmena). Commit it; update with `nix flake update`                                                                                                                                                                                                                 |
+| `modules/`              | Reusable NixOS modules: `trust.*` options. Importable by any NixOS system (ours or external)                                                                                                                                                                                                                          |
+| `hosts/`                | The reference Tier 1 fleet: three nodes, hardware and site placeholders, built with `lib.mkFleet`. Feeds `nixosConfigurations` **and** the colmena hive                                                                                                                                                               |
+| `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                                                                                                                                                                                                |
+| `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](consuming.md)                                                                                                                                                                                                                                       |
+| `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                                                                                                                                                                                                    |
 | `pkgs/trust-ops/`       | Rust workspace for the operator tooling (design 12): `trust-ops-core` (roster, audit chain, Shamir, secrets, the shared `[LEVEL]` log), the online `trust-ops` CLI ([reference](tier1-cli.md)) and the offline `trust-ops-tier0` CLI (a separate package, no network crates); `cargo test` runs in the package builds |
-| `tests/`                | NixOS VM tests, `lib/pki.nix`, the playground and a real-TPM smoke script                                                                                                                                                                                                                 |
-| `book/`                 | mdBook wiring for `docs/`: `SUMMARY.md`, `book.toml`, `default.nix` (stages + builds), `lint.sh`                                                                                                                                                                                          |
-| `docs/`                 | Design docs (`docs/design/`, section numbers are global), developer guide (`docs/development/`), `docs/ROADMAP.md`                                                                                                                                                                        |
-| `.github/`              | `workflows/ci.yml` and `dependabot.yml`                                                                                                                                                                                                                                                   |
+| `pkgs/virtual-card/`    | Test-only: Nitrokey's OpenPGP and PIV applets as one virtual card behind `vpcd`, for the `virtual-card`, `piv-vpcd` and `lab-ceremony` checks and the lab                                                                                                                                                             |
+| `lab/card`              | The lab's one-file virtual cards, and recorded real ones (the `lab-card` check, with `tests/virtual-cards/`)                                                                                                                                                                                                          |
+| `lab/ceremony/`         | The lab's offline ceremony machine with four virtual cards (the `lab-ceremony` package and check)                                                                                                                                                                                                                     |
+| `tests/`                | NixOS VM tests, `lib/pki.nix`, the playground and a real-TPM smoke script                                                                                                                                                                                                                                             |
+| `book/`                 | mdBook wiring for `docs/`: `SUMMARY.md`, `book.toml`, `default.nix` (stages + builds), `lint.sh`                                                                                                                                                                                                                      |
+| `docs/`                 | Design docs (`docs/design/`, section numbers are global), developer guide (`docs/development/`), `docs/ROADMAP.md`                                                                                                                                                                                                    |
+| `.github/`              | `workflows/ci.yml` and `dependabot.yml`                                                                                                                                                                                                                                                                               |
 
 ## Flake inputs
 
@@ -59,7 +62,7 @@ nixpkgs 26.05 (openbao, spire, patroni, etcd, tpm2-tools, systemd, ...)
 
 ## The module bundle
 
-`modules/default.nix` is just a bundle that imports the six modules, in this
+`modules/default.nix` is just a bundle that imports the eight modules, in this
 order:
 
 ```
@@ -67,6 +70,9 @@ trust-common.nix   -> options.trust.domain, options.trust.tier1Nodes (shared bas
 tpm-unseal.nix     -> options.trust.tpmUnseal  + openbao-unseal.service
 openbao-root.nix   -> options.trust.openbaoRoot + services.openbao config
 spire-db.nix       -> options.trust.spireDb     + etcd/patroni/postgresql
+node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew units
+node-tls.nix        -> options.trust.nodeTls       + trust-tls (keys, requests, certificates)
+disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd
 ```
@@ -113,9 +119,13 @@ the settings interlock:
   CN `spire-server` to role `spire`.
 - `trust.spire.server` connects to the DB with `sslmode=verify-full` (a
   comma-separated host list lets the driver follow the Patroni leader), uses a
-  **memory KeyManager** (no long-term signing key on disk) and a **vault
-  UpstreamAuthority** (OpenBao `pki-spire` mount, cert auth). The agent section
-  is for downstream workloads.
+  **disk KeyManager** (so that it restarts while OpenBao is down) and a **vault
+  UpstreamAuthority** (OpenBao `pki-spire` mount, cert auth). Its certificates
+  and keys are passed as systemd credentials, so a renewed file takes effect on
+  restart. No node attestor is chosen; the site configures one. The agent
+  section is for downstream workloads.
+- `trust.nodeCerts` issues the database certificates from OpenBao `pki-etcd`
+  and `pki-db`, keeps their keys sealed to the TPM and renews them (design 4.4).
 - `trust.adminAccess` sets `users.mutableUsers = false`, locks root, configures
   sshd (`PermitRootLogin no`, key-only, `AllowUsers` = declared users +
   `extraAllowedUsers`, agent forwarding allowed **only** for admins via a
@@ -129,7 +139,7 @@ the settings interlock:
 
 `hosts/default.nix` is imported by the flake with `{ lib, inputs, self }` and
 calls `lib/mkFleet.nix` (also exported as `lib.mkFleet`; see
-[Consuming](../consuming/)) with the three placeholder nodes. It returns **one
+[Consuming](consuming.md)) with the three placeholder nodes. It returns **one
 fleet definition** consumed twice:
 
 ```
@@ -162,4 +172,4 @@ Per node, `mkFleet` merges, in order:
 `fleet.colmena` adds `meta.nixpkgs` (required by colmena) plus per-node
 `deployment` blocks (`targetHost`, `targetUser = "deploy"`, `tags = [ "tier1" ]`
 plus the node's tags). Addresses are placeholders until the management network
-is final (see design 7.5). To add a node, see [Extending](../extending/).
+is final (see design 7.5). To add a node, see [Extending](extending.md).

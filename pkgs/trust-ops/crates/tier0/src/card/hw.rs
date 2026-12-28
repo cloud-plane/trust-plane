@@ -13,7 +13,7 @@
 //! reader free when `gpg` runs.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -26,14 +26,14 @@ use crate::card::{
     CardError, CardInfo, CardSet, CardState, CardTouch, HolderKey, ObjectStore, ShareDecryptor,
     Wanted,
 };
-use crate::gpg::{CardTarget, Gpg};
+use crate::gpg::{CardTarget, Gpg, GpgError};
 
 /// What the operator is asked for.
 pub trait Prompt {
     /// The card's PIV management key.
-    fn management_key(&self, serial: &str) -> Result<ManagementKey, String>;
+    fn management_key(&self, holder: &str, serial: &str) -> Result<ManagementKey, String>;
     /// The card's OpenPGP user PIN.
-    fn pin(&self, serial: &str) -> Result<Secret, String>;
+    fn pin(&self, holder: &str, serial: &str) -> Result<Secret, String>;
     /// A line for the operator (touch the card, wait).
     fn notice(&self, message: &str);
     /// One line per card operation, with the `ykman` command that does the
@@ -45,19 +45,21 @@ pub trait Prompt {
 pub struct TtyPrompt;
 
 impl Prompt for TtyPrompt {
-    fn management_key(&self, serial: &str) -> Result<ManagementKey, String> {
+    fn management_key(&self, holder: &str, serial: &str) -> Result<ManagementKey, String> {
         let text = Zeroizing::new(
-            rpassword::prompt_password(format!(
-                "PIV management key of card {serial} (hex, 48 digits for AES-192): "
+            rpassword::prompt_password(named(
+                holder,
+                &format!("PIV management key of card {serial} (hex, 48 digits for AES-192): "),
             ))
             .map_err(|e| format!("cannot read the management key: {e}"))?,
         );
+        refuse_factory_key(&text)?;
         ManagementKey::from_hex(&text).map_err(|e| e.to_string())
     }
 
-    fn pin(&self, serial: &str) -> Result<Secret, String> {
+    fn pin(&self, holder: &str, serial: &str) -> Result<Secret, String> {
         let text = Zeroizing::new(
-            rpassword::prompt_password(format!("OpenPGP PIN of card {serial}: "))
+            rpassword::prompt_password(named(holder, &format!("OpenPGP PIN of card {serial}: ")))
                 .map_err(|e| format!("cannot read the PIN: {e}"))?,
         );
         if text.is_empty() {
@@ -72,6 +74,31 @@ impl Prompt for TtyPrompt {
 
     fn trace(&self, line: &str) {
         info!("{line}");
+    }
+}
+
+/// The management key every YubiKey ships with.
+const FACTORY_KEY: &str = "010203040506070801020304050607080102030405060708";
+
+/// A card that still has the factory key lets anyone at the reader replace a
+/// share, so the shipped build does not use it.
+fn refuse_factory_key(hex: &str) -> Result<(), String> {
+    let digits: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+    if !cfg!(feature = "dev") && digits == FACTORY_KEY {
+        return Err(
+            "this is the factory management key: give the card its own before a ceremony uses it"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// `message`, led by whose card it is about, when that is known.
+fn named(holder: &str, message: &str) -> String {
+    if holder.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{holder}: {message}")
     }
 }
 
@@ -116,7 +143,20 @@ pub struct HwCards {
     /// How often to look for a card while waiting.
     poll: Duration,
     /// Cards the operator was asked to insert, to be asked to remove again.
-    prompted: HashSet<String>,
+    prompted: HashMap<String, String>,
+    /// `serial -> reader` each card was last handed out from.
+    readers: HashMap<String, String>,
+}
+
+/// What a look for one card found.
+enum Seen {
+    /// In a reader.
+    Here,
+    /// In no reader, and every reader could be asked.
+    Absent,
+    /// In no free reader; another program holds `readers`, or may hold any
+    /// when none is named.
+    Unknown(Vec<String>, PivError),
 }
 
 impl HwCards {
@@ -141,7 +181,8 @@ impl HwCards {
             finder,
             wait: None,
             poll: Duration::from_millis(500),
-            prompted: HashSet::new(),
+            prompted: HashMap::new(),
+            readers: HashMap::new(),
         }
     }
 
@@ -161,13 +202,17 @@ impl HwCards {
         self
     }
 
-    /// Whether the card is in a reader now. A card another program holds is
-    /// there; any other failure is the reader's, not the operator's.
-    fn present(&self, serial: &str) -> Result<bool, CardError> {
+    /// Whether the card is in a reader now. Any failure but a held reader is
+    /// the reader's, not the operator's.
+    fn look(&self, serial: &str) -> Result<Seen, CardError> {
         match (self.finder)(serial) {
-            Ok(_released) => Ok(true),
-            Err(PivError::NoSuchCard(_)) => Ok(false),
-            Err(PivError::Busy) => Ok(true),
+            Ok(_released) => Ok(Seen::Here),
+            Err(PivError::NoSuchCard(_)) => Ok(Seen::Absent),
+            Err(PivError::Held { serial, readers }) => Ok(Seen::Unknown(
+                readers.clone(),
+                PivError::Held { serial, readers },
+            )),
+            Err(PivError::Busy) => Ok(Seen::Unknown(Vec::new(), PivError::Busy)),
             Err(other) => Err(CardError::Io {
                 serial: serial.to_owned(),
                 message: other.to_string(),
@@ -175,11 +220,24 @@ impl HwCards {
         }
     }
 
-    /// The first of `wanted` that is in a reader.
-    fn first_present(&self, wanted: &[Wanted<'_>]) -> Result<Option<usize>, CardError> {
+    /// The first of `wanted` that is in a reader. When none is, `held` says why
+    /// one of them may be there all the same.
+    fn first_present(
+        &self,
+        wanted: &[Wanted<'_>],
+        held: &mut Option<CardError>,
+    ) -> Result<Option<usize>, CardError> {
+        *held = None;
         for (i, w) in wanted.iter().enumerate() {
-            if self.present(w.serial)? {
-                return Ok(Some(i));
+            match self.look(w.serial)? {
+                Seen::Here => return Ok(Some(i)),
+                Seen::Absent => {}
+                Seen::Unknown(_, why) => {
+                    *held = Some(CardError::Io {
+                        serial: w.serial.to_owned(),
+                        message: why.to_string(),
+                    });
+                }
             }
         }
         Ok(None)
@@ -208,8 +266,9 @@ impl HwCards {
     fn open_with(
         &self,
         serial: &str,
+        name: &str,
         key: Option<HolderKey<'_>>,
-    ) -> Result<Box<dyn Card>, CardError> {
+    ) -> Result<HwCard, CardError> {
         // look, and let go again: nothing may hold the reader between steps
         let (reader, _released) = (self.finder)(serial).map_err(|e| match e {
             PivError::NoSuchCard(_) => CardError::NotPresent(serial.to_owned()),
@@ -218,21 +277,22 @@ impl HwCards {
                 message: other.to_string(),
             },
         })?;
-        Ok(Box::new(HwCard {
+        Ok(HwCard {
             serial: serial.to_owned(),
+            name: name.to_owned(),
             reader,
             holder: key.map(|k| (k.fingerprint.to_owned(), k.armor.to_owned())),
             gpg: self.gpg.clone(),
             prompt: Rc::clone(&self.prompt),
             finder: Rc::clone(&self.finder),
             key: RefCell::new(None),
-        }))
+        })
     }
 }
 
 impl CardSet for HwCards {
     fn open(&mut self, serial: &str) -> Result<Box<dyn Card>, CardError> {
-        self.open_with(serial, None)
+        Ok(Box::new(self.open_with(serial, "", None)?))
     }
     fn fetch(&mut self, wanted: &[Wanted<'_>]) -> Result<(usize, Box<dyn Card>), CardError> {
         let absent = || {
@@ -243,34 +303,51 @@ impl CardSet for HwCards {
             )
         };
         let mut told = false;
-        let mut hit = self.first_present(wanted)?;
+        let mut held = None;
+        let mut hit = self.first_present(wanted, &mut held)?;
         if hit.is_none() && self.wait.is_some() {
             told = true;
             self.prompt.notice(&insert_notice(wanted));
             let who: Vec<&str> = wanted.iter().map(|w| w.holder).collect();
-            self.until(&format!("the card of {}", who.join(" or ")), || {
-                hit = self.first_present(wanted)?;
+            let waited = self.until(&format!("the card of {}", who.join(" or ")), || {
+                hit = self.first_present(wanted, &mut held)?;
                 Ok(hit.is_some())
-            })?;
+            });
+            if let Err(e) = waited {
+                return Err(held.unwrap_or(e));
+            }
         }
-        let i = hit.ok_or_else(absent)?;
+        let i = hit.ok_or_else(|| held.unwrap_or_else(absent))?;
         if told {
-            self.prompted.insert(wanted[i].serial.to_owned());
+            self.prompted
+                .insert(wanted[i].serial.to_owned(), wanted[i].holder.to_owned());
         }
-        let card = self.open_with(wanted[i].serial, wanted[i].key)?;
-        Ok((i, card))
+        let card = self.open_with(wanted[i].serial, wanted[i].holder, wanted[i].key)?;
+        self.readers
+            .insert(card.serial.clone(), card.reader.clone());
+        Ok((i, Box::new(card)))
     }
 
     fn release(&mut self, card: Box<dyn Card>) -> Result<(), CardError> {
         let serial = card.serial().to_owned();
         drop(card);
-        if !self.prompted.remove(&serial) {
+        let Some(name) = self.prompted.remove(&serial) else {
             return Ok(());
-        }
-        self.prompt
-            .notice(&format!("remove card {serial} from the reader"));
+        };
+        self.prompt.notice(&named(
+            &name,
+            &format!("remove card {serial} from the reader"),
+        ));
+        let reader = self.readers.get(&serial);
         self.until(&format!("the removal of card {serial}"), || {
-            self.present(&serial).map(|p| !p)
+            Ok(match self.look(&serial)? {
+                Seen::Here => false,
+                Seen::Absent => true,
+                // gone unless the reader it was in is one that cannot be asked
+                Seen::Unknown(readers, _) => {
+                    !readers.is_empty() && reader.is_some_and(|r| !readers.contains(r))
+                }
+            })
         })
     }
 }
@@ -279,6 +356,8 @@ impl CardSet for HwCards {
 struct HwCard {
     /// The YubiKey serial.
     serial: String,
+    /// The holder's name; empty when the card was opened by serial alone.
+    name: String,
     /// Name of the PC/SC reader the card was found in, for `scdaemon`.
     reader: String,
     /// Fingerprint and armored public key of the holder, if known.
@@ -318,7 +397,7 @@ impl HwCard {
         }
         let key = Rc::new(
             self.prompt
-                .management_key(&self.serial)
+                .management_key(&self.name, &self.serial)
                 .map_err(|e| self.io(e))?,
         );
         *self.key.borrow_mut() = Some(Rc::clone(&key));
@@ -380,6 +459,26 @@ impl ObjectStore for HwCard {
 }
 
 impl ShareDecryptor for HwCard {
+    fn check_key(&self, key: HolderKey<'_>) -> Result<(), CardError> {
+        let refused = |message: String| CardError::Decrypt {
+            serial: self.serial.clone(),
+            message,
+        };
+        let want = self
+            .gpg
+            .encryption_subkey(key.armor, key.fingerprint)
+            .map_err(|e| refused(e.to_string()))?;
+        let (_, piv) = (self.finder)(&self.serial).map_err(|e| self.io(e))?;
+        let mut pgp = OpenPgp::select(piv.into_inner()).map_err(|e| self.io(e))?;
+        match pgp.decryption_fingerprint().map_err(|e| self.io(e))? {
+            Some(have) if have.eq_ignore_ascii_case(&want) => Ok(()),
+            Some(have) => Err(refused(format!(
+                "the card holds decryption key {have}, not the holder's {want}"
+            ))),
+            None => Err(refused("the card has no decryption key".into())),
+        }
+    }
+
     fn decrypt(&self, ciphertext: &[u8]) -> Result<Secret, CardError> {
         let decrypt_err = |message: String| CardError::Decrypt {
             serial: self.serial.clone(),
@@ -388,7 +487,10 @@ impl ShareDecryptor for HwCard {
         let (fingerprint, armor) = self.holder.as_ref().ok_or_else(|| {
             decrypt_err("the roster has no public key for the holder of this card".into())
         })?;
-        let pin = self.prompt.pin(&self.serial).map_err(decrypt_err)?;
+        let pin = self
+            .prompt
+            .pin(&self.name, &self.serial)
+            .map_err(decrypt_err)?;
         self.prompt.trace(&trace::decrypt(&self.serial));
         self.prompt
             .notice("decrypting on the card: touch it if it blinks");
@@ -396,238 +498,38 @@ impl ShareDecryptor for HwCard {
             reader: &self.reader,
             serial: &self.serial,
         };
-        self.gpg
-            .decrypt_on_card(armor, fingerprint, &target, &pin, ciphertext)
-            .map_err(|e| decrypt_err(e.to_string()))
+        retry_unopened(
+            || {
+                self.gpg
+                    .decrypt_on_card(armor, fingerprint, &target, &pin, ciphertext)
+            },
+            || (self.finder)(&self.serial).map(drop),
+        )
+        .map_err(|held| self.io(held))?
+        .map_err(|e| decrypt_err(e.to_string()))
+    }
+}
+
+/// Run `attempt`; when `gpg` could not open the card, `look` for it over PC/SC
+/// to say why. The look waits for a card another program is about to let go, so
+/// a card it finds is tried once more, and one that stays held is reported as
+/// held (`Err`). No other failure is retried: the PIN may have been used.
+fn retry_unopened<T>(
+    mut attempt: impl FnMut() -> Result<T, GpgError>,
+    look: impl FnOnce() -> Result<(), PivError>,
+) -> Result<Result<T, GpgError>, PivError> {
+    match attempt() {
+        Err(unopened @ GpgError::CardNotOpened(_)) => match look() {
+            Ok(()) => Ok(attempt()),
+            Err(held @ PivError::Held { .. }) => Err(held),
+            Err(_) => Ok(Err(unopened)),
+        },
+        other => Ok(other),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use std::cell::Cell;
-    use std::sync::{Arc, Mutex};
-
-    use trust_ops_card::fake::FakePiv;
-
-    use super::*;
-
-    const KEY: &str = "010203040506070801020304050607080102030405060708";
-
-    /// One in-memory card that outlives each connection, as a real one does.
-    struct Shared(Arc<Mutex<FakePiv>>);
-    impl Transport for Shared {
-        fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, PivError> {
-            self.0.lock().unwrap().transmit(apdu)
-        }
-    }
-
-    struct Fixed {
-        key: String,
-        pin: String,
-        asked: Cell<u32>,
-        traced: RefCell<Vec<String>>,
-    }
-    impl Prompt for Fixed {
-        fn management_key(&self, _: &str) -> Result<ManagementKey, String> {
-            self.asked.set(self.asked.get() + 1);
-            ManagementKey::from_hex(&self.key).map_err(|e| e.to_string())
-        }
-        fn pin(&self, _: &str) -> Result<Secret, String> {
-            Ok(Secret::new(self.pin.clone().into_bytes()))
-        }
-        fn notice(&self, _: &str) {}
-        fn trace(&self, line: &str) {
-            self.traced.borrow_mut().push(line.to_owned());
-        }
-    }
-
-    fn cards(key: &str) -> (HwCards, Rc<Fixed>, Arc<Mutex<FakePiv>>) {
-        let card = Arc::new(Mutex::new(FakePiv::new(
-            40_121_570,
-            &hex::decode(KEY).unwrap(),
-        )));
-        let handle = Arc::clone(&card);
-        let finder: Finder = Rc::new(move |serial| {
-            if serial != "40121570" {
-                return Err(PivError::NoSuchCard(serial.to_owned()));
-            }
-            let t: Box<dyn Transport> = Box::new(Shared(Arc::clone(&handle)));
-            Ok(("reader 0".to_owned(), Piv::select(t)?))
-        });
-        let prompt = Rc::new(Fixed {
-            key: key.to_owned(),
-            pin: "123456".to_owned(),
-            asked: Cell::new(0),
-            traced: RefCell::default(),
-        });
-        let hw = HwCards::with_finder(
-            Gpg::new("gpg"),
-            Rc::clone(&prompt) as Rc<dyn Prompt>,
-            finder,
-        );
-        (hw, prompt, card)
-    }
-
-    #[test]
-    fn each_card_operation_is_traced_with_its_ykman_twin_and_no_secret() {
-        let (mut hw, prompt, _) = cards(KEY);
-        let mut card = hw.open("40121570").unwrap();
-        card.write_object("5f0001", b"first").unwrap();
-        card.read_object("5f0001").unwrap();
-        let _ = card.state();
-        let lines = prompt.traced.borrow().join("\n");
-        for want in [
-            "[card 40121570] authenticate with the management key",
-            "write PIV object 5f0001 (5 bytes, sha256 ",
-            "ykman -d 40121570 piv objects import 5f0001",
-            "ykman -d 40121570 piv objects export 5f0001 -",
-            "ykman -d 40121570 openpgp info",
-        ] {
-            assert!(lines.contains(want), "{want:?} not in:\n{lines}");
-        }
-        // the management key and the PIN are typed at a prompt, never traced
-        assert!(!lines.contains(KEY) && !lines.contains("123456"), "{lines}");
-    }
-
-    #[test]
-    fn an_absent_card_is_not_present() {
-        let (mut hw, _, _) = cards(KEY);
-        assert!(matches!(
-            hw.open("999"),
-            Err(CardError::NotPresent(s)) if s == "999"
-        ));
-    }
-
-    #[test]
-    fn objects_round_trip_and_the_management_key_is_asked_once() {
-        let (mut hw, prompt, fake) = cards(KEY);
-        let mut card = hw.open("40121570").unwrap();
-        assert_eq!(card.serial(), "40121570");
-        card.write_object("5f0001", b"first").unwrap();
-        card.write_object("5f0002", &[7u8; 700]).unwrap();
-        assert_eq!(card.read_object("5f0001").unwrap(), b"first");
-        assert_eq!(card.read_object("5f0002").unwrap(), vec![7u8; 700]);
-        assert_eq!(prompt.asked.get(), 1, "once per card, not per write");
-        assert_eq!(
-            fake.lock().unwrap().object([0x5F, 0, 1]),
-            Some(&b"first"[..])
-        );
-    }
-
-    #[test]
-    fn a_wrong_management_key_writes_nothing() {
-        let (mut hw, _, fake) = cards(&"11".repeat(24));
-        let mut card = hw.open("40121570").unwrap();
-        let err = card.write_object("5f0001", b"x").unwrap_err();
-        assert!(
-            matches!(&err, CardError::Io { message, .. } if message.contains("authentication")),
-            "{err}"
-        );
-        assert_eq!(fake.lock().unwrap().object([0x5F, 0, 1]), None);
-    }
-
-    #[test]
-    fn reading_an_empty_object_and_a_bad_object_name_fail_cleanly() {
-        let (mut hw, _, _) = cards(KEY);
-        let card = hw.open("40121570").unwrap();
-        let err = card.read_object("5f0009").unwrap_err();
-        assert!(
-            matches!(&err, CardError::NoObject { object, .. } if object == "5f0009"),
-            "{err}"
-        );
-        for bad in ["", "../x", "7e0001", "5f00"] {
-            assert!(card.read_object(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn decrypting_without_the_holders_key_is_refused_before_a_pin_is_read() {
-        let (mut hw, prompt, _) = cards(KEY);
-        let card = hw.open("40121570").unwrap();
-        let err = card.decrypt(b"x").unwrap_err();
-        assert!(
-            matches!(&err, CardError::Decrypt { message, .. } if message.contains("public key")),
-            "{err}"
-        );
-        assert_eq!(prompt.asked.get(), 0);
-    }
-
-    /// The whole backend on a real YubiKey: found by serial among the readers,
-    /// an object written and read back, and a share wrapped to the holder
-    /// decrypted on the card. Needs `TRUST_OPS_HW_SERIAL`, `_GPG` (a gpg with
-    /// scdaemon), `_PUBKEY` (armored file), `_FPR`, `_PIN` (OpenPGP user PIN)
-    /// and `_MGMT_KEY` (hex); it writes `TRUST_OPS_HW_OBJECT` (`5f00fe`).
-    #[test]
-    #[ignore = "needs a YubiKey with the holder key on it"]
-    fn the_real_card_writes_reads_and_decrypts() {
-        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
-        let serial = var("TRUST_OPS_HW_SERIAL");
-        let object = std::env::var("TRUST_OPS_HW_OBJECT").unwrap_or_else(|_| "5f00fe".into());
-        let gpg = Gpg::new(var("TRUST_OPS_HW_GPG"));
-        let armor = std::fs::read_to_string(var("TRUST_OPS_HW_PUBKEY")).unwrap();
-        let fingerprint = var("TRUST_OPS_HW_FPR");
-        let prompt = Rc::new(Fixed {
-            key: var("TRUST_OPS_HW_MGMT_KEY"),
-            pin: var("TRUST_OPS_HW_PIN"),
-            asked: Cell::new(0),
-            traced: RefCell::default(),
-        });
-        let mut hw = HwCards::new(gpg.clone(), Rc::clone(&prompt) as Rc<dyn Prompt>);
-        assert!(matches!(hw.open("1"), Err(CardError::NotPresent(_))));
-        let key = HolderKey {
-            fingerprint: &fingerprint,
-            armor: &armor,
-        };
-        let (_, mut card) = hw
-            .fetch(&[Wanted {
-                holder: "holder",
-                serial: &serial,
-                key: Some(key),
-            }])
-            .unwrap();
-
-        // the policy check reads touch and PIN tries without a PIN
-        let state = card.state().unwrap();
-        eprintln!("card state: {state:?}");
-        assert!(state.pin_retries >= 1, "{state:?}");
-
-        let before = card.read_object(&object).ok();
-        card.write_object(&object, b"hardware object").unwrap();
-        assert_eq!(card.read_object(&object).unwrap(), b"hardware object");
-        card.write_object(&object, before.as_deref().unwrap_or(&[]))
-            .unwrap();
-        assert_eq!(prompt.asked.get(), 1, "the management key is asked once");
-
-        let ct = gpg
-            .wrap(&armor, &fingerprint, b"TPS1 backend share")
-            .unwrap();
-        assert_eq!(card.decrypt(&ct).unwrap().expose(), b"TPS1 backend share");
-    }
-
-    /// What the card reports, without any PIN. Prints it; with
-    /// `TRUST_OPS_HW_EXPECT_TOUCH` (`off`, `on`, ...) it also checks it.
-    #[test]
-    #[ignore = "needs a YubiKey: set TRUST_OPS_HW_SERIAL"]
-    fn the_real_card_reports_its_touch_setting_and_pin_tries() {
-        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
-        let serial = var("TRUST_OPS_HW_SERIAL");
-        let prompt = Rc::new(Fixed {
-            key: String::new(),
-            pin: String::new(),
-            asked: Cell::new(0),
-            traced: RefCell::default(),
-        });
-        let mut hw = HwCards::new(Gpg::new(var("TRUST_OPS_HW_GPG")), prompt);
-        let state = hw.open(&serial).unwrap().state().unwrap();
-        eprintln!("card state: {state:?}");
-        if let Ok(want) = std::env::var("TRUST_OPS_HW_EXPECT_TOUCH") {
-            assert_eq!(state.touch.name(), want);
-        }
-        assert!(state.pin_retries >= 1);
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod wait_tests {
@@ -639,6 +541,7 @@ mod wait_tests {
     use trust_ops_card::fake::FakePiv;
 
     use super::*;
+    use std::collections::HashSet;
 
     struct Shared(Arc<Mutex<FakePiv>>);
     impl Transport for Shared {
@@ -659,10 +562,10 @@ mod wait_tests {
     }
 
     impl Prompt for Operator {
-        fn management_key(&self, _: &str) -> Result<ManagementKey, String> {
+        fn management_key(&self, _: &str, _: &str) -> Result<ManagementKey, String> {
             Err("unused".into())
         }
-        fn pin(&self, _: &str) -> Result<Secret, String> {
+        fn pin(&self, _: &str, _: &str) -> Result<Secret, String> {
             Err("unused".into())
         }
         fn notice(&self, message: &str) {
@@ -670,7 +573,7 @@ mod wait_tests {
             if !self.obeys {
                 return;
             }
-            if let Some(serial) = message.strip_prefix("remove card ") {
+            if let Some((_, serial)) = message.split_once("remove card ") {
                 let serial = serial.split(' ').next().unwrap();
                 self.plugged.borrow_mut().remove(serial);
             } else if message.contains("insert") {
@@ -738,6 +641,10 @@ mod wait_tests {
         assert!(plugged.borrow().contains("A"));
         hw.release(card).unwrap();
         assert!(!plugged.borrow().contains("A"), "asked to take it out");
+        assert_eq!(
+            operator.told.borrow()[1],
+            "alice: remove card A from the reader"
+        );
         // the next holder, with the reader free again
         let (_, card) = hw.fetch(&[want("bob", "B")]).unwrap();
         assert_eq!(card.serial(), "B");
@@ -790,6 +697,61 @@ mod wait_tests {
         assert_eq!(operator.told.borrow().len(), 1);
     }
 
+    /// Cards in "reader 0", while another program holds `held`.
+    fn beside_a_held_reader(present: &[&str], held: &str) -> (HwCards, Rc<Operator>) {
+        let (hw, operator, _) = setup(present, true, &[]);
+        let found = Rc::clone(&hw.finder);
+        let held = held.to_owned();
+        let finder: Finder = Rc::new(move |serial| match found(serial) {
+            Err(PivError::NoSuchCard(_)) => Err(PivError::Held {
+                serial: serial.to_owned(),
+                readers: vec![held.clone()],
+            }),
+            other => other,
+        });
+        let hw = HwCards::with_finder(
+            Gpg::new("gpg"),
+            Rc::clone(&operator) as Rc<dyn Prompt>,
+            finder,
+        )
+        .polling(Duration::from_millis(1));
+        (hw, operator)
+    }
+
+    #[test]
+    fn a_held_reader_does_not_make_an_absent_card_present() {
+        let (mut hw, _) = beside_a_held_reader(&["B"], "reader 1");
+        let (i, card) = hw.fetch(&[want("alice", "A"), want("bob", "B")]).unwrap();
+        assert_eq!((i, card.serial()), (1, "B"));
+    }
+
+    #[test]
+    fn a_card_that_may_be_in_a_held_reader_says_so() {
+        let (mut hw, _) = beside_a_held_reader(&[], "reader 1");
+        let err = hw.fetch(&[want("alice", "A")]).err().unwrap();
+        assert!(err.to_string().contains("reader 1"), "{err}");
+    }
+
+    #[test]
+    fn removal_is_seen_although_another_reader_is_held() {
+        let (hw, operator) = beside_a_held_reader(&["A"], "reader 1");
+        let mut hw = hw.waiting(Duration::from_millis(200));
+        hw.prompted.insert("A".into(), "alice".into());
+        let (_, card) = hw.fetch(&[want("alice", "A")]).unwrap();
+        hw.release(card).unwrap();
+        assert_eq!(operator.told.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_card_whose_own_reader_is_held_is_not_taken_as_removed() {
+        let (hw, _) = beside_a_held_reader(&["A"], "reader 0");
+        let mut hw = hw.waiting(Duration::from_millis(30));
+        hw.prompted.insert("A".into(), "alice".into());
+        let (_, card) = hw.fetch(&[want("alice", "A")]).unwrap();
+        let err = hw.release(card).err().unwrap();
+        assert!(matches!(err, CardError::Timeout(_)), "{err}");
+    }
+
     #[test]
     fn a_card_left_in_the_reader_ends_in_a_timeout_on_release() {
         let (hw, operator, _) = setup(&[], false, &[]);
@@ -799,12 +761,77 @@ mod wait_tests {
         let seen = Cell::new(false);
         let (_, card) = {
             // pretend it was asked for: a card found later counts as prompted
-            hw.prompted.insert("A".into());
+            hw.prompted.insert("A".into(), "alice".into());
             seen.set(true);
             hw.fetch(&[want("alice", "A")]).unwrap()
         };
         assert!(seen.get());
         let err = hw.release(card).err().unwrap();
         assert!(matches!(err, CardError::Timeout(_)), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod unopened_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn unopened() -> GpgError {
+        GpgError::CardNotOpened("No such device".into())
+    }
+
+    fn held() -> PivError {
+        PivError::Held {
+            serial: "1".into(),
+            readers: vec!["reader 0".into()],
+        }
+    }
+
+    /// How often gpg ran and what came out, given what each run answers.
+    fn run(
+        answers: &[Result<u8, GpgError>],
+        look: Result<(), PivError>,
+    ) -> (usize, Result<Result<u8, GpgError>, PivError>) {
+        let ran = Cell::new(0);
+        let out = retry_unopened(
+            || {
+                ran.set(ran.get() + 1);
+                answers[ran.get() - 1].clone()
+            },
+            || look,
+        );
+        (ran.get(), out)
+    }
+
+    #[test]
+    fn a_card_another_program_holds_is_named_as_held() {
+        assert_eq!(run(&[Err(unopened())], Err(held())), (1, Err(held())));
+    }
+
+    #[test]
+    fn a_card_let_go_while_we_looked_is_tried_once_more() {
+        assert_eq!(run(&[Err(unopened()), Ok(7)], Ok(())), (2, Ok(Ok(7))));
+        assert_eq!(
+            run(&[Err(unopened()), Err(unopened())], Ok(())),
+            (2, Ok(Err(unopened()))),
+            "once"
+        );
+    }
+
+    #[test]
+    fn other_failures_are_reported_as_gpg_gave_them() {
+        let wrong_pin = GpgError::Failed("Bad PIN".into());
+        assert_eq!(
+            run(&[Err(wrong_pin.clone())], Err(held())),
+            (1, Ok(Err(wrong_pin))),
+            "a PIN is never tried twice"
+        );
+        assert_eq!(
+            run(&[Err(unopened())], Err(PivError::NoSuchCard("1".into()))),
+            (1, Ok(Err(unopened()))),
+        );
     }
 }

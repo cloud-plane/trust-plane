@@ -15,8 +15,6 @@
 //! - [`hw`]: YubiKeys over PC/SC, in-process for the PIV and OpenPGP applets
 //!   and through `gpg` for the decryption. This is the only code that talks to
 //!   hardware.
-//! - `sim` (`--features dev`): a directory per card. It gives none of a
-//!   real card's non-exportability, so a binary that has it refuses prod.
 //! - `testing` (unit tests): an in-memory card set.
 //!
 //! This module must not depend on `commands/`. The tier boundary is files
@@ -25,8 +23,6 @@
 mod error;
 pub mod hw;
 mod policy;
-#[cfg(feature = "dev")]
-mod sim;
 #[cfg(test)]
 pub mod testing;
 pub mod trace;
@@ -34,6 +30,4 @@ mod traits;
 
 pub use error::CardError;
 pub use policy::{CardState, CardTouch, enforce};
-#[cfg(feature = "dev")]
-pub use sim::SimCards;
 pub use traits::{Card, CardInfo, CardSet, HolderKey, ObjectStore, ShareDecryptor, Wanted};

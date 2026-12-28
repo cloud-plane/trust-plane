@@ -45,9 +45,16 @@ pub trait ObjectStore {
 
 /// Decryption with the card's own OpenPGP key. The key never leaves the card.
 pub trait ShareDecryptor {
+    /// Check, without any PIN, that the card's decryption key is the one the
+    /// holder's `key` is wrapped to: a share written for another key could
+    /// never be read back.
+    ///
+    /// # Errors
+    /// [`CardError::Decrypt`] when the card holds another key or none.
+    fn check_key(&self, key: HolderKey<'_>) -> Result<(), CardError>;
+
     /// Decrypt an OpenPGP message with the card's on-card key. The PIN is the
-    /// card backend's business: the simulator reads it from its directory, the
-    /// hardware backend asks for it.
+    /// card backend's business: the hardware backend asks for it.
     ///
     /// # Errors
     /// [`CardError::Decrypt`] for a wrong PIN, a wrong key or a bad message.
@@ -55,7 +62,7 @@ pub trait ShareDecryptor {
 }
 
 /// The OpenPGP key a holder's share is wrapped to. A card that decrypts on the
-/// card needs it to find the key; the simulator does not.
+/// card needs it to find the key.
 #[derive(Debug, Clone, Copy)]
 pub struct HolderKey<'a> {
     /// Primary-key fingerprint, as pinned in the roster.

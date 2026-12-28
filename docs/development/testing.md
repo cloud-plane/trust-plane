@@ -29,6 +29,69 @@ weight: 4
   through the unauthenticated endpoints, cold start, voter-loss failover with
   ring healing, a tampered node staying sealed while quorum survives, clean boot
   unsealing again.
+- **`secure-boot`** (1 VM with swtpm, booting a signed lanzaboote image through
+  UEFI firmware, unseal key bound to PCR 7 as on the hosts): Secure Boot is on
+  and nothing has extended the lock PCR; the node unseals after a reboot; with
+  Secure Boot off on the same disk and TPM the TPM refuses the key; with it
+  restored the node unseals again; a modified kernel is not booted. The boot
+  settings are the hosts' own (`modules/measured-boot.nix`). The image layout
+  and the throw-away signing keys come from lanzaboote's test modules, which are
+  not a public interface, so a lock update may break this check. It does not
+  cover real firmware, `sbctl` provisioning, or an old image signed with the
+  same key, which PCR 7 alone accepts.
+- **`spire`** (1 VM): the `trust.spire` server stores its data in PostgreSQL
+  over mutual TLS and gets its signing CA from the OpenBao `pki-spire` mount
+  with certificate authentication; an agent joins by token and a workload gets
+  an X.509 SVID that chains to `pki-spire`, where the trust bundle ends; with a
+  certificate the role does not accept, a restart still serves from the stored
+  CA, and without the CA key the server gets none. It does not cover the Patroni
+  cluster (`trust.spireDb`) or a production node attestor.
+- **`spire-federation`** (2 VMs, each a site with OpenBao, a SPIRE server and
+  an agent): each site's `pki-spire` is signed by one offline root and imported
+  without it, and is the site's bundle; the servers federate; workloads call
+  each other across sites with mutual TLS through the `spiffe` crate
+  (`tests/spiffe-probe`, a test-only crate with its own lock file); a
+  certificate one site issues under the other's name is refused; a renewed
+  `pki-spire` certificate reaches the peer and both sites' workloads. The
+  federation settings are written in the test, with SQLite and a join token
+  (design 13).
+- **`disk-encryption`** (1 VM with swtpm, booted through systemd-boot): the
+  first boot of an encrypted root asks for the passphrase; after
+  `trust-disk enroll` it boots unattended and nothing written is readable from
+  the raw disk; the running system cannot unseal the disk key; another PCR 7
+  value is refused while the passphrase still opens; a substituted root volume
+  cannot open the original one; the passphrase typed to `sudo trust-disk enroll`
+  is not in the sudo I/O log. Secure Boot is off, so it does not cover the
+  lanzaboote chain (`secure-boot` does, on an unencrypted root).
+- **`node-tls`** (1 VM): `trust-tls` makes the node's keys and requests; it
+  installs a certificate only if it is for that key, names the node and chains
+  to the installed root, and does not replace the root unasked. The certificates
+  are signed by a test CA, not by `trust-ops-tier0`; the dev lab joins the two.
+- **`tier1-cluster`** (4 VMs: three nodes on `nixosModules.tier1` and one
+  machine for the operators and Tier 0): from empty nodes to SPIRE with the
+  commands of [Tier 1 init](lab/tier1-init.md). Transport certificates through
+  `trust-tls`; `ceremony init` and unseal by two operators (model D, as the
+  lab); `bao apply`, `generate-ca`, `csr`, `import-signed` and a clean
+  `verify`; etcd, Patroni and SPIRE stay down until the datastore CAs are
+  pinned, then every node gets its certificates at the first try; after all
+  nodes crash, unsealing is the only manual step. Secure Boot and disk
+  encryption are off, and the CA certificates are copied to the profile's
+  default paths instead of pinned in a configuration and deployed.
+- **`spire-db`** (4 VMs: three datastore nodes, each with etcd, Patroni and a
+  SPIRE server, and one OpenBao): each node gets its certificates from
+  `pki-etcd` and `pki-db`, self-signed CAs, and keeps the keys sealed to its TPM, which another TPM cannot
+  open; etcd and Patroni form over mutual TLS with a synchronous standby; only
+  the mapped certificate opens the database; etcd and PostgreSQL refuse the
+  other's CA, another site's CA and a certificate under the offline root;
+  Patroni's REST API requires a certificate of etcd's CA and `patronictl`
+  reaches every member through it; the three SPIRE servers share it;
+  after the leader crashes a replica takes over, entries are kept and writes
+  resume; the old leader rejoins as a replica; a renewal reaches etcd,
+  PostgreSQL and Patroni without a restart; with OpenBao down all three nodes reboot and the
+  stack returns. The `spire` database and role are created by the test, as the
+  day-0 ceremony would. Test names are pinned to IPv4, which the module's peer
+  rules assume. It does not cover network partitions, certificate expiry or
+  renewal of the node client certificate.
 
 **The fast protocol check** (`bao-init-pgp`) is the one check that is not a VM
 test: a host-side script derivation, no KVM, built by the CI lint job. It pins
@@ -37,7 +100,7 @@ PGP keys stand in for the roster operator keys (design 12.5 inventory shape),
 the ceremony writes out the encrypted artifacts plus a key-free manifest, a 3×3
 binding matrix proves per-recipient encryption and roster order, and threshold
 unseal with the raw share content finishes the loop. Building the check runs it;
-[OpenBao bootstrap](../openbao-bootstrap/) is the procedure companion.
+[OpenBao bootstrap](openbao-bootstrap.md) is the procedure companion.
 
 Two more host-side checks follow the same shape. `bao-operator-listener`
 (assumption A24) proves, against a **sealed** node, that a second listener with
@@ -60,24 +123,30 @@ listener, and that enabling it without a trust pool is an assertion failure.
 operators' certificates, pins with colons or upper case accepted, a mismatching
 certificate or a CA certificate fails the build, a missing, extra or empty set
 fails evaluation, and `lib.mkFleet` `operatorTrustFile` enables the listener.
+`tier1-anchors` evaluates the Tier 1 profile and `lib.mkBaoConfig`: etcd and
+PostgreSQL take certificates from `pki-etcd` and `pki-db`, neither trusts the
+offline root, a CA certificate the site pins reaches the node, and the mounts,
+roles and policies match.
 `inventory` derives the Tier 1 roster with `lib.mkInventory` from a fleet: the
 nodes, URLs (`operator_url` only where the listener is enabled) and the SSH keys
 come from the configurations, optional fields are absent, an `sshPub` that is
 not the account's key fails evaluation, `urlHost` changes the URL host, the
-shipped `trust-ops roster validate` accepts the file and `mkOperatorTrust`
-takes the attrset. `write` renders `roster.json` and prints the pin that
+shipped `trust-ops roster validate` accepts the file and `mkOperatorTrust` takes
+the attrset. `write` renders `roster.json` and prints the pin that
 `trust-ops --roster-sha256` accepts, and `check` passes for the committed roster
-and fails, showing the diff, for a stale one.
-`trust-ops-tier0-offline` is the one Nix-level check of the offline binary: it
-reads `Cargo.lock` and fails if the `trust-ops-tier0` crate's dependency closure
-holds a network client crate or the online crate. The behaviour of the tools is
-tested in Rust, where it runs with `cargo test` and in the package builds:
-`crates/tier0/tests/cli.rs` drives the built `trust-ops-tier0` (pinned
+and fails, showing the diff, for a stale one. `trust-ops-tier0-offline` is the
+one Nix-level check of the offline binary: it reads `Cargo.lock` and fails if
+the `trust-ops-tier0` crate's dependency closure differs from the reviewed list
+in `tests/trust-ops-tier0.crates`, which holds no network client and not the
+online crate ([audit guide](../design/tier0/audit.md#dependencies)). After a
+dependency change, read the new crate, then edit the list. The behaviour of the
+tools is tested in Rust, where it runs with `cargo test` and in the package
+builds: `crates/tier0/tests/cli.rs` drives the built `trust-ops-tier0` (pinned
 validation against the exports with a chained audit log whose header carries the
 hash of every input, refusals without the pin, the exports, the actor or the
 ceremony directory, a stray file among the exports, a dev build refusing prod,
-the shipped build having no `--degraded` or `--cards` option, unknown-holder and
-overlap failures with the verdict audited, an overlap exception that warns), and
+the shipped build having no `--degraded` option, unknown-holder and overlap
+failures with the verdict audited, an overlap exception that warns), and
 `crates/cli/tests/roster.rs` drives `trust-ops roster` (a leftover Tier 0
 section refused, the identity-only export, no overwrite, no export from an
 invalid roster), `crates/cli/tests/cli.rs` (a failure is a tagged `[ERROR]` line
@@ -89,38 +158,53 @@ wrong PIN counts down, only the P-384 scheme is offered and the PIN never shows
 in a debug print. The real card has one `#[ignore]`d test
 (`the_card_signs_a_digest_with_the_authentication_key` in
 `crates/card/tests/hardware.rs`; it needs `TRUST_OPS_HW_PIV_PIN` and a touch).
-The host check is
-unit-tested against a fake probe and a fake `/proc` and `/sys` tree, because a
-build sandbox is not a ceremony host. `crates/tier0/tests/ca_init.rs` drives
-`ca init` over the software card software cards (a `dev` build, which the
-`trust-ops-tier0-ca` check builds and tests, and the shipped binary is not) with
-real `gpg` holder keys: the shares on the cards decrypt with the holders' keys,
-any threshold-sized quorum reconstructs exactly the key of the certificate, and
-a missing card, an RSA holder, an existing output, a passphrase layer, a wrong
-pin, an overlap or a card weaker than the manifest's card policy (touch off or
-cached, too few PIN tries, a blocked PIN) each leave nothing behind.
-`crates/tier0/tests/ca_sign.rs` drives `ca sign` against CAs made by `ca init`:
-the chain root → transport CA → node certificate verifies with each profile's
-extensions, and a stale card, a tampered object, a wrong PIN, too few cards, a
-weak card among the quorum, a record that names another generation or disagrees
-with the roster, tickets that do not match the request or the signer, a broken
-proof of possession, the wrong CA certificate and a repeated ticket are each
-refused with no certificate written; the tree a run leaves is public, complete
-and findable by name (a CA's record and certificate are found without flags,
-each issuance keeps its ticket, request and chain, the log names no host path,
-each run's header names the run before it), and `verify` accepts that tree with
-no card and finds a changed certificate, request, record or audit line and a
-removed run; unit tests cover the reconstruction checks (another generation,
-header, duplicate share, wrong key). `trust-ops-tier0-ca` re-reads the same
-artifacts with `openssl` and `gpg`, independent of the tool's own parsers.
-`crates/tier0/tests/card_cmds.rs` drives `card write|read|attest|list|clear`
-over the software cards: the round trip, a hash that is not the object's, a card
-that is not a custodian's, bad object names, an existing output, a listing that
-tells a share from foreign data and flags a share in the wrong object, a clear
-that needs `--replace` or `--replace-foreign` and audits what it removed.
-`ca_sign.rs` also checks that `ca_names` reach the root, the transport CA's
-request and certificate and its node certificates' issuer, and that a CA made
-before the section existed is refused.
+The host check is unit-tested against a fake probe and a fake `/proc` and `/sys`
+tree, because a build sandbox is not a ceremony host. The unit tests in
+`crates/tier0/src/commands/ca` run `ca init` and `ca sign` in process over
+in-memory cards, with real `gpg` holder keys. `crates/tier0/tests/refusals.rs`
+drives the dev build (which the `trust-ops-tier0-ca` check builds and tests, and
+the shipped binary is not) through the refusals that need no card.
+
+Everything else about the ceremony runs on virtual cards, in the `lab-card`
+check: `tests/virtual-cards/offline.py` (no card in the reader) and
+`scenarios.py` (cards swapped by `lab/card`), with the certificates and wrapped
+shares read by `openssl` and `gpg`, independent of the tool's own parsers.
+
+Two checks run the card code against cards other than YubiKeys (design 4.1):
+Nitrokey's OpenPGP (`opcard`) and PIV (`piv-authenticator`) applets as one
+virtual card (`pkgs/virtual-card`).
+
+- `virtual-card`: `cargo test`, no VM, run by CI. `crates/card` against the
+  applets in process: PIV is selected and reports the serial; seven share-sized
+  objects are written with the management key, are refused without it, and are
+  read without it; `5f0100` style vendor object ids are refused by this applet;
+  the OpenPGP touch mode and PIN tries are read; two fresh cards draw different
+  random bytes; a card kept in one file holds its management key and objects
+  across a restart.
+- `piv-vpcd`: a VM with the applets behind `vpcd`, and the real `pcscd`, `gpg`
+  and `scdaemon`. The dev build of `trust-ops-tier0` on its hardware path:
+  `ca init` of the root and a transport CA on the card, then `ca sign`
+  decrypting the root share on it, the management key and the PIN typed at the
+  prompts. A wrong PIN signs nothing and leaves the card below the manifest's
+  minimum of PIN tries, which refuses it until the right PIN is used. The test
+  first replaces the factory 3DES management key by AES-256. It also runs the
+  crate's hardware decrypt test on the card (two decryptions back to back, the
+  card never reinserted) and kills a `ca sign` at work on the card, after which
+  no `scdaemon` may remain.
+- `lab-card`: the lab's [one-file cards](lab/tier0.md#cards) and `lab/card` on
+  the same stack; the scenarios described above.
+- `card-unseal`: a real OpenBao initialised to the keys of three one-file cards,
+  and unsealed with `lab/card decrypt` piped to `trust-ops unseal submit`, again
+  after a restart with another pair.
+- `lab-ceremony`: the lab's [ceremony machine](lab/ceremony.md). The shipped
+  `trust-ops-tier0`, no network, its host check passing: four custodians prepare
+  their cards, the cards survive a power cycle, then `ca init` 3 of 4 and
+  `ca sign` (refused without the recorded audit head, and with a stale one), the
+  cards inserted one at a time as the tool asks for them.
+
+The virtual card answers the touch itself, keeps its keys in software (a
+Nitrokey 3 keeps PIV keys in a secure element) and says nothing about how a
+YubiKey behaves. No Nitrokey has been tried.
 
 The card layer (`crates/card`) is tested against an in-memory PIV card that
 checks the framing a real card checks (chaining, TLV, the mutual management-key
@@ -148,11 +232,11 @@ content of both objects back. A run on the root is gated as prod whatever
 `--env` says, so `--degraded` is refused for its cards, and so does a dev build.
 A dev build may run the root's own `ca init` and `ca sign`, and marks the
 certificate `(DEV)`, which the shipped `ca sign` refuses. The functional tests
-run the software cards' root ceremonies with the `TRUST_OPS_SIMULATED_ROOT_OK`
-hook, which only a `dev` build reads. `trust-ops-e2e` drives the built
-`trust-ops` CLI against a real OpenBao in two modes. With the operator listener
-(trust pool: the operator's pinned self-signed certificate; the manifest names
-it as `operator_url`): a client without a certificate refused by the tool,
+and the lab run root ceremonies with the `TRUST_OPS_SIMULATED_ROOT_OK` hook,
+which only a `dev` build reads. `trust-ops-e2e` drives the built `trust-ops` CLI
+against a real OpenBao in two modes. With the operator listener (trust pool: the
+operator's pinned self-signed certificate; the manifest names it as
+`operator_url`): a client without a certificate refused by the tool,
 `ceremony init` with Curve25519 recipients (ciphertext artifacts, key-free
 manifest, a second init refused, owner-only artifact and audit modes, a reserved
 operator name refused before any file exists), a holder-decrypted share piped to
@@ -161,17 +245,18 @@ before the network, and the per-ceremony audit logs verifying with no secret in
 them and tampering detected. In the baseline mode a second node with only the
 ordinary listener takes `ceremony init`, a refused re-init and the threshold
 unseal with no client certificate at all, and its audit log records identity
-`none`.
-The roster is the fleet's own: its nodes, URLs and ports are derived by
+`none`. The roster is the fleet's own: its nodes, URLs and ports are derived by
 `lib.mkInventory` from an evaluated `mkFleet` configuration, and only the
 operators' keys and the CA are filled in at run time. The operator's day runs
 from the site directory, the environment variables and the roster pin, with one
 step kept on `--manifest`; every stderr line is level-tagged and a refused run
-prints no result. A last step crosses the tiers: `roster export-operators` writes
-the export into a ceremony directory's `tier1/`, and the dev build of
+prints no result. A last step crosses the tiers: `roster export-operators`
+writes the export into a ceremony directory's `tier1/`, and the dev build of
 `trust-ops-tier0` validates against it, passing for disjoint operators and
 refusing (`E_OVERLAP_KEY`) when an operator's fingerprint is also a Tier 0
-custodian's.
+custodian's. `trust-ops` then validates the roster against
+`roster export-custodians`' output and refuses the same overlap; `ceremony init`
+records the export's hash, or `--no-custodians`, in its audit header.
 
 ## How a test is wired
 

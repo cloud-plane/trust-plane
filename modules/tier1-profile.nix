@@ -8,16 +8,10 @@
 # modules. Requires the lanzaboote module (added by `lib.mkFleet`).
 { config, lib, ... }:
 {
-  system.stateVersion = lib.mkDefault "26.05";
+  # Measured boot (design 4.3).
+  imports = [ ./measured-boot.nix ];
 
-  # Measured boot (design 4.3). The Secure Boot key bundle is created on the
-  # host with `sbctl` during provisioning.
-  boot.loader.systemd-boot.enable = lib.mkForce false;
-  boot.loader.efi.canTouchEfiVariables = true;
-  boot.lanzaboote = {
-    enable = true;
-    pkiBundle = "/var/lib/sbctl";
-  };
+  system.stateVersion = lib.mkDefault "26.05";
 
   # Never swap secrets to disk.
   swapDevices = lib.mkForce [ ];
@@ -37,6 +31,18 @@
     # Raft peers must reach 8200/8201 on each other. Tighten to per-source
     # nftables rules once the management network is final.
     openFirewall = true;
+    # Two audit devices (design 7.7), declared before init: they are created
+    # when the active node is unsealed with them configured.
+    auditDevices = lib.mkDefault [
+      {
+        name = "file-1";
+        filePath = "/var/log/openbao/audit-1.log";
+      }
+      {
+        name = "file-2";
+        filePath = "/var/log/openbao/audit-2.log";
+      }
+    ];
     # Offline-signed transport certificates, provisioned by the ceremony.
     tls = {
       certFile = "/var/lib/trust/tls/server.chain.pem";
@@ -45,13 +51,20 @@
     };
   };
 
+  # etcd and PostgreSQL each trust their own CA and nothing else (design 13.5).
+  # OpenBao makes both (`trust-ops bao generate-ca`); the site pins the public
+  # certificates, for example
+  # `trust.spireDb.tls.caFile = ./pki/pki-db.pem;`. Until the files are there
+  # the services do not start.
   trust.spireDb = {
     enable = true;
-    # Certificates issued by OpenBao `pki-infra` (OpenBao Agent, design 4.4).
     tls = {
-      certFile = "/run/certs/db.chain.pem";
-      keyFile = "/run/certs/db.key";
-      caFile = "/var/lib/trust/tls/root.pem";
+      inherit (config.trust.nodeCerts.certs.db) certFile keyFile;
+      caFile = lib.mkDefault "/var/lib/trust/tls/pki-db.pem";
+    };
+    etcdTls = {
+      inherit (config.trust.nodeCerts.certs.etcd) certFile keyFile;
+      caFile = lib.mkDefault "/var/lib/trust/tls/pki-etcd.pem";
     };
   };
 
@@ -61,15 +74,58 @@
       # Every DB node; the driver picks the read-write leader. Each node's
       # certificate carries its own name, so verify-full works per host.
       host = lib.concatStringsSep "," (lib.attrNames config.trust.spireDb.nodes);
-      sslCert = "/run/certs/spire-db-client.pem";
-      sslKey = "/run/certs/spire-db-client.key";
-      sslRootCert = "/var/lib/trust/tls/root.pem";
+      sslCert = config.trust.nodeCerts.certs.spire-db-client.certFile;
+      sslKey = config.trust.nodeCerts.certs.spire-db-client.keyFile;
+      sslRootCert = "${config.trust.spireDb.tls.caFile}";
     };
     upstream = {
       address = "https://${config.networking.hostName}:8200";
       caCertPath = "/var/lib/trust/tls/root.pem";
       clientCertPath = "/var/lib/trust/tls/node-client.pem";
       clientKeyPath = "/var/lib/trust/tls/node-client.key";
+    };
+  };
+
+  # --- Encrypted root (design 4.3) ------------------------------------------
+  # The installer creates the volume; `trust-disk enroll` adds the TPM slot.
+  trust.diskEncryption.enable = true;
+
+  # --- Transport certificates from the offline CA (design 4.3) --------------
+  trust.nodeTls.enable = true;
+
+  # --- Node certificates from OpenBao (design 4.4, 13.5) ----------------
+  trust.nodeCerts = {
+    enable = true;
+    address = "https://${config.networking.hostName}:8200";
+    caCertPath = "/var/lib/trust/tls/root.pem";
+    clientCertPath = "/var/lib/trust/tls/node-client.pem";
+    clientKeyPath = "/var/lib/trust/tls/node-client.key";
+    certs.etcd = {
+      mount = "pki-etcd";
+      commonName = config.networking.hostName;
+      role = "node-${config.networking.hostName}";
+      onRenew = "${config.trust.spireDb.reloadTls}";
+      units = [
+        "etcd"
+        "patroni"
+      ];
+    };
+    certs.db = {
+      mount = "pki-db";
+      commonName = config.networking.hostName;
+      role = "node-${config.networking.hostName}";
+      onRenew = "${config.trust.spireDb.reloadTls}";
+      units = [
+        "etcd"
+        "patroni"
+      ];
+    };
+    certs.spire-db-client = {
+      mount = "pki-db";
+      commonName = "spire-server";
+      role = "spire-db-client";
+      onRenew = "systemctl try-restart --no-block spire-server.service";
+      units = [ "spire-server" ];
     };
   };
 

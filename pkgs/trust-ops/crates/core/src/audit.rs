@@ -55,6 +55,8 @@ pub enum Action {
     CardList,
     /// A card object was cleared (overwritten with nothing; PIV has no delete).
     CardClear,
+    /// A write to OpenBao's bootstrap configuration.
+    BaoConfigure,
     /// Operator enrolment step.
     Enroll,
     /// Node certificate CSR or issuance.
@@ -166,6 +168,24 @@ impl Detail {
     pub fn text(mut self, key: &str, value: &str) -> Result<Self, DetailError> {
         Self::check_key(key)?;
         if looks_secret(value) {
+            return Err(DetailError::SecretValue(key.to_owned()));
+        }
+        self.0.insert(key.to_owned(), value.into());
+        Ok(self)
+    }
+
+    /// Add a validated identifier: a CA label, a ticket id, a subject name, a
+    /// run's file name. These are public names that can be long or look like
+    /// hex, which [`Self::text`] would refuse as key material. Only names
+    /// that come from the pinned document, a ticket or this tool belong here.
+    ///
+    /// # Errors
+    /// If the key names a secret, or the value has a character no name has or
+    /// is longer than 256 bytes.
+    pub fn identifier(mut self, key: &str, value: &str) -> Result<Self, DetailError> {
+        Self::check_key(key)?;
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b" ._-".contains(&b);
+        if value.len() > 256 || !value.bytes().all(allowed) {
             return Err(DetailError::SecretValue(key.to_owned()));
         }
         self.0.insert(key.to_owned(), value.into());

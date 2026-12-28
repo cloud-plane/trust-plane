@@ -33,6 +33,18 @@ pub enum Env {
     Dev,
 }
 
+impl Env {
+    /// `prod`, `stage` or `dev`, as the documents and the CA labels spell it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prod => "prod",
+            Self::Stage => "stage",
+            Self::Dev => "dev",
+        }
+    }
+}
+
 impl std::str::FromStr for Env {
     type Err = String;
 
@@ -43,6 +55,89 @@ impl std::str::FromStr for Env {
             "dev" => Ok(Self::Dev),
             other => Err(format!("`{other}` is not one of prod, stage, dev")),
         }
+    }
+}
+
+/// The longest site name.
+pub const MAX_SITE_NAME: usize = 24;
+
+/// The longest common name a certificate may carry (RFC 5280 `ub-common-name`).
+pub const MAX_COMMON_NAME: usize = 64;
+
+/// The common name of a site's `pki-spire` intermediate: what `trust-ops bao
+/// csr` asks for and `trust-ops-tier0 ca sign` expects (design 13.6).
+#[must_use]
+pub fn pki_spire_cn(root_of_trust: &str, env: Env, site: &str) -> String {
+    format!("{root_of_trust} {}-{site}-pki-spire CA", env.name())
+}
+
+/// The name of a site inside its env: a DNS label. It becomes part of CA
+/// labels, directory names and certificate subjects. Held in place, so that
+/// what names a CA stays a plain value.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SiteName {
+    // zero padded, before the length, so the derived order is the string order
+    bytes: [u8; MAX_SITE_NAME],
+    len: u8,
+}
+
+impl SiteName {
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        // ASCII: checked when it was made
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl std::str::FromStr for SiteName {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let letters = s
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if s.is_empty()
+            || s.len() > MAX_SITE_NAME
+            || !letters
+            || s.starts_with('-')
+            || s.ends_with('-')
+        {
+            return Err(format!(
+                "site name `{s}`: 1 to {MAX_SITE_NAME} of a-z 0-9 -, not starting or ending with '-'"
+            ));
+        }
+        let mut bytes = [0; MAX_SITE_NAME];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        let len = u8::try_from(s.len()).map_err(|e| e.to_string())?;
+        Ok(Self { bytes, len })
+    }
+}
+
+impl TryFrom<String> for SiteName {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl From<SiteName> for String {
+    fn from(s: SiteName) -> Self {
+        s.as_str().to_owned()
+    }
+}
+
+impl std::fmt::Display for SiteName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::fmt::Debug for SiteName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.as_str())
     }
 }
 
@@ -109,13 +204,17 @@ pub(crate) fn normalise_fingerprint(s: &str) -> Option<String> {
 }
 
 /// `5fxxxx`, but not the ids the card uses itself: `5fc1xx` (NIST PIV objects,
-/// among them the certificates) and `5fffxx` (Yubico's).
-fn valid_piv_object(s: &str) -> bool {
+/// among them the certificates) and `5fffxx` (Yubico's). The retired
+/// certificate objects `5fc10d`..`5fc120` are allowed: some cards have no
+/// other (design 12.1).
+#[must_use]
+pub fn valid_piv_object(s: &str) -> bool {
     s.len() == 6
         && s.bytes().all(|b| b.is_ascii_hexdigit())
         && s[..2].eq_ignore_ascii_case("5f")
-        && !s[2..4].eq_ignore_ascii_case("c1")
         && !s[2..4].eq_ignore_ascii_case("ff")
+        && (!s[2..4].eq_ignore_ascii_case("c1")
+            || u8::from_str_radix(&s[4..], 16).is_ok_and(|n| (0x0D..=0x20).contains(&n)))
 }
 
 fn looks_armored_public_key(s: &str) -> bool {

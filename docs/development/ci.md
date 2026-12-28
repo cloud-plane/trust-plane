@@ -9,9 +9,9 @@ Two workflows live in `.github/workflows/`: `ci.yml` (build and test) and
 
 ## ci.yml
 
-Runs on pushes to `main` and on every PR, in **sequential** jobs that mirror the verification checklist (they share one
-GitHub Actions cache key; parallel jobs race on it and hit the cache API rate
-limit):
+Runs on pushes to `main` and on every PR, in **sequential** jobs that mirror the
+verification checklist (they share one GitHub Actions cache key; parallel jobs
+race on it and hit the cache API rate limit):
 
 - **`commits`** (pull requests only): lints every commit message with
   [committed](https://github.com/crate-ci/committed), configured in
@@ -19,24 +19,24 @@ limit):
 - **`nix-checks`**: `pre-commit run --all-files` (typos, nixfmt, shellcheck),
   nixfmt, `nix flake check --no-build`, build `.#trust-tpm-tools`, shellcheck
   the tools, build the host-side protocol checks `bao-init-pgp`,
-  `bao-operator-listener`, `bao-pgp-key-types`, `trust-ops-e2e` and
-  `trust-ops-tier0-offline` (fast — no VM) and the `trust-ops` and
-  `trust-ops-tier0` packages (their `cargo test` runs in the build), evaluate the colmena hive.
+  `bao-operator-listener`, `bao-pgp-key-types`, `trust-ops-e2e`, `virtual-card`,
+  `trust-ops-tier0-offline` and `trust-ops-tier0-ca` (no VM) and the `trust-ops`
+  package (`cargo test` runs in the builds; the last two checks are where
+  `trust-ops-tier0` and the card crate are tested), evaluate the colmena hive.
 - **`host-closures`**: build all three `nixosConfigurations.*` toplevels
   (includes the lanzaboote boot closure).
-- **`vm-tests`**: `nix build` of the three `checks.x86_64-linux.*` tests,
-  **one at a time** (building a check runs its test driver), on a KVM-enabled
-  runner; fails fast if KVM is unavailable. Sequential because the hosted
-  runner (4 vCPU / 16 GiB) cannot hold all nine test VMs at once. Each check is
-  retried once, because the test driver's virtio console can transiently stall
-  on nested KVM.
+- **`vm-tests`**: `nix build` of the VM tests in `checks.x86_64-linux.*`, **one
+  at a time** (building a check runs its test driver), on a KVM-enabled runner;
+  fails fast if KVM is unavailable. Sequential because the hosted runner (4 vCPU
+  / 16 GiB) cannot hold all their VMs at once. Each check is retried once,
+  because the test driver's virtio console can transiently stall on nested KVM.
 
 Nix is installed by `DeterminateSystems/nix-installer-action`, which also
 configures the runner for KVM (exporting `DETERMINATE_NIX_KVM`);
 `DeterminateSystems/magic-nix-cache-action` shares store paths between runs via
-the GitHub Actions cache. Both are pinned to tags and kept current by
-Dependabot (`.github/dependabot.yml`), which also opens weekly PRs for the
-`flake.lock` inputs (`nixpkgs`, `lanzaboote`, `colmena`).
+the GitHub Actions cache. Both are pinned to tags and kept current by Dependabot
+(`.github/dependabot.yml`), which also opens weekly PRs for the `flake.lock`
+inputs (`nixpkgs`, `lanzaboote`, `colmena`).
 
 ## docs.yml
 

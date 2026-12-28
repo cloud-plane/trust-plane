@@ -13,11 +13,11 @@
   pkg-config,
   pcsclite,
   gnupg,
-  makeWrapper,
+  openssl,
   crate ? "trust-ops",
   # Build the offline binary as the dev binary (`--features dev`): the
-  # `--degraded` bypass, software cards and a threshold floor of 1. Only the
-  # dev test run and the interop check do this; it is never a shipped package.
+  # `--degraded` bypass and a threshold floor of 1. Only the dev test run,
+  # the VM tests and the lab do this; it is never a shipped package.
   dev ? false,
 }:
 let
@@ -67,22 +67,21 @@ rustPlatform.buildRustPackage {
 
   # The online binary: rustls' aws-lc-rs provider (TLS 1.3 with post-quantum
   # hybrid key exchange). The offline one: AWS-LC for the CA key, and `gpg` for
-  # wrapping shares (design 12.7), found on a pinned PATH.
+  # wrapping shares (design 12.7), whose store path is compiled in.
   # Both binaries reach the cards over PC/SC (libpcsclite talks to the local
   # pcscd socket): the offline one for the share cards, the online one for the
   # operator's authentication key (design 12.9).
   nativeBuildInputs = [
     cmake
   ]
-  ++ [ pkg-config ]
-  ++ lib.optionals offline [ makeWrapper ];
+  ++ [ pkg-config ];
+  env = lib.optionalAttrs offline { TRUST_OPS_GPG = "${gnupg}/bin/gpg"; };
   buildInputs = [ pcsclite ];
-  nativeCheckInputs = lib.optionals offline [ gnupg ];
-  postInstall = lib.optionalString offline ''
-    wrapProgram $out/bin/trust-ops-tier0 --prefix PATH : ${lib.makeBinPath [ gnupg ]}
-  '';
-  # The functional tests of `ca` run over software cards and need the dev
-  # binary, so they run in the dev build's check. The shipped build's check
+  nativeCheckInputs = lib.optionals offline [
+    gnupg
+    openssl
+  ];
+  # Some tests need the dev binary, so they run in the dev build's check. The shipped build's check
   # runs the tests that need no dev option, including that the binary has none.
   checkFeatures = lib.optionals (offline && dev) [ "dev" ];
   dontUseCmakeConfigure = true;

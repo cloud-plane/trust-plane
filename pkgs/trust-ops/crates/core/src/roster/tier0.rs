@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The global Tier 0 custody document (design 12.5, 12.10): who holds a share
+//! The global Tier 0 custody document (design 4.1.3, 4.1.1): who holds a share
 //! of which offline CA. One document for the whole root of trust, because the
-//! root is global and the transport and optional admin CAs are per env.
+//! root is global, the optional admin CA is per env and the transport CA per site.
 //!
 //! Each person is defined once in the `custodians` pool; CA records reference
 //! them by name with their own PIV object, threshold and holder subset, so the
@@ -9,10 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
-    Env, MIN_CA_THRESHOLD, Report, check_fingerprint, looks_armored_public_key, valid_piv_object,
+    Env, MAX_COMMON_NAME, MIN_CA_THRESHOLD, Report, SiteName, check_fingerprint,
+    looks_armored_public_key, pki_spire_cn, valid_piv_object,
 };
 
 /// A person in the Tier 0 pool.
@@ -34,36 +35,52 @@ pub struct Custodian {
 pub enum CaKind {
     /// The global root.
     Root,
-    /// An env's transport CA.
-    Transport(Env),
+    /// A site's transport CA.
+    Transport(Env, SiteName),
     /// An env's optional admin CA.
     Admin(Env),
 }
 
 impl CaKind {
-    /// The PIV data object that carries this CA's share on **every** holder's
-    /// card. It depends on the CA alone, so a card holds one object per CA the
-    /// holder serves (a holder of few CAs leaves the rest empty), two CAs never
-    /// meet in one object, and `ca sign` knows where to look without asking
-    /// the roster per holder. Root `5f0100`, transport `5f011x` and admin
-    /// `5f012x` with x = 1 dev, 2 stage, 3 prod; all outside the ids the card
-    /// itself uses.
+    /// The CA's label: `root`, `prod-site-a-transport`, `prod-admin`, ... It
+    /// names the CA's directory, its share's tag, its audit entries and its
+    /// certificate's common name.
     #[must_use]
-    pub fn piv_object(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Root => "5f0100",
-            Self::Transport(Env::Dev) => "5f0111",
-            Self::Transport(Env::Stage) => "5f0112",
-            Self::Transport(Env::Prod) => "5f0113",
-            Self::Admin(Env::Dev) => "5f0121",
-            Self::Admin(Env::Stage) => "5f0122",
-            Self::Admin(Env::Prod) => "5f0123",
+            Self::Root => "root".to_owned(),
+            Self::Transport(env, site) => format!("{}-{site}-transport", env.name()),
+            Self::Admin(env) => format!("{}-admin", env.name()),
+        }
+    }
+
+    /// The CA with `label`, the inverse of [`Self::label`].
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        if label == "root" {
+            return Some(Self::Root);
+        }
+        let (env, rest) = label.split_once('-')?;
+        let env = env.parse().ok()?;
+        if rest == "admin" {
+            return Some(Self::Admin(env));
+        }
+        let site = rest.strip_suffix("-transport")?.parse().ok()?;
+        Some(Self::Transport(env, site))
+    }
+
+    /// The env the CA belongs to; the root belongs to none.
+    #[must_use]
+    pub fn env(self) -> Option<Env> {
+        match self {
+            Self::Root => None,
+            Self::Transport(env, _) | Self::Admin(env) => Some(env),
         }
     }
 }
 
 /// One holder of one CA: a pool member. Their card carries this CA's share in
-/// the object [`CaKind::piv_object`] names, unless the entry overrides it.
+/// the object [`Tier0Manifest::ca_object`] names, unless the entry overrides it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Holder {
@@ -74,14 +91,6 @@ pub struct Holder {
     /// `5fffxx`, the ids the card itself uses.
     #[serde(default)]
     pub piv_object: Option<String>,
-}
-
-impl Holder {
-    /// The PIV data object this holder's card carries `kind`'s share in.
-    #[must_use]
-    pub fn piv_object_for(&self, kind: CaKind) -> &str {
-        self.piv_object.as_deref().unwrap_or(kind.piv_object())
-    }
 }
 
 /// How hard the holder's decryption key makes a physical touch (the OpenPGP
@@ -148,10 +157,6 @@ pub struct CaRecord {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvCas {
-    /// Bao transport CA (required; its absence is a validation error so the
-    /// finding is reported with the others).
-    #[serde(default)]
-    pub transport: Option<CaRecord>,
     /// Admin CA: the optional next hardening (design 12.9). The baseline pins
     /// self-signed operator certificates and holds no such key.
     #[serde(default)]
@@ -160,10 +165,59 @@ pub struct EnvCas {
     /// default to [`CardPolicy::default`].
     #[serde(default)]
     pub card_policy: Option<CardPolicy>,
+    /// The env's sites, each a SPIFFE trust domain (design 13.1).
+    #[serde(default)]
+    pub sites: BTreeMap<SiteName, SiteCas>,
+}
+
+/// What Tier 0 keeps for one site.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCas {
+    /// The SPIFFE trust domain: what the site's `pki-spire` intermediate may
+    /// certify, pinned with the document, never taken from a signing ticket.
+    pub trust_domain: String,
+    /// The PIV data object each holder's card carries the transport CA's share
+    /// in. Sites are open-ended, so it cannot be derived from the CA.
+    #[serde(default)]
+    pub piv_object: Option<String>,
+    /// Bao transport CA (required; its absence is a validation error so the
+    /// finding is reported with the others).
+    #[serde(default)]
+    pub transport: Option<CaRecord>,
+    /// Every name the transport CA may certify. Absent, the root signs no
+    /// transport CA of that site.
+    #[serde(default)]
+    pub transport_names: Option<TransportNames>,
+}
+
+/// The names and addresses of the Tier 1 nodes: the limits of the transport CA.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransportNames {
+    /// Every DNS name it may certify (each with its subdomains).
+    pub dns_names: Vec<String>,
+    /// Every address it may certify, as `address/prefix`. None: no address.
+    #[serde(default)]
+    pub ip_ranges: Vec<String>,
+}
+
+/// `address/prefix` with no bit set below the prefix.
+pub fn parse_ip_range(range: &str) -> Option<(std::net::IpAddr, u8)> {
+    let (address, prefix) = range.split_once('/')?;
+    let address: std::net::IpAddr = address.parse().ok()?;
+    let prefix: u8 = prefix.parse().ok()?;
+    let (bits, width): (u128, u32) = match address {
+        std::net::IpAddr::V4(a) => (u128::from(a.to_bits()), 32),
+        std::net::IpAddr::V6(a) => (a.to_bits(), 128),
+    };
+    let host = width.checked_sub(u32::from(prefix))?;
+    let low = 1u128.checked_shl(host).map_or(u128::MAX, |b| b - 1);
+    (bits & low == 0).then_some((address, prefix))
 }
 
 /// A person allowed in both tiers, with a reason.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverlapException {
     /// Person name.
@@ -272,20 +326,68 @@ impl Tier0Manifest {
             .map(|cas| cas.card_policy.unwrap_or_default())
     }
 
-    /// Every CA record with its label, root first.
-    fn records(&self) -> Vec<(String, CaKind, &CaRecord)> {
-        let mut out = vec![("root".to_owned(), CaKind::Root, &self.root)];
-        for (env, cas) in &self.envs {
-            if let Some(rec) = &cas.transport {
-                let name = format!("{env:?} transport").to_ascii_lowercase();
-                out.push((name, CaKind::Transport(*env), rec));
-            }
-            if let Some(rec) = &cas.admin {
-                let name = format!("{env:?} admin").to_ascii_lowercase();
-                out.push((name, CaKind::Admin(*env), rec));
-            }
+    /// The site `name` of `env`, if the document has it.
+    #[must_use]
+    pub fn site(&self, env: Env, name: SiteName) -> Option<&SiteCas> {
+        self.env(env)?.sites.get(&name)
+    }
+
+    /// The roster entry of `ca`, if the document defines that CA.
+    #[must_use]
+    pub fn ca(&self, ca: CaKind) -> Option<&CaRecord> {
+        match ca {
+            CaKind::Root => Some(&self.root),
+            CaKind::Transport(env, site) => self.site(env, site)?.transport.as_ref(),
+            CaKind::Admin(env) => self.env(env)?.admin.as_ref(),
+        }
+    }
+
+    /// The PIV data object that carries `ca`'s share on **every** holder's
+    /// card. It depends on the CA alone, so a card holds one object per CA the
+    /// holder serves, two CAs never meet in one object, and `ca sign` knows
+    /// where to look without asking the roster per holder. These are PIV's
+    /// retired key management certificate objects, which `YubiKeys` and other
+    /// cards both store. The root's (`5fc10d`) and the admin CAs' (`5fc111`
+    /// dev, `5fc112` stage, `5fc113` prod) are fixed; a site declares its
+    /// transport CA's.
+    #[must_use]
+    pub fn ca_object(&self, ca: CaKind) -> Option<&str> {
+        match ca {
+            CaKind::Root => Some("5fc10d"),
+            CaKind::Admin(Env::Dev) => Some("5fc111"),
+            CaKind::Admin(Env::Stage) => Some("5fc112"),
+            CaKind::Admin(Env::Prod) => Some("5fc113"),
+            CaKind::Transport(env, site) => self.site(env, site)?.piv_object.as_deref(),
+        }
+    }
+
+    /// The PIV data object `holder`'s card carries `ca`'s share in.
+    #[must_use]
+    pub fn holder_object<'a>(&'a self, holder: &'a Holder, ca: CaKind) -> Option<&'a str> {
+        holder.piv_object.as_deref().or_else(|| self.ca_object(ca))
+    }
+
+    /// Every CA the document defines, root first.
+    #[must_use]
+    pub fn cas(&self) -> Vec<(CaKind, &CaRecord)> {
+        let mut out = vec![(CaKind::Root, &self.root)];
+        for (&env, cas) in &self.envs {
+            let transports = cas.sites.keys().map(|&s| CaKind::Transport(env, s));
+            out.extend(
+                transports
+                    .chain([CaKind::Admin(env)])
+                    .filter_map(|ca| Some((ca, self.ca(ca)?))),
+            );
         }
         out
+    }
+
+    /// Every CA record with its label, root first.
+    fn records(&self) -> Vec<(String, CaKind, &CaRecord)> {
+        self.cas()
+            .into_iter()
+            .map(|(ca, record)| (ca.label(), ca, record))
+            .collect()
     }
 }
 
@@ -301,13 +403,112 @@ pub fn parse(json: &str) -> Result<Tier0Manifest, serde_json::Error> {
 #[must_use]
 pub fn validate(m: &Tier0Manifest) -> Report {
     let mut r = Report::default();
+    if !is_root_name(&m.root_of_trust) {
+        r.err(
+            "E_NAME",
+            format!(
+                "tier 0 root_of_trust {:?}: 1 to {MAX_ROOT_NAME} of A-Z a-z 0-9 . _ -, not \
+                 starting with '.' (it names files and certificates)",
+                m.root_of_trust
+            ),
+        );
+    }
     validate_pool(m, &mut r);
     validate_envs(m, &mut r);
     validate_policies(m, &mut r);
     validate_records(m, &mut r);
     validate_exceptions(m, &mut r);
     validate_ca_names(&m.ca_names, &mut r);
+    validate_sites(m, &mut r);
     r
+}
+
+/// The longest `root_of_trust` accepted.
+pub const MAX_ROOT_NAME: usize = 40;
+
+/// Whether `name` can be a `root_of_trust`: it becomes part of audit file
+/// names and of every CA's common name (at most 64 characters).
+#[must_use]
+pub fn is_root_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_ROOT_NAME
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A lower-case DNS name: no wildcard, no empty label, not an address.
+#[must_use]
+pub fn is_dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.parse::<std::net::IpAddr>().is_err()
+        && name.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// Each site's trust domain is a DNS name used by no other site, its share
+/// object is declared, and its transport limits name something: an empty or odd
+/// constraint would limit less than it reads.
+fn validate_sites(m: &Tier0Manifest, r: &mut Report) {
+    let mut domains = BTreeSet::new();
+    for (env, cas) in &m.envs {
+        for (site, s) in &cas.sites {
+            let at = format!("tier 0 envs.{}.sites.{site}", env.name());
+            // the longest name made from the site
+            let cn = pki_spire_cn(&m.root_of_trust, *env, site.as_str());
+            if cn.len() > MAX_COMMON_NAME {
+                r.err(
+                    "E_SITE_NAME",
+                    format!("{at}: {cn:?} is over {MAX_COMMON_NAME} characters; shorten root_of_trust or the site"),
+                );
+            }
+            if !is_dns_name(&s.trust_domain) {
+                r.err(
+                    "E_TRUST_DOMAIN",
+                    format!(
+                        "{at}.trust_domain: {:?} is not a lower-case DNS name",
+                        s.trust_domain
+                    ),
+                );
+            } else if !domains.insert(s.trust_domain.as_str()) {
+                r.err(
+                    "E_TRUST_DOMAIN",
+                    format!("{at}: trust domain {} is used twice", s.trust_domain),
+                );
+            }
+            if s.piv_object.is_none() {
+                r.err("E_PIV_OBJECT", format!("{at}.piv_object is missing"));
+            }
+            if let Some(t) = &s.transport_names {
+                validate_transport_names(&format!("{at}.transport_names"), t, r);
+            }
+        }
+    }
+}
+
+fn validate_transport_names(at: &str, t: &TransportNames, r: &mut Report) {
+    if t.dns_names.is_empty() {
+        r.err("E_TRANSPORT_NAMES", format!("{at}.dns_names is empty"));
+    }
+    for name in t.dns_names.iter().filter(|n| !is_dns_name(n)) {
+        r.err(
+            "E_TRANSPORT_NAMES",
+            format!("{at}: {name:?} is not a lower-case DNS name"),
+        );
+    }
+    for range in t.ip_ranges.iter().filter(|s| parse_ip_range(s).is_none()) {
+        r.err(
+            "E_TRANSPORT_NAMES",
+            format!("{at}: {range:?} is not an address/prefix range"),
+        );
+    }
 }
 
 /// The name parts: each fits a distinguished name, the country is a code, a
@@ -347,6 +548,13 @@ fn validate_pool(m: &Tier0Manifest, r: &mut Report) {
                 format!("tier 0: custodian {} defined twice", c.name),
             );
         }
+        // written without spaces: it is compared as written with what gpg prints
+        if c.fingerprint.contains(char::is_whitespace) {
+            r.err(
+                "E_FINGERPRINT",
+                format!("tier 0 {}: the fingerprint has spaces in it", c.name),
+            );
+        }
         if let Some(fp) = check_fingerprint(r, &format!("tier 0 {}", c.name), &c.fingerprint) {
             if !fps.insert(fp) {
                 r.err(
@@ -383,11 +591,16 @@ fn validate_envs(m: &Tier0Manifest, r: &mut Report) {
         r.err("E_ENV_SET", "tier 0: no env is defined".into());
     }
     for (env, cas) in &m.envs {
-        if cas.transport.is_none() {
-            r.err(
-                "E_ENV_TRANSPORT",
-                format!("tier 0 {env:?}: the transport CA is missing"),
-            );
+        if cas.sites.is_empty() {
+            r.err("E_SITE_SET", format!("tier 0 {env:?}: no site is defined"));
+        }
+        for (site, s) in &cas.sites {
+            if s.transport.is_none() {
+                r.err(
+                    "E_SITE_TRANSPORT",
+                    format!("tier 0 {env:?} {site}: the transport CA is missing"),
+                );
+            }
         }
     }
 }
@@ -431,7 +644,8 @@ fn validate_policies(m: &Tier0Manifest, r: &mut Report) {
         if let Some(p) = &cas.card_policy {
             range(r, &label, p);
         }
-        for (kind, rec) in [("transport", &cas.transport), ("admin", &cas.admin)] {
+        let transports = cas.sites.values().map(|s| ("transport", &s.transport));
+        for (kind, rec) in transports.chain([("admin", &cas.admin)]) {
             if rec.as_ref().is_some_and(|rec| rec.card_policy.is_some()) {
                 r.err(
                     "E_CARD_POLICY",
@@ -506,12 +720,15 @@ fn validate_records(m: &Tier0Manifest, r: &mut Report) {
                     format!("{label}: holder {} listed twice", h.name),
                 );
             }
-            let object = h.piv_object_for(kind);
+            // a site without one has its own finding
+            let Some(object) = m.holder_object(h, kind) else {
+                continue;
+            };
             if !valid_piv_object(object) {
                 r.err(
                     "E_PIV_OBJECT",
                     format!(
-                        "{label} {}: `{object}` is not an id in 5f0000..5fffff outside 5fc1xx and 5fffxx",
+                        "{label} {}: `{object}` is not an id in 5f0000..5fffff outside 5fffxx and 5fc1xx (5fc10d..5fc120 excepted)",
                         h.name
                     ),
                 );
@@ -580,6 +797,12 @@ mod tests {
         record
     }
 
+    fn site(domain: &str, object: &str) -> serde_json::Value {
+        serde_json::json!({
+            "trust_domain": domain, "piv_object": object, "transport": ca(3, 8, true)
+        })
+    }
+
     pub(crate) fn good() -> serde_json::Value {
         serde_json::json!({
             "root_of_trust": "example",
@@ -588,12 +811,19 @@ mod tests {
             "envs": {
                 "prod": {
                     "card_policy": { "touch": "on", "min_pin_retries": 3 },
-                    "transport": ca(3, 8, true),
-                    "admin": ca(3, 8, true)
+                    "admin": ca(3, 8, true),
+                    "sites": {
+                        "site-a": site("site-a.prod.test", "5fc10e"),
+                        "site-b": site("site-b.prod.test", "5fc10f")
+                    }
                 },
-                "stage": { "transport": ca(3, 8, true) }
+                "stage": { "sites": { "site-a": site("site-a.stage.test", "5fc110") } }
             }
         })
+    }
+
+    fn name(s: &str) -> SiteName {
+        s.parse().unwrap()
     }
 
     fn check(v: &serde_json::Value) -> Report {
@@ -618,19 +848,110 @@ mod tests {
     }
 
     #[test]
-    fn the_admin_ca_is_optional_but_transport_is_not() {
+    fn the_admin_ca_is_optional_but_a_site_and_its_transport_are_not() {
         let mut v = good();
         v["envs"]["prod"].as_object_mut().unwrap().remove("admin");
         assert!(check(&v).ok());
         let mut v = good();
-        v["envs"]["stage"]
+        v["envs"]["stage"]["sites"]["site-a"]
             .as_object_mut()
             .unwrap()
             .remove("transport");
-        assert!(check(&v).has_error("E_ENV_TRANSPORT"));
+        assert!(check(&v).has_error("E_SITE_TRANSPORT"));
+        let mut v = good();
+        v["envs"]["stage"]["sites"] = serde_json::json!({});
+        assert!(check(&v).has_error("E_SITE_SET"));
         let mut v = good();
         v["envs"] = serde_json::json!({});
         assert!(check(&v).has_error("E_ENV_SET"));
+    }
+
+    #[test]
+    fn a_site_name_is_a_short_dns_label() {
+        for good in ["a", "site-a", "eu1", "abcdefghijklmnopqrstuvwx"] {
+            assert_eq!(name(good).as_str(), good);
+        }
+        for bad in [
+            "",
+            "-a",
+            "a-",
+            "A",
+            "a.b",
+            "a_b",
+            "a/b",
+            "abcdefghijklmnopqrstuvwxy",
+        ] {
+            assert!(bad.parse::<SiteName>().is_err(), "{bad:?}");
+        }
+        let mut v = good();
+        v["envs"]["stage"]["sites"] = serde_json::json!({ "../x": site("x.test", "5fc110") });
+        assert!(parse(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn a_trust_domain_is_a_dns_name_used_once() {
+        for bad in [
+            "",
+            "*.prod.test",
+            "spiffe://prod.test",
+            "10.0.0.1",
+            "a_b.test",
+        ] {
+            let mut v = good();
+            v["envs"]["prod"]["sites"]["site-a"]["trust_domain"] = bad.into();
+            assert!(check(&v).has_error("E_TRUST_DOMAIN"), "{bad:?}");
+        }
+        // also across envs
+        let mut v = good();
+        v["envs"]["stage"]["sites"]["site-a"]["trust_domain"] = "site-a.prod.test".into();
+        assert!(check(&v).has_error("E_TRUST_DOMAIN"));
+    }
+
+    #[test]
+    fn a_site_declares_the_object_its_transport_shares_go_in() {
+        let mut v = good();
+        v["envs"]["stage"]["sites"]["site-a"]
+            .as_object_mut()
+            .unwrap()
+            .remove("piv_object");
+        assert!(check(&v).has_error("E_PIV_OBJECT"));
+        // two sites on one card must not meet in one object
+        let mut v = good();
+        v["envs"]["prod"]["sites"]["site-b"]["piv_object"] = "5fc10e".into();
+        assert!(check(&v).has_error("E_PIV_OBJECT"));
+    }
+
+    #[test]
+    fn every_certificate_name_of_a_site_fits_a_common_name() {
+        // `<root> <env>-<site>-pki-spire CA` is the longest
+        let mut v = good();
+        v["root_of_trust"] = "r".repeat(40).into();
+        assert!(check(&v).has_error("E_SITE_NAME"));
+        v["root_of_trust"] = "r".repeat(30).into();
+        assert!(!check(&v).has_error("E_SITE_NAME"));
+    }
+
+    #[test]
+    fn a_ca_label_names_its_env_and_site() {
+        let ca = CaKind::Transport(Env::Prod, name("site-a"));
+        assert_eq!(ca.label(), "prod-site-a-transport");
+        assert_eq!(CaKind::from_label("prod-site-a-transport"), Some(ca));
+        // a site may be called what a kind is called
+        for label in ["dev-admin-transport", "dev-transport-transport"] {
+            assert_eq!(CaKind::from_label(label).unwrap().label(), label);
+        }
+        assert_eq!(
+            CaKind::from_label("dev-admin"),
+            Some(CaKind::Admin(Env::Dev))
+        );
+        for bad in [
+            "prod-transport",
+            "prod--transport",
+            "prod-site-a-admin",
+            "qa-a-transport",
+        ] {
+            assert_eq!(CaKind::from_label(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -677,7 +998,7 @@ mod tests {
     #[test]
     fn thresholds() {
         let mut v = good();
-        v["envs"]["prod"]["transport"]["threshold"] = 2.into();
+        v["envs"]["prod"]["sites"]["site-a"]["transport"]["threshold"] = 2.into();
         #[cfg(not(feature = "dev"))]
         assert!(check(&v).has_error("E_THRESHOLD_LOW"));
         let mut v = good();
@@ -685,7 +1006,7 @@ mod tests {
         assert!(check(&v).has_error("E_THRESHOLD_HIGH"));
         let mut v = good();
         v["root"]["threshold"] = 3.into();
-        v["envs"]["stage"]["transport"]["threshold"] = 4.into();
+        v["envs"]["stage"]["sites"]["site-a"]["transport"]["threshold"] = 4.into();
         assert!(check(&v).has_error("E_ROOT_BELOW_SUB"));
     }
 
@@ -693,7 +1014,7 @@ mod tests {
     fn spare_and_passphrase_warnings() {
         let mut v = good();
         v["root"] = root(ca(8, 8, false));
-        v["envs"]["stage"]["transport"]["passphrase_layer"] = false.into();
+        v["envs"]["stage"]["sites"]["site-a"]["transport"]["passphrase_layer"] = false.into();
         let r = check(&v);
         assert!(r.ok(), "{:?}", r.errors);
         assert!(r.has_warning("W_NO_SPARE"));
@@ -701,28 +1022,32 @@ mod tests {
     }
 
     #[test]
-    fn each_ca_has_its_own_object_and_the_derived_ones_are_valid() {
-        let kinds = [
-            CaKind::Root,
-            CaKind::Transport(Env::Dev),
-            CaKind::Transport(Env::Stage),
-            CaKind::Transport(Env::Prod),
-            CaKind::Admin(Env::Dev),
-            CaKind::Admin(Env::Stage),
-            CaKind::Admin(Env::Prod),
-        ];
-        let mut seen = BTreeSet::new();
-        for k in kinds {
-            assert!(valid_piv_object(k.piv_object()), "{k:?}");
-            assert!(seen.insert(k.piv_object()), "{k:?} shares an object");
+    fn the_root_and_admin_objects_are_fixed() {
+        let m = parse(&good().to_string()).unwrap();
+        // PIV's retired certificate objects, which every supported card stores
+        assert_eq!(m.ca_object(CaKind::Root), Some("5fc10d"));
+        for (env, object) in [
+            (Env::Dev, "5fc111"),
+            (Env::Stage, "5fc112"),
+            (Env::Prod, "5fc113"),
+        ] {
+            assert_eq!(m.ca_object(CaKind::Admin(env)), Some(object));
         }
-        // a holder of every CA never meets one object twice: the document is fine
-        assert!(check(&good()).ok());
+        assert_eq!(
+            m.ca_object(CaKind::Transport(Env::Prod, name("site-b"))),
+            Some("5fc10f")
+        );
+        assert_eq!(
+            m.ca_object(CaKind::Transport(Env::Prod, name("nowhere"))),
+            None
+        );
     }
 
     #[test]
     fn an_override_must_be_in_range_and_not_meet_another_ca() {
-        for reserved in ["5fc105", "5FC102", "5fff01", "5fffff", "5e0001"] {
+        for reserved in [
+            "5fc105", "5FC102", "5fc10c", "5fc121", "5fff01", "5fffff", "5e0001",
+        ] {
             let mut r = good();
             r["root"]["holders"][0]["piv_object"] = reserved.into();
             assert!(check(&r).has_error("E_PIV_OBJECT"), "{reserved}");
@@ -730,8 +1055,14 @@ mod tests {
         // t0-1 holds the root and prod's transport: the root moved onto the
         // transport's derived object collides on that card
         let mut v = good();
-        v["root"]["holders"][0]["piv_object"] = CaKind::Transport(Env::Prod).piv_object().into();
+        v["root"]["holders"][0]["piv_object"] = "5fc10e".into();
         assert!(check(&v).has_error("E_PIV_OBJECT"));
+        // the retired certificate objects, the only free ones on some cards
+        for retired in ["5fc10d", "5FC120"] {
+            let mut v = good();
+            v["root"]["holders"][0]["piv_object"] = retired.into();
+            assert!(check(&v).ok(), "{retired}");
+        }
         // an override elsewhere is allowed
         let mut v = good();
         v["root"]["holders"][0]["piv_object"] = "5f0001".into();
@@ -742,7 +1073,7 @@ mod tests {
     fn a_broken_env_fails_a_run_for_another_env() {
         // The whole document is judged, not the selected env alone.
         let mut v = good();
-        v["envs"]["stage"]["transport"]["threshold"] = 9.into();
+        v["envs"]["stage"]["sites"]["site-a"]["transport"]["threshold"] = 9.into();
         let m = parse(&v.to_string()).unwrap();
         assert!(m.env(Env::Prod).is_some());
         assert!(validate(&m).has_error("E_THRESHOLD_HIGH"));
@@ -819,7 +1150,8 @@ mod tests {
     #[test]
     fn a_ca_record_in_an_env_cannot_carry_its_own_policy() {
         let mut v = good();
-        v["envs"]["prod"]["transport"]["card_policy"] = serde_json::json!({ "touch": "off" });
+        v["envs"]["prod"]["sites"]["site-a"]["transport"]["card_policy"] =
+            serde_json::json!({ "touch": "off" });
         let r = check(&v);
         assert!(r.has_error("E_CARD_POLICY"), "{:?}", r.errors);
         let mut v = good();

@@ -48,7 +48,7 @@ weight: 10
 5. A large fleet of keystone-rs Raft learners serving local reads: nothing may
    cost more per learner than one unwrap at start, rotation frequency must not
    grow with learner count, and the root OpenBao API must not become reachable
-   from the whole fleet in the long run ([5.3](design/identity-perimeter/)).
+   from the whole fleet in the long run ([5.3](design/identity-perimeter.md)).
 6. Clear perimeters with enforceable admin, logging and placement rules.
 
 ### 1.2 Decisions taken
@@ -61,27 +61,30 @@ weight: 10
 | D4  | The TPM KEK stays single-node; clusters use a shared KEK source (here: Transit, or PKCS#11 for FIPS). FIPS random IVs only under the `fips` feature. Breaking on-disk and key-hierarchy changes are acceptable; no migration.                                                                                                                                           |
 | D5  | Trust plane services may share the three Tier 1 hosts; keystone-rs, the KMS OpenBao and the KMS service never run on them.                                                                                                                                                                                                                                              |
 | D6  | keystone-rs depends **only** on the trust plane (root OpenBao Transit, SPIRE, PKI): not on the KMS OpenBao or the KMS service.                                                                                                                                                                                                                                          |
+| D7  | A **site** is one SPIFFE trust domain inside an env, with its own CAs and Tier 1. Sites federate ([13.1](design/tier1/federation.md)).                                                                                                                                                                                                                                  |
+| D8  | etcd and PostgreSQL trust their own self-signed CAs per site, not the offline root ([13.5](design/tier1/federation.md)).                                                                                                                                                                                                                                                |
+| D9  | SPIRE entries are declared in git and applied by the site's own reconciler ([14](design/tier1/spire.md)).                                                                                                                                                                                                                                                               |
 
 ### 1.3 Non-goals
 
 Multi-region OpenBao, FIPS-validated operation of the Transit path
-([section 9](design/crypto-inventory/)), tenant-facing KMS API design.
+([section 9](design/crypto-inventory.md)), tenant-facing KMS API design.
 
 ## Parts of this design
 
 Section numbers are global across all parts; cross-references link to the part
 that holds the section.
 
-| Part                                             | Sections   | Content                                                                 |
-| ------------------------------------------------ | ---------- | ----------------------------------------------------------------------- |
-| [Trust Model](design/trust-model/)               | 2          | Tiers, perimeters, trust rules, threat model                            |
-| [Architecture](design/architecture/)             | 3          | Overview, cold-start order, placement, network flows                    |
-| [Building the Root of Trust](design/building/)   | 4          | Root CA, OpenBao cluster, TPM policy, lifecycle, day-0 ceremony         |
-| [Identity Perimeter](design/identity-perimeter/) | 5          | keystone-rs KEK, Raft DEK, learner fleet                                |
-| [KMS Perimeter](design/kms-perimeter/)           | 6          | KMS OpenBao and KMS service                                             |
-| [Administration](design/administration/)         | 7          | Roles, authentication, break-glass, two-person control, audit, staffing |
-| [Resilience](design/resilience/)                 | 8          | Events, dual-trust rollover, rekey of U, SPIRE PostgreSQL               |
-| [Crypto Inventory](design/crypto-inventory/)     | 9          | FIPS and crypto inventory                                               |
-| [Decisions](design/decisions/)                   | 10         | Resolved and open decisions                                             |
-| [Unseal models](design/unseal-models/)           | 11         | Auto-unseal security models and option comparison                      |
-| [Assumptions](design/assumptions/)               | Appendix A | Behaviour to verify against deployed versions                           |
+| Part                                               | Sections   | Content                                                                 |
+| -------------------------------------------------- | ---------- | ----------------------------------------------------------------------- |
+| [Trust Model](design/trust-model.md)               | 2          | Tiers, perimeters, trust rules, threat model                            |
+| [Architecture](design/architecture.md)             | 3          | Overview, cold-start order, placement, network flows                    |
+| [Tier 0](design/tier0/index.md)                    | 4.1        | Offline root: CAs, custody, ceremonies, tool, runbook                   |
+| [Tier 1](design/tier1/index.md)                    | 4, 11–14   | OpenBao, nodes, certificates, day-0, unseal, sites, SPIRE, tooling      |
+| [Identity Perimeter](design/identity-perimeter.md) | 5          | keystone-rs KEK, Raft DEK, learner fleet                                |
+| [KMS Perimeter](design/kms-perimeter.md)           | 6          | KMS OpenBao and KMS service                                             |
+| [Administration](design/administration.md)         | 7          | Roles, authentication, break-glass, two-person control, audit, staffing |
+| [Resilience](design/resilience.md)                 | 8          | Events, dual-trust rollover, rekey of U, SPIRE PostgreSQL               |
+| [Crypto Inventory](design/crypto-inventory.md)     | 9          | FIPS and crypto inventory                                               |
+| [Decisions](design/decisions.md)                   | 10         | Resolved and open decisions                                             |
+| [Assumptions](design/assumptions.md)               | Appendix A | Behaviour to verify against deployed versions                           |

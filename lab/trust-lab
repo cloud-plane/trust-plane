@@ -1,0 +1,1337 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Dev lab: three libvirt VMs installed like production nodes.
+
+See docs/development/lab/. Only domains and volumes named trust-lab-* are
+touched; `create` adds, and `destroy` removes, three DHCP reservations in the
+libvirt `default` network.
+"""
+
+import argparse
+import functools
+import hashlib
+import json
+import os
+import pty
+import secrets
+import select
+import shutil
+import shlex
+import signal
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+HOME = Path(os.environ.get("TRUST_LAB_DIR", Path.home() / "trust-lab"))
+STATE = HOME / "state"  # keys and passphrases, mode 0700
+VMS = HOME / "vms"  # the libvirt pool: disks and the installer
+SITE = STATE / "site"
+# the roster's site (site/flake.nix), which names its CAs in Tier 0
+SITE_NAME = "lab"
+TRANSPORT_CA = f"dev-{SITE_NAME}-transport"
+CEREMONY = STATE / "ceremony"  # the Tier 0 ceremony directory: public data only
+PUBLIC = STATE / "public"  # each person's card: serial and public key
+CARD = REPO / "lab" / "card"  # the cards, one file per person, and real ones
+ROSTER = SITE / "roster"  # the Tier 1 site directory
+ARTIFACTS = STATE / "init"  # PGP-wrapped shares and root token: ciphertext only
+OPERATORS = ("alice", "bob", "carol")  # Tier 1, unseal threshold 2
+CUSTODIANS = tuple(f"t0-{i}" for i in range(1, 4))  # Tier 0, threshold 2
+VIRSH = ["virsh", "-q", "-c", "qemu:///system"]
+NETWORK = "default"
+GATEWAY = "192.168.122.1"
+NODES = {
+    f"trust-node-{i:02}": {"address": f"192.168.122.{10 + i}", "mac": f"52:54:00:74:6c:{i:02x}"}
+    for i in (1, 2, 3)
+}
+OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd"
+OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
+
+
+def die(message):
+    sys.exit(f"trust-lab: {message}")
+
+
+def log(message):
+    print(f"trust-lab: {message}", file=sys.stderr, flush=True)
+
+
+def echo(where, command):
+    """Show a command that changes something, and the host it runs on. Secrets
+    reach commands on stdin only, so none is part of the text."""
+    for line in command.strip().splitlines():
+        log(f"[{where}] $ {line}")
+
+
+def run(argv, **kwargs):
+    kwargs.setdefault("check", True)
+    return subprocess.run(argv, text=True, **kwargs)
+
+
+def out(argv):
+    return run(argv, stdout=subprocess.PIPE).stdout.strip()
+
+
+def virsh(*args, **kwargs):
+    return run([*VIRSH, *args], **kwargs)
+
+
+def bootstrap():
+    """The node the others `retry_join`: the one initialised, until it is replaced."""
+    marker = STATE / "bootstrap"
+    return marker.read_text() if marker.exists() else next(iter(NODES))
+
+
+def domain(node):
+    return f"trust-lab-{node.removeprefix('trust-')}"
+
+
+def domains():
+    return set(out([*VIRSH, "list", "--all", "--name"]).split())
+
+
+# --- SSH ---------------------------------------------------------------------
+
+
+def ssh_argv(node, user, installer=False, key=None):
+    known = "/dev/null" if installer else str(STATE / f"known_hosts.{node}")
+    return [
+        "ssh",
+        "-i",
+        str(key or STATE / "automation"),
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        f"UserKnownHostsFile={known}",
+        "-o",
+        f"StrictHostKeyChecking={'no' if installer else 'accept-new'}",
+        "-o",
+        "LogLevel=ERROR",
+        "-o",
+        "BatchMode=yes" if key is None else "BatchMode=no",
+        "-o",
+        "ConnectTimeout=5",
+        f"{user}@{NODES[node]['address']}",
+    ]
+
+
+def on_installer(node, script, **kwargs):
+    echo(f"installer {node}", script)
+    return run([*ssh_argv(node, "root", installer=True), "bash -euo pipefail -s"], input=script, **kwargs)
+
+
+def on_node(node, command, show=False, **kwargs):
+    """Run a command on an installed node as the deploy account."""
+    if show:
+        echo(f"node {node}", command)
+    return run([*ssh_argv(node, "deploy"), command], **kwargs)
+
+
+def reachable(node, installer):
+    argv = ssh_argv(node, "root" if installer else "deploy", installer=installer)
+    probe = run([*argv, "test -e /etc/NIXOS"], check=False, capture_output=True)
+    return probe.returncode == 0
+
+
+def wait_for(node, installer, timeout=600):
+    deadline = time.time() + timeout
+    while not reachable(node, installer):
+        if time.time() > deadline:
+            die(f"{node}: no SSH after {timeout}s; see `virsh console {domain(node)}`")
+        time.sleep(3)
+
+
+def reboot_with_passphrase(node, reboot):
+    """Reboot and type the recovery passphrase at the serial prompt."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("virsh", [*VIRSH, "console", "--force", domain(node)])
+    seen = b""
+    try:
+        time.sleep(1)
+        reboot()
+        deadline = time.time() + 600
+        while b"Please enter passphrase" not in seen:
+            if time.time() > deadline:
+                die(f"{node}: no passphrase prompt on the console")
+            if select.select([fd], [], [], 5)[0]:
+                seen = (seen + os.read(fd, 4096))[-4096:]
+        time.sleep(1)
+        echo(f"console {node}", "# typing the recovery passphrase at the LUKS prompt")
+        os.write(fd, recovery(node).encode() + b"\r")
+        # Keep draining, or the guest blocks on a full console.
+        deadline = time.time() + 600
+        while not reachable(node, installer=False):
+            if time.time() > deadline:
+                die(f"{node}: no SSH after unlocking")
+            while select.select([fd], [], [], 3)[0]:
+                os.read(fd, 4096)
+    finally:
+        os.kill(pid, signal.SIGTERM)
+        os.close(fd)
+        os.waitpid(pid, 0)
+
+
+def recovery(node):
+    return (STATE / f"recovery.{node}").read_text()
+
+
+# --- the simulated downstream repository -------------------------------------
+
+
+def keygen(path, *extra, **kwargs):
+    if not path.exists():
+        run(["ssh-keygen", "-q", "-f", str(path), "-C", path.name, *extra], **kwargs)
+    return (path.parent / f"{path.name}.pub").read_text().strip()
+
+
+def has_security_key():
+    return any(
+        (dev / "idVendor").exists() and (dev / "idVendor").read_text().strip() == "1050"
+        for dev in Path("/sys/bus/usb/devices").iterdir()
+    )
+
+
+def admin_key(no_fido):
+    fido = STATE / "admin_sk"
+    if fido.exists() or (not no_fido and has_security_key() and sys.stdin.isatty()):
+        log("FIDO2 admin key: enter the PIN if asked and touch the security key")
+        return keygen(fido, "-t", "ed25519-sk", "-O", "application=ssh:trust-lab", "-N", "")
+    log("admin key is a software key (no security key, no terminal, or --no-fido)")
+    return keygen(STATE / "admin", "-t", "ed25519", "-N", "")
+
+
+def write_site():
+    SITE.mkdir(exist_ok=True)
+    for name in ("flake.nix", "site.nix", "hardware.nix", "bao.nix"):
+        text = (REPO / "lab" / "site" / name).read_text()
+        (SITE / name).write_text(text.replace("@trustPlane@", f"git+file://{REPO}"))
+    admin = next(p for p in (STATE / "admin_sk.pub", STATE / "admin.pub") if p.exists())
+    lab = {
+        "gateway": GATEWAY,
+        "nodes": {n: {"address": v["address"]} for n, v in NODES.items()},
+        "adminKey": admin.read_text().strip(),
+        "automationKey": (STATE / "automation.pub").read_text().strip(),
+        "operators": load(STATE / "operators.json"),
+        "bootstrapNode": bootstrap(),
+    }
+    (SITE / "lab.json").write_text(json.dumps(lab, indent=2) + "\n")
+    if not (SITE / ".git").exists():
+        run(["git", "init", "-q", str(SITE)])
+    run(["git", "-C", str(SITE), "add", "-A"])
+
+
+def load(path):
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def nix_build(attr):
+    """Build an output of the site flake against the current tree."""
+    write_site()
+    return out(
+        ["nix", "build", "--no-link", "--print-out-paths", "--no-write-lock-file", f"git+file://{SITE}#{attr}"]
+    )
+
+
+# --- phases ------------------------------------------------------------------
+
+
+def domain_xml(node, iso):
+    return f"""<domain type='kvm'>
+  <name>{domain(node)}</name>
+  <memory unit='GiB'>4</memory>
+  <vcpu>2</vcpu>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <loader readonly='yes' secure='yes' type='pflash'>{OVMF_CODE}</loader>
+    <nvram template='{OVMF_VARS}'/>
+  </os>
+  <features><acpi/><apic/><smm state='on'/></features>
+  <cpu mode='host-passthrough'/>
+  <on_reboot>restart</on_reboot>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='{VMS / (domain(node) + ".qcow2")}'/>
+      <target dev='vda' bus='virtio'/>
+      <boot order='1'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='{iso}'/>
+      <target dev='sda' bus='sata'/>
+      <readonly/>
+      <boot order='2'/>
+    </disk>
+    <interface type='network'>
+      <source network='{NETWORK}'/>
+      <mac address='{NODES[node]["mac"]}'/>
+      <model type='virtio'/>
+      <rom enabled='no'/>
+    </interface>
+    <tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>
+    <serial type='pty'/>
+    <console type='pty'/>
+    <video><model type='virtio'/></video>
+    <graphics type='vnc'/>
+    <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
+  </devices>
+</domain>
+"""
+
+
+def dhcp(action, node, check=True):
+    host = f"<host mac='{NODES[node]['mac']}' name='{node}' ip='{NODES[node]['address']}'/>"
+    virsh("net-update", NETWORK, action, "ip-dhcp-host", host, "--live", "--config", check=check, capture_output=True)
+
+
+def define_vm(node):
+    """A new machine with a blank disk, booting the installer."""
+    virsh("vol-create-as", "trust-lab", f"{domain(node)}.qcow2", "24G", "--format", "qcow2")
+    xml = STATE / f"{domain(node)}.xml"
+    xml.write_text(domain_xml(node, VMS / "installer.iso"))
+    virsh("define", str(xml))
+    virsh("start", domain(node))
+
+
+def remove_vm(node):
+    if domain(node) in domains():
+        virsh("destroy", domain(node), check=False, capture_output=True)
+        virsh("undefine", domain(node), "--nvram", "--tpm")
+    virsh("vol-delete", "--pool", "trust-lab", f"{domain(node)}.qcow2", check=False, capture_output=True)
+
+
+def create(args):
+    existing = domains() & {domain(n) for n in NODES}
+    if existing:
+        die(f"{', '.join(sorted(existing))} already defined; run `destroy` first")
+    network = out([*VIRSH, "net-dumpxml", NETWORK])
+    for node, v in NODES.items():
+        if f"'{v['address']}'" in network and v["mac"] not in network:
+            die(f"{v['address']} is already reserved in the {NETWORK} network")
+
+    HOME.mkdir(mode=0o711, exist_ok=True)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    STATE.chmod(0o700)
+    VMS.mkdir(mode=0o755, exist_ok=True)
+    keygen(STATE / "automation", "-t", "ed25519", "-N", "")
+    admin_key(args.no_fido)
+    for node in NODES:
+        path = STATE / f"recovery.{node}"
+        if not path.exists():
+            path.touch(mode=0o600)
+            path.write_text(secrets.token_urlsafe(24))
+        (STATE / f"known_hosts.{node}").unlink(missing_ok=True)
+
+    log("building the installer")
+    iso_dir = Path(nix_build("installer")) / "iso"
+    iso = VMS / "installer.iso"
+    iso.unlink(missing_ok=True)
+    shutil.copy(next(iso_dir.glob("*.iso")), iso)
+    iso.chmod(0o644)
+
+    if "trust-lab" not in out([*VIRSH, "pool-list", "--all", "--name"]).split():
+        virsh("pool-define-as", "trust-lab", "dir", "--target", str(VMS))
+        virsh("pool-autostart", "trust-lab")
+    virsh("pool-start", "trust-lab", check=False, capture_output=True)
+    virsh("pool-refresh", "trust-lab")
+
+    if NETWORK not in out([*VIRSH, "net-list", "--name"]).split():
+        log(f"starting the {NETWORK} network")
+        virsh("net-start", NETWORK)
+
+    for node in NODES:
+        dhcp("delete", node, check=False)
+        dhcp("add-last", node)
+        define_vm(node)
+    for node in NODES:
+        wait_for(node, installer=True)
+        log(f"{node}: installer is up at {NODES[node]['address']}")
+
+
+MOUNT_TARGET = """
+if ! mountpoint -q /mnt; then
+  [ -e /dev/mapper/cryptroot ] ||
+    cryptsetup open --key-file=/run/recovery /dev/disk/by-partlabel/trust-root cryptroot
+  mount /dev/mapper/cryptroot /mnt
+  mkdir -p /mnt/boot
+  mount -o umask=077 /dev/disk/by-partlabel/ESP /mnt/boot
+fi
+mkdir -p /mnt/var/lib/sbctl /var/lib/sbctl
+mountpoint -q /var/lib/sbctl || mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
+"""
+
+
+def send_recovery(node):
+    echo(f"installer {node}", "cat > /run/recovery   # the recovery passphrase, on stdin")
+    run(
+        [*ssh_argv(node, "root", installer=True), "umask 077; cat > /run/recovery"],
+        input=recovery(node),
+    )
+
+
+def install(args):
+    for node in args.nodes:
+        if not reachable(node, installer=True):
+            die(f"{node}: not running the installer")
+        log(f"{node}: building the system")
+        system = nix_build(f"nixosConfigurations.{node}.config.system.build.toplevel")
+        send_recovery(node)
+        log(f"{node}: partitioning, encrypting, creating Secure Boot keys")
+        on_installer(
+            node,
+            """
+umount -R /mnt 2> /dev/null || true
+umount /var/lib/sbctl 2> /dev/null || true
+cryptsetup close cryptroot 2> /dev/null || true
+sgdisk --zap-all /dev/vda
+sgdisk -n 1:0:+1G -t 1:ef00 -c 1:ESP -n 2:0:0 -t 2:8309 -c 2:trust-root /dev/vda
+udevadm settle
+mkfs.vfat -F 32 -n ESP /dev/disk/by-partlabel/ESP
+cryptsetup luksFormat --type luks2 --batch-mode --key-file=/run/recovery /dev/disk/by-partlabel/trust-root
+cryptsetup open --key-file=/run/recovery /dev/disk/by-partlabel/trust-root cryptroot
+mkfs.ext4 -q -L nixos /dev/mapper/cryptroot
+"""
+            + MOUNT_TARGET
+            + "sbctl create-keys\n",
+        )
+        log(f"{node}: copying the system and installing")
+        echo("lab host", f"nix copy --to ssh://root@{NODES[node]['address']}?remote-store=local%3Froot%3D%2Fmnt {system}")
+        env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "root", installer=True)[1:-1]))
+        run(
+            ["nix", "copy", "--no-check-sigs", "--to",
+             f"ssh://root@{NODES[node]['address']}?remote-store=local%3Froot%3D%2Fmnt", system],
+            env=env,
+        )  # fmt: skip
+        on_installer(node, f"nixos-install --root /mnt --system {system} --no-root-passwd --no-channel-copy\n")
+        (STATE / f"known_hosts.{node}").unlink(missing_ok=True)
+
+
+def secureboot(args):
+    for node in args.nodes:
+        if not reachable(node, installer=True):
+            die(f"{node}: not running the installer (already done?)")
+        send_recovery(node)
+        log(f"{node}: enrolling the Secure Boot keys")
+        on_installer(
+            node,
+            MOUNT_TARGET
+            + "sbctl enroll-keys --yes-this-might-brick-my-machine\n"
+            + "test -e /mnt/var/lib/sbctl/keys/db/db.key\nsync\n",
+        )
+        log(f"{node}: rebooting into the installed system")
+        reboot_with_passphrase(
+            node,
+            lambda: on_installer(node, "systemd-run --on-active=1 systemctl reboot\n", capture_output=True),
+        )
+        check_secure_boot(node)
+
+
+def check_secure_boot(node):
+    status = on_node(node, "sudo bootctl status", capture_output=True).stdout
+    if "Secure Boot: enabled" not in status:
+        die(f"{node}: Secure Boot is not enabled")
+    log(f"{node}: Secure Boot enabled")
+
+
+def restart_machine(node):
+    """Reboot, and wait for the node to come back with nobody at its console."""
+    boot_id = on_node(node, "cat /proc/sys/kernel/random/boot_id", capture_output=True).stdout
+    on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", show=True, capture_output=True)
+    deadline = time.time() + 600
+    while True:
+        time.sleep(3)
+        probe = on_node(node, "cat /proc/sys/kernel/random/boot_id", check=False, capture_output=True)
+        if probe.returncode == 0 and probe.stdout != boot_id:
+            return
+        if time.time() > deadline:
+            die(f"{node}: did not come back unattended; see `virsh console {domain(node)}`")
+
+
+def enroll(args):
+    for node in args.nodes:
+        check_secure_boot(node)
+        on_node(node, "sudo trust-disk enroll", show=True, input=recovery(node) + "\n")
+        restart_machine(node)
+        on_node(node, "test $(findmnt -no SOURCE /) = /dev/mapper/cryptroot")
+        check_secure_boot(node)
+        log(f"{node}: unlocks with the TPM")
+
+
+# Succeeds when OpenBao runs, but not with the configuration its unit now names.
+STALE_OPENBAO = (
+    "pid=$(systemctl show -P MainPID openbao); [ $pid != 0 ] &&"
+    " config=$(systemctl cat openbao | grep -o '/nix/store/[^ ]*openbao.hcl.json' | tail -1) &&"
+    ' ! tr "\\0" "\\n" < /proc/$pid/cmdline | grep -qxF "$config"'
+)
+
+
+def deploy(args):
+    """Change a running node, as CI does in production."""
+    for node in args.nodes:
+        log(f"{node}: building the system")
+        system = nix_build(f"nixosConfigurations.{node}.config.system.build.toplevel")
+        env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "deploy")[1:-1]))
+        run(["nix", "copy", "--no-check-sigs", "--to", f"ssh://deploy@{NODES[node]['address']}", system], env=env)
+        on_node(node, f"sudo nix-env -p /nix/var/nix/profiles/system --set {system}", show=True)
+        switch = on_node(node, f"sudo {system}/bin/switch-to-configuration switch", show=True, check=False)
+        # 4: switched, but some units failed, as they do until the later phases.
+        if switch.returncode not in (0, 4):
+            switch.check_returncode()
+        log(f"{node}: running {system}")
+        # A restart reseals OpenBao, so a switch leaves the running one alone.
+        stale = on_node(node, STALE_OPENBAO, check=False).returncode == 0
+        if stale:
+            log(f"{node}: OpenBao still runs the old configuration: restart it, then `unseal {node}`")
+
+
+# --- the key ceremony --------------------------------------------------------
+
+
+def card_of(name):
+    """A person's card: a new virtual one, unless `card real NAME` recorded theirs."""
+    run([str(CARD), "new", name])
+    return load(PUBLIC / f"{name}.json")
+
+
+def make_operators():
+    path = STATE / "operators.json"
+    if path.exists():
+        return
+    (SITE / "operators").mkdir(parents=True, exist_ok=True)
+    people = {}
+    for name in OPERATORS:
+        card = card_of(name)
+        (SITE / "operators" / f"{name}.asc").write_text(card["public_key_armor"])
+        people[name] = {"fingerprint": card["fingerprint"], "cardSerial": card["card_serial"]}
+    path.write_text(json.dumps(people, indent=2) + "\n")
+
+
+def write_roster():
+    """Render the roster into the site directory, as `lib.mkInventory` derives it."""
+    ROSTER.mkdir(exist_ok=True)
+    # The flake names the committed file for its drift check, so it must exist.
+    (ROSTER / "roster.json").touch()
+    writer = nix_build("packages.x86_64-linux.write-roster")
+    run([f"{writer}/bin/write-roster", str(ROSTER)], stdout=subprocess.DEVNULL)
+    nix_build("checks.x86_64-linux.roster")
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def tier0(*args):
+    """The offline tool, in its dev build, on the ceremony directory. `card run`
+    swaps the virtual cards it asks for and leaves real ones to you."""
+    package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
+    echo("ceremony host", shlex.join(["trust-ops-tier0", *args]))
+    run(
+        [str(CARD), "run", f"{package}/bin/trust-ops-tier0", *args, "--ceremony-dir", str(CEREMONY),
+         "--manifest-sha256", sha256(CEREMONY / "tier0.json"), "--actor", "officer"],
+        # The dev build's hook for a root ceremony off a ceremony host.
+        env=dict(os.environ, TRUST_OPS_SIMULATED_ROOT_OK="1"),
+    )  # fmt: skip
+
+
+def tier0_tool(*args):
+    """An offline command that needs no card, gate or audit file."""
+    package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
+    echo("ceremony host", shlex.join(["trust-ops-tier0", *args]))
+    pin = sha256(CEREMONY / "tier0.json")
+    run([f"{package}/bin/trust-ops-tier0", *args, "--ceremony-dir", str(CEREMONY), "--manifest-sha256", pin])
+
+
+def trust_ops(*args, show=False, **kwargs):
+    if show:
+        echo("operator", shlex.join(["trust-ops", *map(str, args)]))
+    package = nix_build("packages.x86_64-linux.trust-ops")
+    pinned = ["--roster-sha256", sha256(ROSTER / "roster.json")] if "--node" in args else []
+    # the commands that read the declared configuration
+    if args[:1] == ("bao",) and args[1] in ("apply", "verify", "retire-root"):
+        pinned += ["--config-sha256", sha256(ROSTER / "bao.json")]
+    return run([f"{package}/bin/trust-ops", *args, "--site-dir", str(ROSTER), *pinned], **kwargs)
+
+
+def trust_domain():
+    """The SPIFFE trust domain the nodes are built with."""
+    attr = f"nixosConfigurations.{next(iter(NODES))}.config.trust.domain"
+    return out(["nix", "eval", "--raw", "--no-write-lock-file", f"git+file://{STATE}/site#{attr}"])
+
+
+def write_tier0_manifest():
+    path = CEREMONY / "tier0.json"
+    if path.exists():
+        return
+    cards = [card_of(name) for name in CUSTODIANS]
+    facts = ("name", "card_serial", "fingerprint", "public_key_armor")
+    custodians = [{k: card[k] for k in facts} for card in cards]
+
+    holders = [{"name": c["name"]} for c in cards]
+
+    manifest = {
+        "root_of_trust": "trust-lab",
+        "custodians": custodians,
+        "root": {"threshold": 2, "holders": holders, "card_policy": {"touch": "on", "min_pin_retries": 3}},
+        "envs": {
+            "dev": {
+                "sites": {
+                    SITE_NAME: {
+                        # what the site's pki-spire may certify
+                        "trust_domain": trust_domain(),
+                        # where the transport CA's shares go on the cards
+                        "piv_object": "5fc10e",
+                        "transport": {"threshold": 2, "holders": holders},
+                        # what the transport CA may certify
+                        "transport_names": {
+                            "dns_names": list(NODES),
+                            "ip_ranges": [f"{n['address']}/32" for n in NODES.values()],
+                        },
+                    }
+                }
+            }
+        },
+    }
+    path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def sign(ca, ticket_id, csr, profile, subject, san, days, **extra):
+    """One certificate from a CA, authorised by a ticket; returns its directory."""
+    issued = CEREMONY / "issued" / ticket_id
+    if not issued.exists():
+        tickets = STATE / "tickets"
+        tickets.mkdir(exist_ok=True)
+        ticket = tickets / f"{ticket_id}.json"
+        fields = dict(
+            id=ticket_id, ca="root" if ca == "root" else TRANSPORT_CA, env="dev", csr_sha256=sha256(csr),
+            profile=profile, subject_cn=subject, san=san, ttl_days=days, **extra,
+        )  # fmt: skip
+        ticket.write_text(json.dumps(fields, indent=2) + "\n")
+        env = [] if ca == "root" else ["--env", "dev", "--site", SITE_NAME]
+        tier0("ca", "sign", "--ca", ca, *env, "--degraded",
+              "--csr", str(csr), "--ticket", str(ticket))  # fmt: skip
+    return issued
+
+
+def no_custodians():
+    """What the operator tool is told while the lab has no Tier 0 yet."""
+    return [] if (ROSTER / "custodians.json").exists() else ["--no-custodians"]
+
+
+def roster(args):
+    """Tier 1: who operates the cluster. Before Tier 0, whose tool refuses a
+    custodian who is also an operator (design 4.1.3)."""
+    (CEREMONY / "tier1").mkdir(parents=True, exist_ok=True)
+    make_operators()
+    write_roster()
+    export = CEREMONY / "tier1" / "lab.json"
+    if not export.exists():
+        trust_ops("roster", "export-operators", "--out", str(export), *no_custodians(), show=True)
+
+
+def tier0_init(args):
+    """Tier 0: custodians, the offline root and the transport CA (design 4.5)."""
+    if not (CEREMONY / "tier1" / "lab.json").exists():
+        die("no operator export: run `roster` first")
+    (CEREMONY / "audit").mkdir(parents=True, exist_ok=True)
+
+    log("Tier 0: custodians, their cards and the manifest")
+    write_tier0_manifest()
+    tier0("roster", "validate", "--env", "dev", "--degraded")
+
+    cards = ["--degraded"]
+    if not (CEREMONY / "ca" / "root" / "ca.crt.pem").exists():
+        log("Tier 0: the root CA, split 2 of 3 onto the cards")
+        tier0("ca", "init", "--ca", "root", *cards)
+    if not (CEREMONY / "ca" / TRANSPORT_CA / "ca.csr.pem").exists():
+        log("Tier 0: the transport CA, split the same way")
+        tier0("ca", "init", "--ca", "transport", "--env", "dev", "--site", SITE_NAME, *cards)
+    log("Tier 0: the root signs the transport CA")
+    sign(
+        "root", "transport-ca", CEREMONY / "ca" / TRANSPORT_CA / "ca.csr.pem",
+        "sub-ca", f"trust-lab {TRANSPORT_CA} CA", [], 365, for_ca=TRANSPORT_CA,
+    )  # fmt: skip
+
+    log("Tier 0: anyone can check the ceremony directory, with no card")
+    package = nix_build("packages.x86_64-linux.trust-ops-tier0-dev")
+    check = ["verify", "--ceremony-dir", str(CEREMONY), "--manifest-sha256", sha256(CEREMONY / "tier0.json")]
+    echo("anyone", shlex.join(["trust-ops-tier0", *check]))
+    run([f"{package}/bin/trust-ops-tier0", *check])
+
+    log("Tier 1: the custodians, who may not also operate (design 4.1.3)")
+    if not (ROSTER / "custodians.json").exists():
+        tier0_tool("roster", "export-custodians", "--out", str(ROSTER / "custodians.json"))
+
+    log("Tier 1: pinning the root in the roster")
+    (SITE / "pki").mkdir(exist_ok=True)
+    shutil.copy(CEREMONY / "ca" / "root" / "ca.crt.pem", SITE / "pki" / "root.pem")
+    write_roster()
+    trust_ops("roster", "validate", show=True)
+
+
+# --- transport certificates --------------------------------------------------
+
+
+def node_tls(node):
+    """Keys stay on the node; the request comes out, the certificates go in."""
+    root = (CEREMONY / "ca" / "root" / "ca.crt.pem").read_text()
+    on_node(node, "sudo trust-tls install root", show=True, input=root)
+    # A certificate is valid from the second it is signed, and a node that has
+    # just booted may still be behind that.
+    wait_until(
+        f"the clock of {node} to synchronise",
+        lambda: succeeds(node, "timedatectl show -P NTPSynchronized | grep -qx yes"),
+    )
+    for kind, san in (("server", [node, NODES[node]["address"]]), ("client", [node])):
+        csr = STATE / f"{node}.{kind}.csr"
+        csr.write_text(on_node(node, f"sudo trust-tls csr {kind}", show=True, stdout=subprocess.PIPE).stdout)
+        issued = sign("transport", f"{node}-{kind}-{int(time.time())}", csr, "node", node, san, 360)
+        on_node(node, f"sudo trust-tls install {kind}", show=True, input=(issued / "chain.pem").read_text())
+
+
+def tls(args):
+    if not (CEREMONY / "issued" / "transport-ca").exists():
+        die("no transport CA: run `tier0` first")
+    for node in args.nodes:
+        if on_node(node, "sudo trust-tls status", check=False, capture_output=True).returncode != 0:
+            log(f"{node}: signing the transport certificates")
+            node_tls(node)
+        # Without certificates it restart-looped into systemd's start limit.
+        on_node(node, "sudo systemctl reset-failed openbao && sudo systemctl start openbao", show=True)
+    for node in args.nodes:
+        deadline = time.time() + 120
+        while True:
+            seal = trust_ops("node", "seal-status", "--node", node, check=False, capture_output=True)
+            if seal.returncode == 0:
+                break
+            if time.time() > deadline:
+                die(f"{node}: OpenBao does not answer under the pinned root\n{seal.stderr}")
+            time.sleep(3)
+        log(f"{node}: OpenBao answers under the pinned root: {seal.stdout.strip()}")
+
+
+# --- OpenBao -----------------------------------------------------------------
+
+
+def seal_status(node, timeout=120):
+    """The node's seal status, read with `trust-ops` under the pinned root."""
+    deadline = time.time() + timeout
+    while True:
+        seal = trust_ops("node", "seal-status", "--node", node, check=False, capture_output=True)
+        if seal.returncode == 0:
+            return dict(field.split("=") for field in seal.stdout.split())
+        if time.time() > deadline:
+            die(f"{node}: OpenBao does not answer under the pinned root\n{seal.stderr}")
+        time.sleep(3)
+
+
+def decrypt(name, path):
+    """What `path` holds for this person, decrypted on their card; kept in memory."""
+    return run([str(CARD), "decrypt", name, str(path)], stdout=subprocess.PIPE).stdout
+
+
+def init(args):
+    first = bootstrap()
+    if seal_status(first)["initialized"] == "true":
+        log(f"{first}: already initialised")
+        return
+    if ARTIFACTS.exists():
+        # Shares of an earlier cluster. Kept: they are the only copy.
+        ARTIFACTS.rename(f"{ARTIFACTS}.{int(time.time())}")
+    ARTIFACTS.mkdir(mode=0o700)
+    # The root token goes to a software key, so configuring needs no card.
+    trust_ops(
+        "ceremony", "init", "--node", first, "--actor", "alice",
+        "--out-dir", str(ARTIFACTS), "--root-token-recipient", "bob", *no_custodians(),
+        show=True,
+    )  # fmt: skip
+
+
+def unseal_node(node, operators):
+    status = seal_status(node)
+    deadline = time.time() + 180
+    # A follower is initialised once it has found the leader.
+    while status["initialized"] != "true":
+        if time.time() > deadline:
+            die(f"{node}: not initialised; run `init`, and unseal {bootstrap()} first")
+        time.sleep(3)
+        status = seal_status(node)
+    for name in operators:
+        if status["sealed"] != "true":
+            break
+        # The share stays in this process's pipes: never a file or an argument.
+        share = decrypt(name, ARTIFACTS / f"{name}.pgp")
+        trust_ops("unseal", "submit", "--node", node, "--actor", name, show=True, input=share)
+        status = seal_status(node)
+    # A follower unseals only after it has joined, some seconds later.
+    deadline = time.time() + 120
+    while status["sealed"] == "true" and time.time() < deadline:
+        time.sleep(3)
+        status = seal_status(node)
+    if status["sealed"] == "true":
+        die(f"{node}: still sealed after the shares of {', '.join(operators)}")
+    log(f"{node}: unsealed")
+
+
+@functools.cache
+def root_token():
+    """The root token, decrypted with `bob`'s key and kept in memory only."""
+    return decrypt("bob", ARTIFACTS / "root-token.pgp").strip()
+
+
+# Certificate logins of the site (design 7.3, 7.4). `alice` reads and looks
+# after Raft, `ci` writes the configuration, `emergency` is the break-glass.
+IDENTITIES = ("alice", "ci", "emergency")
+
+
+def make_identities():
+    """Software key and self-signed certificate per identity, and the public
+    halves in the site. Production keeps the keys on cards or in a secret store."""
+    keys = STATE / "identities"
+    keys.mkdir(mode=0o700, exist_ok=True)
+    (SITE / "pki" / "identities").mkdir(exist_ok=True)
+    for name in IDENTITIES:
+        cert, key = keys / f"{name}.pem", keys / f"{name}.key"
+        if not cert.exists():
+            run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                 "-nodes", "-days", "365", "-keyout", str(key), "-out", str(cert), "-subj", f"/CN={name}",
+                 "-addext", "basicConstraints=critical,CA:FALSE",
+                 "-addext", "extendedKeyUsage=clientAuth"], stderr=subprocess.DEVNULL)  # fmt: skip
+        shutil.copy(cert, SITE / "pki" / "identities" / cert.name)
+
+
+def root_retired():
+    return (STATE / "root-retired").exists()
+
+
+def login(name):
+    """A short-lived token of the identity `name`, from the first node that gives one."""
+    keys = STATE / "identities"
+    for node in NODES:
+        reply = trust_ops(
+            "bao", "login", "--node", node, "--as", name,
+            "--client-cert", str(keys / f"{name}.pem"), "--client-key", str(keys / f"{name}.key"),
+            check=False, capture_output=True,
+        )  # fmt: skip
+        if reply.returncode == 0:
+            return reply.stdout.strip()
+    die(f"no node lets {name} log in; last, {reply.stderr}")
+
+
+def bao_call(method, path, body=None):
+    """Call `/v1/<path>`, on the first node that answers: as the operator
+    `alice`, or with the root token while there is one."""
+    token = login("alice") if root_retired() else root_token()
+    context = ssl.create_default_context(cafile=str(SITE / "pki" / "root.pem"))
+    for node, v in NODES.items():
+        request = urllib.request.Request(
+            f"https://{v['address']}:8200/v1/{path}",
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"X-Vault-Token": token},
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, context=context, timeout=30) as reply:
+                text = reply.read()
+                reply = json.loads(text) if text else {}
+                return reply.get("data", reply)
+        except urllib.error.HTTPError as error:
+            if error.code == 503:
+                failure = f"{node}: sealed"
+                continue
+            die(f"{method} {path}: {error.code} {error.read().decode(errors='replace').strip()}")
+        except OSError as error:
+            failure = f"{node}: {error}"
+    die(f"no node answers {path}; last, {failure}")
+
+
+def bao_get(path):
+    return bao_call("GET", path)
+
+
+def raft_peers():
+    return bao_get("sys/storage/raft/configuration")["config"]["servers"]
+
+
+def unseal(args):
+    # The leader first: followers cannot join a sealed cluster.
+    for node in sorted(args.nodes, key=lambda n: n != bootstrap()):
+        unseal_node(node, args.operators)
+    deadline = time.time() + 120
+    while True:
+        peers = raft_peers()
+        voters = sorted(p["node_id"] for p in peers if p["voter"])
+        if voters == sorted(NODES) or time.time() > deadline:
+            break
+        time.sleep(5)
+    # Shown, not judged: a node not named here may still be sealed.
+    cluster_status()
+    if voters != sorted(NODES):
+        die("the Raft cluster does not have all three voters")
+    if len(bao_get("sys/audit")) < 2:
+        die("fewer than two audit devices; OpenBao creates them when the active node is unsealed with them configured")
+
+
+# --- services ----------------------------------------------------------------
+
+
+def bao(command, *args, node, **kwargs):
+    """`trust-ops bao <command>` with a token on stdin, shown as typed: the root
+    token while there is one, then `ci` to write and `alice` to read."""
+    shown = " ".join(["trust-ops bao", command, "--node", node, *map(str, args)])
+    if root_retired():
+        who = "alice" if command == "verify" else "ci"
+        source, token = f"trust-ops bao login --as {who}", login(who)
+    else:
+        source, token = "gpg --decrypt root-token.pgp", root_token()
+    log(f"$ {source} | {shown}")
+    return trust_ops("bao", command, "--node", node, *map(str, args), input=token, **kwargs)
+
+
+def retire_root(node):
+    """Revoke the root token once `ci` is proven to work (design 4.5 step 8),
+    and try the break-glass login once."""
+    if root_retired():
+        return
+    log(f"$ (root token; trust-ops bao login --as ci) | trust-ops bao retire-root --node {node}")
+    tokens = f"{root_token()}\n{login('ci')}\n"
+    trust_ops("bao", "retire-root", "--node", node, "--actor", "bob", input=tokens)
+    (STATE / "root-retired").write_text("")
+    trust_ops("bao", "verify", "--node", node, input=login("emergency"))
+
+
+def write_bao_config():
+    """Render what OpenBao must hold into the site, as `lib.mkBaoConfig` derives it."""
+    shutil.copy(CEREMONY / "ca" / TRANSPORT_CA / "ca.crt.pem", SITE / "pki" / "transport-ca.pem")
+    issued = sorted(CEREMONY.rglob("issued/pki-spire-*/cert.crt.pem"), key=lambda p: p.stat().st_mtime)
+    if issued:
+        shutil.copy(issued[-1], SITE / "pki" / "pki-spire.pem")
+    make_identities()
+    ROSTER.mkdir(exist_ok=True)
+    (ROSTER / "bao.json").touch()
+    writer = nix_build("packages.x86_64-linux.write-bao-config")
+    run([f"{writer}/bin/write-bao-config", str(ROSTER)], stdout=subprocess.DEVNULL)
+    nix_build("checks.x86_64-linux.bao-config")
+
+
+def generate_datastore_cas(node):
+    """etcd's CA and PostgreSQL's (design 13.5), certificates pinned in the site."""
+    for mount in ("pki-etcd", "pki-db"):
+        pinned = SITE / "pki" / f"{mount}.pem"
+        if pinned.exists():
+            continue
+        made = bao("generate-ca", "--actor", "bob", "--mount", mount, node=node, check=False,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # fmt: skip
+        if made.returncode == 0:
+            pinned.write_text(made.stdout)
+        elif "already has its CA" in made.stderr:
+            pinned.write_text(bao_call("GET", f"{mount}/cert/ca")["certificate"].strip() + "\n")
+        else:
+            die(f"{mount}: no CA\n{made.stderr}")
+
+
+def sign_spire_intermediate(node):
+    mount = "pki-spire"
+    csr = STATE / f"{mount}.csr"
+    request = bao("csr", "--actor", "bob", "--mount", mount, node=node, check=False,
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # fmt: skip
+    if "already has its intermediate" in request.stderr:
+        return
+    if request.returncode == 0:
+        csr.write_text(request.stdout)
+    elif "waiting for its certificate" not in request.stderr or not csr.exists():
+        die(f"{mount}: no request\n{request.stderr}")
+    log(f"{mount}: signing the intermediate with the offline root")
+    cn = f"trust-lab dev-{SITE_NAME}-{mount} CA"
+    issued = sign("root", f"{mount}-{int(time.time())}", csr, "bao-intermediate", cn, [], 365, site=SITE_NAME)
+    bao("import-signed", "--actor", "bob", "--mount", mount, issued / "cert.crt.pem", node=node)
+
+
+def configure_openbao():
+    """Declare, apply and verify OpenBao with the commands production uses."""
+    node = next(n for n in NODES if seal_status(n)["sealed"] == "false")
+    write_bao_config()
+    # exit 2: intermediates that are not there yet, or not declared yet
+    applied = bao("apply", "--actor", "bob", node=node, check=False)
+    if applied.returncode not in (0, 2):
+        die("bao apply failed")
+    generate_datastore_cas(node)
+    sign_spire_intermediate(node)
+    write_bao_config()
+    bao("verify", node=node)
+    retire_root(node)
+
+
+def wait_until(what, check, timeout=600):
+    deadline = time.time() + timeout
+    while not (found := check()):
+        if time.time() > deadline:
+            die(f"timed out waiting for {what}")
+        time.sleep(5)
+    return found
+
+
+def succeeds(node, command):
+    return on_node(node, command, check=False, capture_output=True).returncode == 0
+
+
+def patroni_leader():
+    """The leader, once it runs with both replicas streaming; else None."""
+    for node in NODES:
+        listing = on_node(node, "sudo patronictl list -f json", check=False, capture_output=True)
+        if listing.returncode != 0:
+            continue
+        members = json.loads(listing.stdout)
+        leaders = [m["Member"] for m in members if m["Role"] == "Leader" and m["State"] == "running"]
+        streaming = [m for m in members if m["Role"] != "Leader" and m["State"] == "streaming"]
+        if len(leaders) == 1 and len(streaming) == len(NODES) - 1:
+            return leaders[0]
+    return None
+
+
+def sql(node, query, show=False):
+    psql = "sudo runuser -u patroni -- psql -h /run/patroni-pg -U postgres -Atc"
+    return on_node(node, f"{psql} {shlex.quote(query)}", show=show, stdout=subprocess.PIPE).stdout.strip()
+
+
+def spire_healthy(node):
+    attr = f"nixosConfigurations.{node}.config.services.spire.server.settings.server.socket_path"
+    socket = out(["nix", "eval", "--raw", "--no-write-lock-file", f"git+file://{SITE}#{attr}"])
+    return lambda: succeeds(node, f"sudo spire-server healthcheck -socketPath {socket}")
+
+
+def configure(args):
+    log("OpenBao: intermediates, roles, certificate logins")
+    configure_openbao()
+    log("nodes: deploying the datastore CA certificates")
+    deploy(argparse.Namespace(nodes=list(NODES)))
+    for node in NODES:
+        log(f"{node}: node certificates from pki-etcd and pki-db")
+        on_node(node, "sudo systemctl reset-failed trust-certs-renew; sudo systemctl start trust-certs-renew", show=True)
+        on_node(node, "sudo test -s /run/certs/etcd.key -a -s /run/certs/db.key -a -s /run/certs/spire-db-client.key")
+    # All three first: etcd has no quorum, and does not report ready, alone.
+    for node in NODES:
+        on_node(node, "sudo systemctl reset-failed etcd patroni; sudo systemctl start --no-block etcd patroni", show=True)
+    leader = wait_until("a Patroni leader with two streaming replicas", patroni_leader)
+    log(f"Patroni leader: {leader}")
+    if sql(leader, "select 1 from pg_roles where rolname = 'spire'") != "1":
+        sql(leader, "CREATE ROLE spire LOGIN", show=True)
+    if sql(leader, "select 1 from pg_database where datname = 'spire'") != "1":
+        sql(leader, "CREATE DATABASE spire OWNER spire", show=True)
+    for node in NODES:
+        on_node(node, "sudo systemctl reset-failed spire-server; sudo systemctl restart --no-block spire-server", show=True)
+    for node in NODES:
+        wait_until(f"the SPIRE server on {node}", spire_healthy(node), timeout=300)
+        log(f"{node}: SPIRE server healthy")
+
+
+def cluster_status():
+    """`trust-ops cluster status`, as `alice`; as root before there are logins."""
+    if root_retired():
+        source, token = "trust-ops bao login --as alice", login("alice")
+    else:
+        source, token = "gpg --decrypt root-token.pgp", root_token()
+    log(f"$ {source} | trust-ops cluster status")
+    return trust_ops("cluster", "status", input=token, check=False)
+
+
+def verify(args):
+    failed = []
+
+    def check(what, ok):
+        log(f"{'ok  ' if ok else 'FAIL'} {what}")
+        if not ok:
+            failed.append(what)
+
+    for node in NODES:
+        status = seal_status(node, timeout=10)
+        check(f"{node}: OpenBao initialised and unsealed", status["sealed"] == "false")
+        check(f"{node}: Secure Boot on", succeeds(node, "sudo bootctl status | grep -q 'Secure Boot: enabled'"))
+        check(f"{node}: root opens with the TPM", succeeds(node, "sudo trust-disk status | grep -qi tpm2"))
+        check(f"{node}: transport certificates valid", succeeds(node, "sudo trust-tls status"))
+        check(f"{node}: node certificate keys sealed", succeeds(node, "sudo test -s /var/lib/trust/certs/etcd.key.cred -a -s /var/lib/trust/certs/db.key.cred"))
+        check(f"{node}: SPIRE server healthy", spire_healthy(node)())
+        units = on_node(node, "systemctl --failed --plain --no-legend", stdout=subprocess.PIPE).stdout.split("\n")
+        broken = [u.split()[0] for u in units if u.strip()]
+        check(f"{node}: no failed units{': ' + ', '.join(broken) if broken else ''}", not broken)
+    check("OpenBao: cluster status", cluster_status().returncode == 0)
+    node = next((n for n in NODES if seal_status(n, timeout=10)["sealed"] == "false"), None)
+    declared = node and bao("verify", node=node, check=False).returncode == 0
+    check("OpenBao: configuration as declared", declared)
+    check("etcd: three healthy members", etcd_healthy())
+    check("Patroni: a leader and two streaming replicas", bool(patroni_leader()))
+    if failed:
+        die(f"{len(failed)} checks failed")
+
+
+# --- operations --------------------------------------------------------------
+
+
+def wait_healthy(node):
+    """Until the cluster can afford to lose another node."""
+    wait_until("Raft to be healthy", lambda: bao_get("sys/storage/raft/autopilot/state")["healthy"])
+    wait_until("three healthy etcd members", etcd_healthy)
+    wait_until("Patroni to have two streaming replicas", patroni_leader)
+    wait_until(f"the SPIRE server on {node}", spire_healthy(node), timeout=300)
+
+
+def reboot(args):
+    """A rolling reboot: the upgrade procedure after `deploy`."""
+    for node in args.nodes:
+        wait_healthy(node)
+        log(f"{node}: rebooting")
+        restart_machine(node)
+        check_secure_boot(node)
+        unseal_node(node, args.operators)
+        wait_healthy(node)
+        log(f"{node}: back in all three clusters")
+
+
+def certificate(node, path):
+    return on_node(node, f"sudo cat {path}", stdout=subprocess.PIPE).stdout
+
+
+def main_pids(node):
+    return on_node(node, "systemctl show -P MainPID etcd patroni", stdout=subprocess.PIPE).stdout
+
+
+def renew(args):
+    """Replace every node's certificates before they expire."""
+    for node in args.nodes:
+        wait_healthy(node)
+        before, pids = certificate(node, "/run/certs/db.pem"), main_pids(node)
+        on_node(node, "sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew", show=True)
+        if certificate(node, "/run/certs/db.pem") == before:
+            die(f"{node}: the node certificate did not change")
+        if main_pids(node) != pids:
+            die(f"{node}: etcd or Patroni restarted for a new certificate")
+        log(f"{node}: node certificates renewed, etcd and Patroni kept running")
+    for node in args.nodes:
+        wait_healthy(node)
+        log(f"{node}: new transport certificates")
+        before = certificate(node, "/var/lib/trust/tls/node-client.pem")
+        node_tls(node)
+        if certificate(node, "/var/lib/trust/tls/node-client.pem") == before:
+            die(f"{node}: the transport certificate did not change")
+        # OpenBao reads its listener certificate only when it starts.
+        on_node(node, "sudo systemctl restart openbao", show=True)
+        unseal_node(node, args.operators)
+        on_node(node, "sudo systemctl restart --no-block spire-server", show=True)
+        wait_healthy(node)
+        log(f"{node}: OpenBao and SPIRE serve with them")
+
+
+def etcd_healthy():
+    """All three members answer and can commit."""
+    health = etcdctl(next(iter(NODES)), "endpoint health --cluster -w json", check=False)
+    return [m["health"] for m in json.loads(health or "[]")] == [True] * len(NODES)
+
+
+def etcdctl(node, arguments, **kwargs):
+    tls = "/run/spire-db/etcd"
+    command = (
+        f"sudo etcdctl --endpoints=https://{node}:2379 --cacert={tls}/ca.pem"
+        f" --cert={tls}/cert.pem --key={tls}/key.pem {arguments}"
+    )
+    return on_node(node, command, stdout=subprocess.PIPE, **kwargs).stdout
+
+
+def forget_member(node, survivor):
+    """Remove a lost node from the Raft and etcd clusters."""
+    if any(p["node_id"] == node for p in raft_peers()):
+        echo("operator", f"bao operator raft remove-peer {node}")
+        bao_call("POST", "sys/storage/raft/remove-peer", {"server_id": node})
+    for member in json.loads(etcdctl(survivor, "member list -w json"))["members"]:
+        if f"https://{node}:2380" in member["peerURLs"]:
+            etcdctl(survivor, f"member remove {member['ID']:x}", show=True)
+
+
+def join_etcd(node, survivor):
+    """Add an empty node to the running etcd cluster, which it must not bootstrap."""
+    etcdctl(survivor, f"member add {node} --peer-urls=https://{node}:2380", show=True)
+    dropin = "/run/systemd/system/etcd.service.d"
+    on_node(
+        node,
+        f"sudo mkdir -p {dropin} && printf '[Service]\\nEnvironment=ETCD_INITIAL_CLUSTER_STATE=existing\\n'"
+        f" | sudo tee {dropin}/join.conf >/dev/null && sudo systemctl daemon-reload",
+        show=True,
+    )
+
+
+def replace(args):
+    """Lose a node, disk and TPM included, and build its successor."""
+    node = args.node
+    survivors = [n for n in NODES if n != node]
+    for other in survivors:
+        if seal_status(other)["sealed"] != "false":
+            die(f"{other}: sealed; losing {node} now would leave no quorum")
+    if node == bootstrap():
+        (STATE / "bootstrap").write_text(survivors[0])
+        log(f"{node} was the node the others join: now {survivors[0]}")
+
+    log(f"{node}: destroying the machine and its disk")
+    remove_vm(node)
+    (STATE / f"known_hosts.{node}").unlink(missing_ok=True)
+    wait_until("a leader among the survivors", lambda: bao_call("GET", "sys/leader").get("leader_address"))
+    log(f"{node}: removing the old member from Raft and etcd")
+    forget_member(node, survivors[0])
+
+    define_vm(node)
+    wait_for(node, installer=True)
+    one = argparse.Namespace(nodes=[node])
+    install(one)
+    secureboot(one)
+    enroll(one)
+    tls(one)
+    unseal_node(node, args.operators)
+    join_etcd(node, survivors[0])
+    configure(args)
+    wait_healthy(node)
+    log(f"{node}: replaced")
+
+
+# What the firmware verifies: the loaders and the unified kernel images. The
+# kernel and initrd beside them are checked by hash, and are not signed.
+SIGNED_FILES = "/boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi"
+
+
+def rotate_sb(args):
+    """New Secure Boot keys, which the TPM answers by refusing the disk."""
+    for node in args.nodes:
+        wait_healthy(node)
+        log(f"{node}: new Secure Boot keys, boot files signed with them")
+        on_node(node, "sudo sbctl rotate-keys", show=True)
+        # sbctl re-signs only what is in its own database, not lanzaboote's files.
+        on_node(node, f"for f in $(sudo sh -c 'ls {SIGNED_FILES}'); do sudo sbctl sign $f || exit 1; done", show=True)
+        report = on_node(node, f"sudo sh -c 'sbctl verify {SIGNED_FILES}'", stdout=subprocess.PIPE).stdout
+        if "not signed" in report:
+            die(f"{node}: unsigned boot files, do not reboot it:\n{report}")
+
+        log(f"{node}: rebooting; the console asks for the recovery passphrase")
+        reboot_with_passphrase(
+            node, lambda: on_node(node, "sudo systemd-run --on-active=1 systemctl reboot", show=True, capture_output=True)
+        )
+        after_rotation(node, args.operators)
+
+
+def after_rotation(node, operators):
+    """Bind the disk and the certificate keys to the new boot state."""
+    check_secure_boot(node)
+    on_node(node, "sudo trust-disk enroll", show=True, input=recovery(node) + "\n")
+    restart_machine(node)
+    log(f"{node}: unlocks with the TPM again")
+    on_node(node, "sudo rm -rf /var/tmp/sbctl", show=True)
+
+    # The certificate keys were sealed to the old boot state too. New ones
+    # come from the node's own OpenBao, so unseal first.
+    unseal_node(node, operators)
+    on_node(node, "sudo systemctl reset-failed trust-certs-restore trust-certs-renew", show=True)
+    on_node(node, "sudo systemctl start trust-certs-renew", show=True)
+    on_node(node, "sudo systemctl restart trust-certs-restore", show=True)
+    on_node(node, "sudo systemctl reset-failed etcd patroni spire-server", show=True)
+    on_node(node, "sudo systemctl restart --no-block etcd patroni spire-server", show=True)
+    wait_healthy(node)
+    log(f"{node}: back in all three clusters")
+
+
+def ssh(args):
+    key = next(p for p in (STATE / "admin_sk", STATE / "admin") if p.exists())
+    argv = ssh_argv(args.node, "alice", key=key)
+    os.execvp("ssh", [*argv[:-1], "-A", argv[-1], *args.command])
+
+
+def status(_args):
+    defined = domains()
+    for node, v in NODES.items():
+        if domain(node) not in defined:
+            print(f"{node}: not defined")
+        elif reachable(node, installer=False):
+            print(f"{node}: {v['address']} installed system is up")
+        elif reachable(node, installer=True):
+            print(f"{node}: {v['address']} installer is up")
+        else:
+            print(f"{node}: {v['address']} no SSH")
+
+
+def destroy(_args):
+    run([str(CARD), "remove"], check=False)
+    for node in NODES:
+        remove_vm(node)
+        dhcp("delete", node, check=False)
+    virsh("pool-destroy", "trust-lab", check=False, capture_output=True)
+    virsh("pool-undefine", "trust-lab", check=False, capture_output=True)
+    shutil.rmtree(STATE, ignore_errors=True)
+    (VMS / "installer.iso").unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="trust-lab", description=__doc__.splitlines()[0])
+    phases = parser.add_subparsers(dest="phase", required=True)
+    p = phases.add_parser("create", help="define and boot three VMs from the installer")
+    p.add_argument("--no-fido", action="store_true", help="use a software admin key")
+    p.set_defaults(run=create)
+    for name, func, text in (
+        ("install", install, "encrypt the disk and install"),
+        ("secureboot", secureboot, "enrol Secure Boot keys and boot the installed system"),
+        ("enroll", enroll, "bind the disk to the TPM and reboot unattended"),
+        ("deploy", deploy, "build and switch the running nodes to the working tree"),
+        ("tls", tls, "sign and install the transport certificates, start OpenBao"),
+    ):
+        p = phases.add_parser(name, help=text)
+        p.add_argument("nodes", nargs="*", metavar="NODE")
+        p.set_defaults(run=func)
+    p = phases.add_parser("roster", help="Tier 1 operators and the roster")
+    p.set_defaults(run=roster)
+    phases.add_parser("tier0", help="initialise Tier 0: root and transport CA").set_defaults(run=tier0_init)
+    phases.add_parser("init", help="initialise OpenBao with PGP-wrapped shares").set_defaults(run=init)
+    p = phases.add_parser("unseal", help="unseal with two operators' shares; check the cluster")
+    p.add_argument("nodes", nargs="*", metavar="NODE")
+    p.add_argument("--operators", nargs=2, choices=OPERATORS, default=["alice", "bob"], metavar="NAME")
+    p.set_defaults(run=unseal)
+    phases.add_parser("configure", help="OpenBao mounts and roles, node certificates, SPIRE database").set_defaults(run=configure)
+    phases.add_parser("verify", help="check every node and cluster").set_defaults(run=verify)
+    for name, func, text in (
+        ("reboot", reboot, "reboot the nodes one at a time and unseal each"),
+        ("renew", renew, "renew node and transport certificates, one node at a time"),
+    ):
+        p = phases.add_parser(name, help=text)
+        p.add_argument("nodes", nargs="*", metavar="NODE")
+        p.set_defaults(run=func)
+    p = phases.add_parser("rotate-sb", help="replace the Secure Boot keys, one node at a time")
+    p.add_argument("nodes", nargs="*", metavar="NODE")
+    p.set_defaults(run=rotate_sb)
+    p = phases.add_parser("replace", help="destroy one node, build it again and rejoin it")
+    p.add_argument("node", choices=NODES)
+    p.set_defaults(run=replace)
+    for name in ("reboot", "renew", "rotate-sb", "replace"):
+        phases.choices[name].add_argument(
+            "--operators", nargs=2, choices=OPERATORS, default=["alice", "bob"], metavar="NAME"
+        )
+    p = phases.add_parser("ssh", help="log in as the admin account")
+    p.add_argument("node", choices=NODES)
+    p.add_argument("command", nargs="*")
+    p.set_defaults(run=ssh)
+    phases.add_parser("status", help="what each node is running").set_defaults(run=status)
+    phases.add_parser("destroy", help="remove the VMs, reservations and state").set_defaults(run=destroy)
+
+    args = parser.parse_args()
+    if hasattr(args, "nodes"):
+        args.nodes = args.nodes or list(NODES)
+        unknown = set(args.nodes) - set(NODES)
+        if unknown:
+            die(f"unknown node: {', '.join(sorted(unknown))}")
+    # Every other phase builds on the keys and the site that `create` writes.
+    if args.phase not in ("create", "status", "destroy") and not (STATE / "automation.pub").exists():
+        die("no lab: run `create` first")
+    try:
+        args.run(args)
+    except subprocess.CalledProcessError as error:
+        die(f"command failed ({error.returncode}): {' '.join(map(str, error.cmd))}\n{error.stderr or ''}")
+
+
+if __name__ == "__main__":
+    main()

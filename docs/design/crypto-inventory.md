@@ -1,11 +1,11 @@
 ---
 title: "Root of Trust: FIPS and Crypto Inventory"
 linkTitle: "Crypto Inventory"
-weight: 8
+weight: 9
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## 9. FIPS and crypto inventory
 

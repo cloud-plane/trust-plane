@@ -160,19 +160,43 @@ pub fn build_client(args: &ConnectArgs, manifest: &Manifest) -> Result<Client, S
         .find(|n| n.name == args.node)
         .ok_or_else(|| format!("node `{}` is not in the manifest", args.node))?;
     let identity_given = args.client_cert.is_some() || args.card_serial.is_some();
-    let url = select_endpoint(node, identity_given)?;
+    select_endpoint(node, identity_given)?;
+    let identity = load_identity(
+        args.card_serial.as_deref(),
+        args.client_cert.as_deref(),
+        args.client_key.as_deref(),
+        manifest,
+    )?;
+    client_for(node, identity, manifest)
+}
+
+/// The mTLS identity the arguments name, if any.
+pub fn load_identity(
+    card_serial: Option<&str>,
+    cert: Option<&Path>,
+    key: Option<&Path>,
+    manifest: &Manifest,
+) -> Result<Option<Arc<dyn ClientIdentity>>, String> {
+    Ok(match (card_serial, cert, key) {
+        (Some(serial), _, _) => Some(card_identity(serial, manifest)?),
+        (None, Some(c), Some(k)) => Some(Arc::new(
+            FileIdentity::load(c, k).map_err(|e| e.to_string())?,
+        )),
+        _ => None,
+    })
+}
+
+/// A client for `node` of the manifest.
+pub fn client_for(
+    node: &trust_ops_core::roster::Node,
+    identity: Option<Arc<dyn ClientIdentity>>,
+    manifest: &Manifest,
+) -> Result<Client, String> {
+    let url = select_endpoint(node, identity.is_some())?;
     let ca = manifest
         .api_ca_pem
         .as_deref()
         .ok_or("the manifest has no api_ca_pem: refusing to connect without a pinned CA")?;
-    let identity: Option<Arc<dyn ClientIdentity>> =
-        match (&args.card_serial, &args.client_cert, &args.client_key) {
-            (Some(serial), _, _) => Some(card_identity(serial, manifest)?),
-            (None, Some(c), Some(k)) => Some(Arc::new(
-                FileIdentity::load(c, k).map_err(|e| e.to_string())?,
-            )),
-            _ => None,
-        };
     let endpoint = Endpoint::from_url(url).map_err(|e| e.to_string())?;
     Client::new(endpoint, ca, identity).map_err(|e| e.to_string())
 }
@@ -213,6 +237,18 @@ pub fn start_audit(
     loaded: &Loaded,
     client: &Client,
     operation: &str,
+) -> Result<AuditLog, String> {
+    start_audit_with(audit, site, loaded, client, operation, Ok)
+}
+
+/// [`start_audit`] with more fields in the header.
+pub fn start_audit_with(
+    audit: &AuditArgs,
+    site: &SiteArgs,
+    loaded: &Loaded,
+    client: &Client,
+    operation: &str,
+    more: impl Fn(Detail) -> Result<Detail, trust_ops_core::audit::DetailError>,
 ) -> Result<AuditLog, String> {
     let audit_dir = match (&audit.audit_dir, &site.site_dir) {
         (Some(d), _) => d.clone(),
@@ -257,7 +293,9 @@ pub fn start_audit(
             d.fingerprint("client_cert_sha256", &cert)
         }
     };
-    let header = build(Detail::new()).map_err(|e| e.to_string())?;
+    let header = build(Detail::new())
+        .and_then(more)
+        .map_err(|e| e.to_string())?;
     let log = AuditLog::start(
         Box::new(sink),
         Box::new(now_ms),

@@ -15,6 +15,27 @@ in
   # Cluster scenario: init once, TPM-delivered unseal key, cold start, tamper.
   bao-cluster = import ./bao-cluster.nix args;
 
+  # TPM unseal on a signed lanzaboote image under Secure Boot (design 4.3).
+  secure-boot = import ./secure-boot.nix args;
+
+  # SPIRE server and agent under the root OpenBao (design 3.2, 4.4).
+  spire = import ./spire.nix args;
+
+  # Encrypted root, unlocked by the TPM in the initrd (design 4.3).
+  disk-encryption = import ./disk-encryption.nix args;
+
+  # `trust-tls`: the node's transport keys and certificates (design 4.4).
+  node-tls = import ./node-tls.nix args;
+
+  # SPIRE datastore: etcd and Patroni, failover under SPIRE (design 8.4).
+  spire-db = import ./spire-db.nix args;
+
+  # The Tier 1 profile from empty nodes to SPIRE, as the operator runs it.
+  tier1-cluster = import ./tier1-cluster.nix args;
+
+  # Two sites with their own trust domains, federated (design 13).
+  spire-federation = import ./spire-federation.nix args;
+
   # Operator-driven unseal (design 11 D): sealed boot, threshold, and
   # re-seal/re-unseal in place without a reboot.
   manual-unseal = import ./manual-unseal.nix args;
@@ -33,7 +54,11 @@ in
   # Operator-listener module option (design 12.9): off by default, rendered
   # config when enabled, assertion without a trust pool. Evaluation only.
   openbao-operator-option = import ./openbao-operator-option.nix args;
+  bao-config = import ./bao-config.nix args;
   operator-trust = import ./operator-trust.nix args;
+
+  # The trust anchors of the Tier 1 profile (design 13.5). Evaluation only.
+  tier1-anchors = import ./tier1-anchors.nix args;
 
   # `lib.mkInventory` (design 12.5): the roster derived from the fleet, accepted
   # by `trust-ops roster validate` and by `mkOperatorTrust`. Host-side, no VM.
@@ -52,8 +77,26 @@ in
   # (crates/tier0/tests). Host-side, no VM.
   trust-ops-tier0-offline = import ./trust-ops-tier0.nix { inherit pkgs; };
 
-  # `trust-ops-tier0 ca init` over the software card simulator, read by
-  # independent tools: openssl on the certificate and the CSR, gpg on the
-  # wrapped shares. Host-side, no VM.
+  # The dev build of `trust-ops-tier0` and the tests that need it. Host-side,
+  # no VM.
   trust-ops-tier0-ca = import ./trust-ops-tier0-ca.nix { inherit pkgs; };
+
+  # `trust-ops-card` against Nitrokey's PIV and OpenPGP applets, in process
+  # (design 4.1, 12.7). Building the package runs `cargo test`. No VM.
+  virtual-card = pkgs.callPackage ../pkgs/virtual-card { };
+
+  # The real `trust-ops-tier0` hardware path, `gpg` and `pcscd` included, on
+  # the same applets as a virtual card in a VM (design 4.1, 12.7).
+  piv-vpcd = import ./piv-vpcd args;
+
+  # The lab's ceremony machine: the shipped tool, 3 of 4, four virtual cards
+  # in one reader (design 12.1, 12.7).
+  lab-ceremony = import ./lab-ceremony.nix args;
+
+  # The dev lab's one-file virtual cards (lab/card) on the hardware path.
+  lab-card = import ./lab-card.nix args;
+
+  # Day-2 unseal: each share decrypted on its operator's virtual card and fed
+  # to a real OpenBao (design 10, 12.7).
+  card-unseal = import ./card-unseal.nix args;
 }

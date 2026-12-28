@@ -39,14 +39,14 @@
   stays a manual check.
 - `trust-ops` Rust workspace (design 12), landed so far: core (roster
   validation of the split Tier 0 custody document and Tier 1 manifest, the
-  disjointness export, audit chain, Shamir, secrets, armor), the online CLI
+  disjointness exports and checks in both tools, audit chain, Shamir, secrets, armor), the online CLI
   (`roster validate|export-operators`, `audit verify`, `ceremony init`,
   `unseal submit`, `node seal-status`) over VPN-direct mTLS with a software
   identity, and the offline `trust-ops-tier0` skeleton (`roster validate` with
   the pinned manifest, Tier 1 exports and audit header; `env check`; degraded
-  mode, refused for prod; `ca init` and `ca sign` over a software card: AWS-LC
+  mode, refused for prod; `ca init` and `ca sign` over smartcards: AWS-LC
   key, shares wrapped by `gpg`, root self-signed, transport and admin CSRs,
-  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card), quorum reconstruction with generation and key checks,
+  public record in a committed ceremony directory (`ca/`, `issued/`, `audit/`; `verify` checks the tree with no card, against its audit both ways and against a recorded audit head, which `ca sign` requires; node and operator certificates are path-validated at `ca sign` and in `verify`), quorum reconstruction with generation and key checks,
   certificates built from a ticket and a profile, audited), the PC/SC card crate
   (`trust-ops-card`: PIV objects and the management-key handshake, tested
   against an in-memory card and on a real YubiKey), decryption on the card
@@ -55,53 +55,146 @@
   operator identity, the ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
   node certificate flow.
 - Forward audit logs off-host; session recording on bastions.
-- VM tests for `spire-db` (Patroni/etcd failover), `spire` (vault
-  UpstreamAuthority).
+- `spire-db`: peers are admitted by the one IPv4 address in `nodes`, so a
+  node name with a second address (AAAA) stalls each connection to it. The
+  `spire` database and role are still a manual day-0 step (`lab/trust-lab
+  configure` scripts it for the dev lab only).
+- OpenBao configuration: declared with `lib.mkBaoConfig`, applied and checked
+  by `trust-ops bao`; certificate logins and root token revocation
+  (`bao retire-root`, design 4.5 step 8) are tested by `trust-ops-e2e` with
+  software keys, the card login is not. Nothing runs `verify` on a schedule or
+  alerts on writes (design 7.5); the writer login `ci` is root in effect and who
+  holds it is not decided; there are no `bao-admin-*` roles, `pki-operators`,
+  Transit keys or quotas; making a new root token is a manual `curl` procedure;
+  the SPIRE database has no tooling.
+- `trust-ops cluster status` reads OpenBao only, on demand (tested by
+  `trust-ops-e2e` on one node); hosts, etcd, Patroni and SPIRE are checked by
+  the dev lab alone, and nothing runs either on a schedule.
+- Nodes are to pull and apply their own configuration; only the push by
+  `colmena` exists.
+- Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
+  can request new ones is a PEM file (on the encrypted root), not TPM resident.
+- The Tier 1 profile's two audit devices are both files on the same node
+  (design 7.7); shipping one off the host is left to the site.
+- The `pki-operators` intermediate has no signing profile.
+- Transport certificates (`trust.nodeTls`): the keys are plain files (open item
+  11 in design 10), nothing warns before the yearly expiry, a key cannot be
+  rotated without removing it by hand, and a renewal needs an OpenBao restart.
+- Encrypted root (`trust.diskEncryption`): bound to PCR 7 (and an empty PCR 15)
+  only until the signed PCR 11 policy exists, so any image signed with the same
+  Secure Boot key that does not measure the volume key into PCR 15 opens it. No
+  automated test combines the encrypted root with the lanzaboote chain; the dev
+  lab (`lab/trust-lab`) runs it by hand. Not tried on real hardware.
+- Node replacement: no revocation, so a lost node's transport client
+  certificate keeps logging in as that node until it expires. Replacing the
+  `bootstrapNode` means changing it in the site by hand
+  ([Node operations](development/node-operations.md)).
+- Secure Boot key rotation is a manual procedure in which the boot files must be
+  signed by hand before the reboot, or the node does not boot. No VM test covers
+  it; `lab/trust-lab rotate-sb` rehearses it.
+- Datastore CAs (design 13.5): the Tier 1 profile, `mkBaoConfig` and the lab use
+  `pki-etcd` and `pki-db`, self-signed and pinned by the site. The CAs last one
+  year and their replacement is not written or tested, so a cluster stops when
+  they expire. `tier1-cluster` covers the bootstrap.
+- Sites (design 13): Tier 0 has a trust domain, a transport CA and a
+  `pki-spire` per site, without a URI constraint, and `pki-spire` is imported
+  without the root. Federation is proven by a VM test with hand-written
+  settings only: `trust.spire` has no setting for it.
+- SPIRE workload registration (design 14) is not implemented: entries are
+  created by hand or by the tests.
+- SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
+  design assumption A10 is open) and the Tier 1 profile runs no agent. The
+  server reads its certificates as systemd credentials, so a renewal restarts
+  it. Renewal of the OpenBao client certificate (yearly, design 4.4) is manual.
 - Lock PCR is 14 (non-resettable; systemd uses 15, 23 is resettable). Verify on the real image that nothing extends 14 before unseal.
-- Modules `spire-db`, `spire` evaluate but are untested.
 
 ## Test status (TCG, no KVM)
 
 - `tpm-seal`: passes (9 subtests).
+- `virtual-card`: passes (6 `cargo test` tests, no VM; `crates/card` against
+  Nitrokey's applets in process).
+- `piv-vpcd`: passes (9 subtests: `ca init` and `ca sign` on a virtual card that
+  is not a YubiKey, share objects in PIV certificate objects; two decryptions
+  back to back, and a killed `ca sign` leaves no `scdaemon`). No real Nitrokey
+  has been tried.
+- `lab-ceremony`: passes (6 subtests: the shipped `trust-ops-tier0` on the
+  lab's offline ceremony machine, 3 of 5, five virtual cards in one reader).
 - `admin-access`: passes (10 subtests).
 - `bao-cluster`: passes (12 subtests: init, EK-bound key delivery, TPM unseal
   without a human, three-voter Raft ring, lock PCR, two audit devices with a
   failing sink, root-token revocation + unauthenticated generate-root, cold
   start, voter-loss failover with ring healing, tampered boot state staying
   sealed, clean boot).
+- `secure-boot`: passes (KVM; 5 subtests: Secure Boot on with the lock PCR
+  untouched, unattended unseal bound to PCR 7, refusal with Secure Boot off,
+  unseal again once restored, modified kernel not booted). QEMU firmware only;
+  assumption A14 still needs the real image.
+- `spire`: passes (KVM; 7 subtests: `pki-spire` with certificate auth, server
+  CA from OpenBao over a PostgreSQL datastore, workload SVID, chain to the
+  trust bundle ending at `pki-spire`, restart on the stored CA without an OpenBao login, refusal of
+  an unaccepted certificate and recovery).
+- `spire-db`: passes (KVM; 13 subtests: certificates issued by `pki-etcd` and
+  `pki-db`, foreign and root-signed certificates refused, Patroni REST over mutual
+  TLS,
+  TPM-sealed keys, etcd over mutual TLS, Patroni leader with synchronous
+  standby, certificate-only database access, three SPIRE servers on one
+  datastore, leader crash with entries kept and writes resuming, old leader
+  rejoining, renewal without restarting etcd or PostgreSQL, all nodes rebooting
+  with OpenBao down, renewal resuming).
+- `tier1-cluster`: passes (KVM; 8 subtests: transport certificates, operator
+  unseal, declared configuration applied, datastore CAs and `pki-spire`, no
+  datastore before the CAs are pinned, certificates at the first try, etcd and
+  Patroni, three SPIRE servers, cold start of all nodes).
+- `spire-federation`: passes (KVM; 7 subtests: site `pki-spire` under one root,
+  bundle ending at the intermediate, first bundle exchange, workload SVIDs with
+  the peer's bundle, `spiffe` crate mutual TLS across sites, cross-site forgery
+  refused, renewed authority reaching the peer).
+- `disk-encryption`: passes (KVM; 9 subtests: encrypted install, passphrase on
+  first boot, enrolment refused without Secure Boot when required, unattended
+  boot, nothing readable on the raw disk, no unseal from the running system,
+  refusal in another boot state, re-enrolment, refusal after a substituted
+  root).
+- `node-tls`: passes (KVM; 6 subtests: keys made on the node, no certificate
+  before the trust anchor, refusal of another CA, name or key, no silent change
+  of the anchor, installation, key permissions).
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work
   through it; no-cert and wrong-CA clients refused).
 - `openbao-operator-option`: passes (evaluation only — the operator listener is
   off by default, rendered as specified when enabled, asserted without a pool).
+- `bao-config`: passes (evaluation and one build — the identities of
+  `lib.mkBaoConfig`, and refusal of a CA certificate).
 - `trust-ops-e2e`: passes (host-side, no VM — the `trust-ops` CLI against a
   real OpenBao, in the baseline (no client certificate) and with the mTLS
   operator listener (the optional hardening, pinned certificate); wrapped init, encrypted artifacts,
-  stdin unseal, audit chain). Software client identity; the PIV-card signer is
+  stdin unseal, audit chain, certificate logins, root token retirement and a
+  new one by quorum). Software client identity; the PIV-card signer is
   not built.
-- `trust-ops-tier0-offline`: passes (host-side, no VM — no network crate in the
-  offline binary's dependency closure). The binary's behaviour (pinned Tier 0
+- `trust-ops-tier0-offline`: passes (host-side, no VM — the offline binary's
+  dependency closure is exactly the reviewed list, with no network client). The binary's behaviour (pinned Tier 0
   validation with an audited header, refusals without the pin, exports or audit
   options, overlap and unknown-holder failures) and the Tier 1 export are
   covered by Rust functional tests. The shipped `trust-ops-tier0` build has no
-  `--degraded` and no `--cards` option, and its package build tests that; the
-  tests that need those options run in the dev build of `trust-ops-tier0-ca`.
-- `trust-ops-tier0-ca`: passes (host-side, no VM — `ca init` and `ca sign` over
-  software cards (the dev build), read by `openssl` (the chain root → transport CA
-  → node certificate verifies, the profiles' extensions are present, a SHA-256
-  request from `openssl req` is accepted, a ticket signs once; an occupied card
-  object, a wrongly named CA certificate and an unwritable output directory are
-  refused; holders can present their cards one at a time; a share's PIV object is derived
-  from its CA and carries a tag line, and foreign data is replaced only with its
-  own flag) and `gpg` (one
-  recipient per share, decrypts to the share header)). The functional tests
-  (`crates/tier0/tests/ca_init.rs`, `ca_sign.rs`: shares reconstruct the
-  certificate's key, a stale card, a tampered object, a wrong PIN, too few
-  cards, a forged record, ticket and request mismatches, an overlap and a card
-  weaker than the manifest's card policy (touch, PIN tries) each refused with
-  nothing written, the audit log carrying no share) run in this check's dev
-  build.
+  `--degraded` option, and its package build tests that; the tests that need it
+  run in the dev build of `trust-ops-tier0-ca`.
+- `trust-ops-tier0-ca`: passes (host-side, no VM — the dev build and its
+  tests: unit tests of `ca init` and `ca sign` (quorum, reconstruction, fewer
+  cards than the quorum) over in-memory cards, and `tests/refusals.rs`, the
+  refusals of the built tool that need no card).
+- `lab-card`: passes, with an intermittent failure (a VM with the applets behind
+  `vpcd` and the real `pcscd`, `gpg` and `scdaemon`: the dev build on its
+  hardware path, over one file per person, driven by `lab/card`. `ca init`,
+  `ca sign` of node certificates and OpenBao intermediates, `verify`, the card
+  commands and the refusals that need cards, the artifacts read by `openssl` and
+  `gpg`). Full runs have failed when `pcscd` did not notice a card leave, which
+  `lab/card` now retries, and once when `gpg` could not decrypt on a card; the
+  causes are not known.
+- `card-unseal`: passes (a VM with the applets behind `vpcd`: wrapped init to
+  the keys of virtual cards, each share decrypted on its card and submitted to
+  a real OpenBao, and again after a restart). No real device.
+- `manual-unseal`: passes (one VM — model D with raw shares: sealed boot,
+  threshold, re-unseal in place).
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init

@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use super::{Env, MIN_UNSEAL_THRESHOLD, Report, check_fingerprint, looks_armored_public_key};
+use super::{
+    Env, MIN_UNSEAL_THRESHOLD, Report, SiteName, check_fingerprint, looks_armored_public_key,
+};
 
 /// A Tier 1 operator (unseal custodian or admin).
 #[derive(Debug, Clone, Deserialize)]
@@ -95,6 +97,9 @@ pub fn parse(json: &str) -> Result<Manifest, serde_json::Error> {
 #[must_use]
 pub fn validate(m: &Manifest) -> Report {
     let mut r = Report::default();
+    if let Err(e) = m.site.parse::<SiteName>() {
+        r.err("E_SITE_NAME", e);
+    }
     validate_operators(m, &mut r);
     validate_nodes(m, &mut r);
     r
@@ -284,5 +289,15 @@ mod tests {
         let mut v = good();
         v.as_object_mut().unwrap().remove("api_ca_pem");
         assert!(check(&v).has_warning("W_NO_API_CA"));
+    }
+
+    /// Tier 0 names a site's CAs after it (design 13.6).
+    #[test]
+    fn the_site_is_a_name_tier_0_can_use() {
+        for bad in ["", "Dus", "dus.eu", "../dus"] {
+            let mut v = good();
+            v["site"] = bad.into();
+            assert!(check(&v).has_error("E_SITE_NAME"), "{bad:?}");
+        }
     }
 }

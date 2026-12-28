@@ -23,8 +23,8 @@
 //! cargo test -p trust-ops-tier0 --features dev -- --ignored --test-threads=1 one_card
 //! ```
 //!
-//! `TRUST_OPS_HW_ROOT_OBJECT` (default `5f00fd`) and `TRUST_OPS_HW_OBJECT`
-//! (default `5f00fe`) are the PIV objects of the root's share and of the
+//! `TRUST_OPS_HW_ROOT_OBJECT` (default `5fc11f`) and `TRUST_OPS_HW_OBJECT`
+//! (default `5fc120`) are the PIV objects of the root's share and of the
 //! transport CA's. `TRUST_OPS_HW_KEEP=<dir>` also saves the roster the test
 //! builds (`tier0.json`, `tier1/export.json`, `tier0.sha256`: public material)
 //! there for manual runs.
@@ -54,10 +54,10 @@ struct EnvPrompt {
 }
 
 impl Prompt for EnvPrompt {
-    fn management_key(&self, _: &str) -> Result<ManagementKey, String> {
+    fn management_key(&self, _: &str, _: &str) -> Result<ManagementKey, String> {
         ManagementKey::from_hex(&self.key).map_err(|e| e.to_string())
     }
-    fn pin(&self, _: &str) -> Result<Secret, String> {
+    fn pin(&self, _: &str, _: &str) -> Result<Secret, String> {
         Ok(Secret::new(self.pin.clone().into_bytes()))
     }
     fn notice(&self, message: &str) {
@@ -146,8 +146,8 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     let gpg = var("TRUST_OPS_HW_GPG");
     let armor = std::fs::read_to_string(var("TRUST_OPS_HW_PUBKEY")).unwrap();
     let fingerprint = var("TRUST_OPS_HW_FPR");
-    let root_object = std::env::var("TRUST_OPS_HW_ROOT_OBJECT").unwrap_or_else(|_| "5f00fd".into());
-    let object = std::env::var("TRUST_OPS_HW_OBJECT").unwrap_or_else(|_| "5f00fe".into());
+    let root_object = std::env::var("TRUST_OPS_HW_ROOT_OBJECT").unwrap_or_else(|_| "5fc11f".into());
+    let object = std::env::var("TRUST_OPS_HW_OBJECT").unwrap_or_else(|_| "5fc120".into());
     assert_ne!(root_object, object, "the two shares need two objects");
     let prompt: Rc<dyn Prompt> = Rc::new(EnvPrompt {
         key: var("TRUST_OPS_HW_MGMT_KEY"),
@@ -161,8 +161,6 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
 
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    // wrapped shares go outside the ceremony directory, which is for committing
-    let shares = tempfile::tempdir().unwrap();
     let doc = json!({
         "root_of_trust": "example",
         "ca_names": {"organization": "Example Corp", "unit": "Platform Security", "country": "DE"},
@@ -172,8 +170,11 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         }],
         "root": {"threshold": 1, "holders": [{"name": "holder-1", "piv_object": root_object}],
                  "card_policy": {"touch": "on", "min_pin_retries": 3}},
-        "envs": {"dev": {"transport": {
-            "threshold": 1, "holders": [{"name": "holder-1", "piv_object": object}]}}}
+        "envs": {"dev": {"sites": {"site-a": {
+            "trust_domain": "site-a.dev.test", "piv_object": object,
+            "transport": {
+                "threshold": 1, "holders": [{"name": "holder-1", "piv_object": object}]},
+            "transport_names": {"dns_names": ["bao-1.example.test"]}}}}}
     });
     let text = serde_json::to_string(&doc).unwrap();
     let manifest = d.join("tier0.json");
@@ -222,20 +223,19 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     // ca init: the root, then the transport CA; each key is made, split 1 of 1,
     // wrapped to the holder and written to its own object of the card (an
     // object that holds something is replaced; it was saved above)
-    let kept = s(shares.path());
     for (ca, env) in [("root", None), ("transport", Some("dev"))] {
-        let a = argv(
-            "ca-init",
-            env,
-            &["--ca", ca, "--replace", "--share-dir", kept],
-        );
+        let mut args = vec!["--ca", ca, "--replace"];
+        if ca == "transport" {
+            args.extend(["--site", "site-a"]);
+        }
+        let a = argv("ca-init", env, &args);
         let cli = InitCli::try_parse_from(a).unwrap();
         init::execute(&cli.args, &Fake::good(), &mut cards(), now).unwrap();
     }
     let record = |rel: &str| CaRecordFile::parse(&read(rel)).unwrap();
     let (root_rec, transport_rec) = (
         record("ca/root/ca-record.json"),
-        record("ca/dev-transport/ca-record.json"),
+        record("ca/dev-site-a-transport/ca-record.json"),
     );
     assert_eq!((root_rec.threshold, transport_rec.threshold), (1, 1));
     for (rec, obj) in [(&root_rec, &root_object), (&transport_rec, &object)] {
@@ -247,9 +247,16 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         );
     }
 
+    // what the witnesses would record after each command
+    let head = || {
+        verify::verify(d, Some(sha.as_str()), false, None)
+            .head
+            .unwrap()
+    };
+
     // ca sign: the root's card decrypts its share (a touch) and signs the
     // transport CA's request; the ticket says which CA it is for
-    let t_csr = d.join("ca/dev-transport/ca.csr.pem");
+    let t_csr = d.join("ca/dev-site-a-transport/ca.csr.pem");
     let t_csr_text = std::fs::read_to_string(&t_csr).unwrap();
     let t_ticket = d.join("transport.ticket.json");
     std::fs::write(
@@ -257,21 +264,38 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         json!({
             "id": "transport-ca", "ca": "root", "env": "dev",
             "csr_sha256": Sha256Hex::of(t_csr_text.as_bytes()).as_str(),
-            "profile": "sub-ca", "subject_cn": "example dev-transport CA",
-            "for_ca": "dev-transport", "san": [], "ttl_days": 30
+            "profile": "sub-ca", "subject_cn": "example dev-site-a-transport CA",
+            "for_ca": "dev-site-a-transport", "san": [], "ttl_days": 30
         })
         .to_string(),
     )
     .unwrap();
+    // what a custodian would have brought apart from the tree
+    let approved = |p: &Path| {
+        Sha256Hex::of(&std::fs::read(p).unwrap())
+            .as_str()
+            .to_owned()
+    };
     let a = argv(
         "ca-sign",
         None,
-        &["--ca", "root", "--csr", s(&t_csr), "--ticket", s(&t_ticket)],
+        &[
+            "--ca",
+            "root",
+            "--csr",
+            s(&t_csr),
+            "--ticket",
+            s(&t_ticket),
+            "--ticket-sha256",
+            &approved(&t_ticket),
+            "--audit-head",
+            &head(),
+        ],
     );
     let cli = SignCli::try_parse_from(a).unwrap();
     sign::execute(&cli.args, &Fake::good(), &mut cards(), now).unwrap();
     assert!(
-        d.join("ca/dev-transport/ca.crt.pem").exists(),
+        d.join("ca/dev-site-a-transport/ca.crt.pem").exists(),
         "the transport CA's certificate is installed"
     );
 
@@ -288,7 +312,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     std::fs::write(
         &ticket,
         json!({
-            "id": "node-bao-1", "ca": "dev-transport", "env": "dev",
+            "id": "node-bao-1", "ca": "dev-site-a-transport", "env": "dev",
             "csr_sha256": Sha256Hex::of(node_csr.as_bytes()).as_str(),
             "profile": "node", "subject_cn": "bao-1",
             "san": ["bao-1.example.test"], "ttl_days": 30
@@ -302,10 +326,16 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
         &[
             "--ca",
             "transport",
+            "--site",
+            "site-a",
             "--csr",
             s(&csr_path),
             "--ticket",
             s(&ticket),
+            "--ticket-sha256",
+            &approved(&ticket),
+            "--audit-head",
+            &head(),
         ],
     );
     let cli = SignCli::try_parse_from(a).unwrap();
@@ -326,7 +356,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     );
 
     // the tree, with no card
-    let found = verify::verify(d, Some(sha.as_str()));
+    let found = verify::verify(d, Some(sha.as_str()), false, None);
     assert!(found.errors.is_empty(), "{:?}", found.errors);
 
     // card list: both shares are where the manifest says
@@ -334,7 +364,7 @@ fn one_real_card_runs_the_whole_flow_with_threshold_one() {
     let cli = ListCli::try_parse_from(a).unwrap();
     let lines = list::execute(&cli.args, &Fake::good(), &mut cards()).unwrap();
     let listing = lines.join("\n");
-    for (label, obj) in [("root", &root_object), ("dev-transport", &object)] {
+    for (label, obj) in [("root", &root_object), ("dev-site-a-transport", &object)] {
         assert!(
             listing.contains(label) && listing.contains(obj.as_str()),
             "{label} on {obj}: {listing}"

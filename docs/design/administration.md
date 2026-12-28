@@ -1,11 +1,11 @@
 ---
 title: "Root of Trust: Administration, Access and Audit"
 linkTitle: "Administration"
-weight: 6
+weight: 7
 ---
 
-Part of the [Root of Trust](../) design. Section numbers are global across the
-parts of this design.
+Part of the [Root of Trust](../index.md) design. Section numbers are global
+across the parts of this design.
 
 ## 7. Administration, access and audit
 
@@ -20,9 +20,9 @@ parts of this design.
    Transit key lifecycle, audit configuration, auth methods, seal key material,
    the PCR-policy signing key, admin-domain role assignments.
 4. **Logs leave the box and the admin domain.**
-5. **Admin access must not depend on what it administers**, nor on keystone-rs,
-   except for cloud admins who use the Keystone API itself. Break-glass works
-   with every other service down.
+5. **Admin access must not depend on what it administers**, nor on IAM, except
+   for cloud admins who use the Keystone API itself. Break-glass works with
+   every other service down.
 6. **Separation of duties** between operating, approving, auditing and custody.
 
 ### 7.2 Roles
@@ -33,7 +33,7 @@ parts of this design.
 | **Ceremony officer**        | Run the signed tooling                                                                                                                       | Act without quorum and a witness                                         |
 | **Security officer**        | Approve policy, PKI, Transit, audit and role-model changes; hold the PCR-policy signing approval; review audit; approve emergency operations | Deploy, SSH to hosts, hold shares or operator/admin roles                |
 | **Auditor**                 | Read-only on the external log store and audit configuration                                                                                  | Any write                                                                |
-| **Trust-plane admin**       | Author and apply NixOS/OpenBao/SPIRE changes through CI after approval; incident response                                                    | Approve own changes; change audit config; read secrets or key material   |
+| **Trust-plane admin**       | Author NixOS/OpenBao/SPIRE changes in git, applied after approval; incident response                                                         | Approve own changes; change audit config; read secrets or key material   |
 | **Trust-plane operator**    | Observability, approved runbooks (restart service, drain node), bastion SSH                                                                  | Writes to policy/PKI/Transit; sudo outside the allowlist                 |
 | **Identity operator**       | `storage-operator` management RPCs within rate limits; observability; runbooks                                                               | Read DEK/KEK/signing keys; approve own emergency rotation; change policy |
 | **Identity admin (deploy)** | Author and apply configuration, images and OPA policy through CI after approval                                                              | Approve own changes; touch the log pipeline                              |
@@ -56,17 +56,21 @@ its compensating control (extra review, logging alert) in the change system.
   NixOS configuration (so access changes are reviewed commits). SSH does not
   depend on OpenBao. Root login and passwords disabled.
 - **OpenBao:** per-person **cert auth** with a client certificate self-signed on
-  the card (1 year) and pinned in the roster, key generated in PIV slot 9a (touch
-  and PIN `ALWAYS`, on-card attestation recorded); one entity per person, CN is
-  the person id. The same certificate is the mTLS identity on the optional
+  the card (1 year) and pinned in the roster, key generated in PIV slot 9a
+  (touch and PIN `ALWAYS`, on-card attestation recorded); one entity per person,
+  CN is the person id. The same certificate is the mTLS identity on the optional
   operator listener while OpenBao is sealed (design 12.9); an offline admin CA
-  that signs these certificates instead is the documented next hardening. OIDC against keystone-rs and userpass/TOTP
-  are not used for admin roles. Tokens live <= 1 hour (max 4), are never
-  persisted (token helper off), and are re-issued by fresh certificate login.
+  that signs these certificates instead is the documented next hardening. OIDC
+  against IAM and userpass/TOTP are not used for admin roles. Tokens live <= 1
+  hour (max 4), are never persisted (token helper off), and are re-issued by
+  fresh certificate login.
 - **Policies by role** through groups (`bao-operator-ro`, `bao-admin-transit`,
   `bao-admin-pki`, `bao-admin-auth`, `bao-security-officer`, `bao-auditor`,
   `bao-issue-operator-cert`); nobody holds all; no human policy has `sudo` on
-  `sys/` paths that change trust.
+  `sys/` paths that change trust. _Current state:_ identity groups name entity
+  ids that exist only after a first login, so `lib.mkBaoConfig` attaches
+  policies to the certificate logins, and has `bao-verify`, `bao-operator`,
+  `bao-ci` and `bao-emergency` only.
 - **Service identities** (CI, per-node OpenBao Agent, SPIRE upstream authority):
   cert auth, narrow policies, short-lived tokens, no human-readable credentials.
 - **Joiner/mover/leaver:** access by reviewed commit plus ticket; offboarding
@@ -79,7 +83,7 @@ its compensating control (extra review, logging alert) in the change system.
   stored, put in CI or used for routine work.
 - **Quorum path:** `generate-root` requires U. The intended path is **3 of 5
   custodians** in a Tier 0 ceremony. U can also be obtained from any node's TPM
-  by someone who controls the PCR-policy signing key ([4.2](../building/)),
+  by someone who controls the PCR-policy signing key ([4.2](tier1/openbao.md)),
   which is why that key has the same custody as the escrow. The root token is
   used for one approved task, short TTL, revoked immediately, alerted and
   reviewed within 24 hours.
@@ -92,7 +96,7 @@ its compensating control (extra review, logging alert) in the change system.
   repository by a normal reviewed pull request within 24 hours, and the drift
   job (7.5) stays red until that is done.
 - **Host break-glass** (dual-control retrieval of emergency access) also covers
-  the keystone-rs quorum-bypass path (7.6).
+  the IAM quorum-bypass path (7.6).
 
 ### 7.5 Two-person control and change flow
 
@@ -102,65 +106,45 @@ its compensating control (extra review, logging alert) in the change system.
   including the security officer; human admin policies are denied write there.
   The only exception is the sealed emergency identity (7.4).
   Vault-Enterprise-style control groups are not assumed in OpenBao
-  ([item A6](../assumptions/)). A scheduled job diffs live configuration against
-  the repository and alerts on drift.
-- **Deployment** (colmena) runs from a dedicated CI runner in the Tier 1 admin
-  network: protected `main`, signed commits, two approvals, CI builds and signs
-  the closure; deploy credentials are short-lived and held by the runner. A new
-  closure also needs a **signed PCR 11 policy**: a separate gate performed by
-  the security officer with the signing key in an HSM, never on the runner. A
-  compromised runner can therefore not ship a closure that unseals U.
+  ([item A6](assumptions.md)). A scheduled job diffs live configuration against
+  the repository and alerts on drift. _Current state:_ an operator applies the
+  merged repository with the `ci` login; nothing enforces the approvals, and no
+  job diffs on a schedule. Who may hold that login is undecided.
+- **Deployment:** nodes pull their system configuration and apply it themselves;
+  nothing pushes to them. It comes from protected `main` (signed commits, two
+  approvals), and CI builds and signs the closure. A new closure also needs a
+  **signed PCR 11 policy**: a separate gate performed by the security officer
+  with the signing key in an HSM, never on the CI runner. A compromised runner
+  can therefore not ship a closure that unseals U. _Current state:_ nodes are
+  deployed by push with colmena; the pull mechanism is not designed.
 - **The PCR-policy signing key is equivalent to the escrow quorum**
-  ([4.2](../building/)): a signed policy for a malicious closure releases U on
-  any node. Signing therefore needs the security officer **and** a second
+  ([4.2](tier1/openbao.md)): a signed policy for a malicious closure releases U
+  on any node. Signing therefore needs the security officer **and** a second
   approver present (HSM M-of-N authentication or dual-control access), every
   signature is logged to the external store with the closure hash, and its
   backup lives in the escrow set. Suspected compromise triggers revocation of
-  the key epoch and a rekey of U ([8.3](../resilience/)).
-- **Cross-perimeter requests** (rule [2.2.6](../trust-model/)): new OpenBao
-  roles, SPIRE entries or Transit keys for keystone-rs or the KMS are pull
-  requests against the trust-plane repository, approved by the trust-plane
-  security officer.
-- **SPIRE** registration entries are code, applied by CI; the admin API is on a
-  local socket; manual entries are break-glass and alert.
+  the key epoch and a rekey of U ([8.3](resilience.md)).
+- **Cross-perimeter requests** (rule [2.2.6](trust-model.md)): new OpenBao
+  roles, SPIRE entries or Transit keys for IAM or the KMS are pull requests
+  against the trust-plane repository, approved by the trust-plane security
+  officer.
+- **SPIRE** registration entries are code. The site pulls them from git and
+  applies only commits with two approvals ([14](tier1/spire.md)); CI has no
+  access to SPIRE. The admin API is on a local socket; manual entries are
+  break-glass and alert. _Current state:_ nothing applies declared entries yet.
 
 ### 7.6 Per-area rules
 
-**Tier 0.** Root and shares are used only in scheduled or pre-approved
-ceremonies (annual intermediate signing, transport CA renewal,
-rollover, restore drill, emergency recovery). Each ceremony has a script in the
-repository, an approved ticket, a witness who is not the officer, all required
-custodians, a reproducibly built live ISO hash-verified by two people, an
-air-gapped machine, recorded video and a signed transcript. Media custody is
-logged (tamper-evident bags, two-person safe access, shares at separate
-sites); under the selected Option A′ (design 4.1) the custody unit is each
-share card — cards at separate sites, PINs only in the holder's memory
-(never recorded); Tier 0 custodians (eight proposed; root 5-of-8, transport
-CA 3-of-8, design 12.10) are a **different set of people, with
-different cards, from the Tier 1 operators** (an explicit exception for small
-teams means two physical cards, design 12.5); the card holds the
-wrapped-share objects (PIV) *and* the Tier 0 OpenPGP key that decrypts them, so
-reconstruction needs the quorum of holders present, decrypting on-card with
-their PINs, and every read is hash-attested (object and plaintext share).
-Provisioning generates the OpenPGP decryption key on-card, requires touch on
-it (A18, A23) and sets unique non-default PINs per card (factory defaults are
-unacceptable); a locked-out card counts as a dead card (lockout handling lives
-in the ceremony script) and a refresh
-is a re-share (re-import) ceremony, not a rekey. Shares are verified
-annually; a leaving or demoted custodian
-triggers re-splitting within 30 days. Admin enrolment is a light ceremony with
-two approvals and in-person token provisioning: the card generates its keys and
-self-signs its certificate, which a reviewed roster change pins (design 12.9);
-under the admin-CA hardening the admin CA signs the CSR in a Tier 0 signing
-session with its custodian quorum (design 12.10).
+**Tier 0.** Ceremony, custody and share-card rules:
+[Tier 0 ceremonies](tier0/ceremonies.md).
 
 **Trust plane (Tier 1).** Hosts are immutable NixOS, no standing interactive
 root. `sudo` is allowlisted by role with I/O logging; sessions are recorded
 (`auditd` + `tlog` or equivalent) and shipped off-box. PostgreSQL has named DBA
 accounts with cert auth, superuser only through break-glass, `pgaudit` on DDL
 and role changes. etcd and Patroni use per-person admin certs (the roster's
-pinned operator certificates, or admin-CA certificates under that hardening),
-no shared root credentials.
+pinned operator certificates, or admin-CA certificates under that hardening), no
+shared root credentials.
 
 #### Identity perimeter
 
@@ -205,7 +189,7 @@ no shared root credentials.
 - _Releases:_ built by CI from a tagged commit with `cargo-deny` and `cargo-vet`
   passing, SBOM produced, artifacts and images signed, promotion needs two
   approvals, the deployed digest is audited, rollback uses the prior signed
-  release. Key-handling changes also update the keystone-rs crypto inventory.
+  release. Key-handling changes also update the IAM crypto inventory.
 
 **KMS perimeter.** Same pattern with its own operator/deployer roles, its own
 admin certificates, its own audit stream; destructive key operations are
@@ -227,13 +211,12 @@ recovery material escrowed separately from the root's.
 - **Services:** SPIRE server and registration changes, `pgaudit`, Patroni and
   etcd authentication and membership events, CI/deploy logs, ceremony
   transcripts.
-- **keystone-rs:** CADF events: authentication, role and mapping changes, admin
-  actions, revocations, management RPCs and dual-control events (both
-  identities), quarantine, emergency rotation, local-store reconciliation,
-  signing-key rotations. Legacy SQL DDL and role audit.
-- Streams are separate per perimeter; OpenBao entries for keystone-rs roles
-  (Transit calls) live in the trust-plane stream and are correlated by request
-  id.
+- **IAM:** CADF events: authentication, role and mapping changes, admin actions,
+  revocations, management RPCs and dual-control events (both identities),
+  quarantine, emergency rotation, local-store reconciliation, signing-key
+  rotations. Legacy SQL DDL and role audit.
+- Streams are separate per perimeter; OpenBao entries for IAM roles (Transit
+  calls) live in the trust-plane stream and are correlated by request id.
 
 **Transport and storage:** forwarders write to an **append-only, write-once
 store** in a separate admin domain; Tier 1 and Tier 2 admins cannot delete or
@@ -248,7 +231,7 @@ location. Retention 1 year online, 7 years archived (adjust to compliance).
   from an unexpected token or address; seal/unseal events, TPM unseal or PCR
   failures, Raft peer changes; audit device added/removed/failing; policy,
   auth-method or mount changes not made by CI; drift; Transit key deletion or
-  config change outside schedule; SPIRE entries created outside CI; new SSH
+  config change outside schedule; SPIRE entries not declared in git; new SSH
   login or sudo outside the allowlist; PostgreSQL/etcd role changes.
 - Identity: emergency rotation, emergency-store write, quarantine or
   `ClearQuarantine`, DEK rotation outside schedule; management RPC from an

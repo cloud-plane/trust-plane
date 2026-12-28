@@ -49,7 +49,7 @@ impl CaKey {
         if scalar.len() != SCALAR_LEN {
             return Err(KeyError::Scalar);
         }
-        let der = Secret::new(ec_private_key_der(scalar));
+        let der = ec_private_key_der(scalar);
         let pair =
             EcdsaKeyPair::from_private_key_der(&ECDSA_P384_SHA384_ASN1_SIGNING, der.expose())
                 .map_err(|_| KeyError::Scalar)?;
@@ -84,55 +84,20 @@ impl CaKey {
 
 /// RFC 5915 `ECPrivateKey` with the scalar and the curve, no public key (it is
 /// derived): `SEQUENCE { INTEGER 1, OCTET STRING scalar, [0] OID }`.
-fn ec_private_key_der(scalar: &[u8]) -> Vec<u8> {
-    let mut body = vec![0x02, 0x01, 0x01, 0x04, scalar.len() as u8];
-    body.extend_from_slice(scalar);
-    body.extend_from_slice(&[0xa0, SECP384R1_OID.len() as u8]);
-    body.extend_from_slice(&SECP384R1_OID);
-    let mut der = vec![0x30, body.len() as u8];
-    der.extend_from_slice(&body);
-    der
+///
+/// The buffer holds the CA private key, so it is allocated once at its final
+/// size (a growing `Vec` would leave copies in freed memory) and is wiped on
+/// drop as a [`Secret`].
+fn ec_private_key_der(scalar: &[u8]) -> Secret {
+    // INTEGER 1 (3), OCTET STRING header (2), [0] header (2)
+    let body = 3 + 2 + scalar.len() + 2 + SECP384R1_OID.len();
+    let mut der = Vec::with_capacity(2 + body);
+    der.extend_from_slice(&[0x30, body as u8, 0x02, 0x01, 0x01, 0x04, scalar.len() as u8]);
+    der.extend_from_slice(scalar);
+    der.extend_from_slice(&[0xa0, SECP384R1_OID.len() as u8]);
+    der.extend_from_slice(&SECP384R1_OID);
+    Secret::new(der)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use aws_lc_rs::signature::{ECDSA_P384_SHA384_ASN1, UnparsedPublicKey};
-
-    #[test]
-    fn a_scalar_round_trips_to_the_same_public_key() {
-        let k = CaKey::generate().unwrap();
-        let s = k.scalar().unwrap();
-        assert_eq!(s.len(), SCALAR_LEN);
-        let again = CaKey::from_scalar(s.expose()).unwrap();
-        assert_eq!(k.public_point(), again.public_point());
-        assert_eq!(k.public_point().len(), 97);
-    }
-
-    #[test]
-    fn a_rebuilt_key_signs_what_the_original_verifies() {
-        let k = CaKey::generate().unwrap();
-        let s = k.scalar().unwrap();
-        let rebuilt = CaKey::from_scalar(s.expose()).unwrap();
-        let sig = rebuilt.sign(b"tbs").unwrap();
-        UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, k.public_point())
-            .verify(b"tbs", &sig)
-            .unwrap();
-        assert!(
-            UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, k.public_point())
-                .verify(b"other", &sig)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn bad_scalars_are_rejected() {
-        assert_eq!(CaKey::from_scalar(&[1; 47]).err(), Some(KeyError::Scalar));
-        assert_eq!(CaKey::from_scalar(&[0; 48]).err(), Some(KeyError::Scalar));
-        // larger than the group order
-        assert_eq!(
-            CaKey::from_scalar(&[0xff; 48]).err(),
-            Some(KeyError::Scalar)
-        );
-    }
-}
+mod tests;

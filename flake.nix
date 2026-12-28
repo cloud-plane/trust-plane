@@ -58,6 +58,9 @@
         trust-common = ./modules/trust-common.nix;
         tpm-unseal = ./modules/tpm-unseal.nix;
         openbao-root = ./modules/openbao-root.nix;
+        node-certs = ./modules/node-certs.nix;
+        disk-encryption = ./modules/disk-encryption.nix;
+        node-tls = ./modules/node-tls.nix;
         spire-db = ./modules/spire-db.nix;
         spire = ./modules/spire.nix;
         admin-access = ./modules/admin-access.nix;
@@ -72,6 +75,8 @@
       lib.mkOperatorTrust = import ./lib/mkOperatorTrust.nix { inherit lib; };
       # `lib.mkInventory { pkgs, fleet, ... }`: the Tier 1 roster derived from the fleet.
       lib.mkInventory = import ./lib/mkInventory.nix { inherit lib; };
+      # `lib.mkBaoConfig { pkgs, fleet, ... }`: what the root OpenBao must hold.
+      lib.mkBaoConfig = import ./lib/mkBaoConfig.nix { inherit lib; };
 
       templates.fleet = {
         path = ./templates/fleet;
@@ -92,6 +97,28 @@
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           # Interactive VM playground (not a check): see tests/playground.nix.
           playground = (import ./tests/playground.nix { inherit self lib pkgs; }).driverInteractive;
+          # Test and lab only: a file as a smartcard, behind vpcd.
+          virtual-card = pkgs.callPackage ./pkgs/virtual-card { };
+          # What `lab/card` provisions a virtual card with.
+          lab-card-python = pkgs.python3.withPackages (p: [
+            p.pyscard
+            p.cryptography
+          ]);
+          # The lab's offline ceremony machine: see docs/development/lab/ceremony.md.
+          lab-ceremony =
+            (nixpkgs.lib.nixosSystem {
+              modules = [
+                "${nixpkgs}/nixos/modules/virtualisation/qemu-vm.nix"
+                ./lab/ceremony
+                {
+                  nixpkgs.hostPlatform = "x86_64-linux";
+                  networking.hostName = "ceremony";
+                  system.stateVersion = "26.11";
+                  virtualisation.graphics = false;
+                  virtualisation.qemu.networkingOptions = lib.mkForce [ "-nic none" ];
+                }
+              ];
+            }).config.system.build.vm;
         }
       );
 
