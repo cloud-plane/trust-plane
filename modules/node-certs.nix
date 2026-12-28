@@ -86,6 +86,11 @@ let
         [ $(((end - $(date +%s)) * 100)) -ge $(((end - start) * percent)) ]
       }
 
+      # Sets `due` if renew_one would request this certificate.
+      check_due() {
+        fresh "$1" || due=1
+      }
+
       renew_one() {
         local name=$1 cn=$2 role=$3 hook=$4 mount=$5
         if fresh "$name"; then
@@ -122,6 +127,11 @@ let
       ${certCalls "restore_one"}
           ;;
         renew)
+          # No login unless something is due: with OpenBao sealed, the run
+          # after a boot would otherwise fail with nothing to do.
+          due=0
+      ${certCalls "check_due"}
+          [ "$due" -eq 1 ] || exit 0
           export BAO_ADDR=${lib.escapeShellArg cfg.address}
           export BAO_CACERT=${lib.escapeShellArg cfg.caCertPath}
           export BAO_CLIENT_CERT=${lib.escapeShellArg cfg.clientCertPath}

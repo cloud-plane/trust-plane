@@ -155,7 +155,9 @@ cluster must come back while OpenBao is down. Each node generates the key, has
 `pki-etcd` or `pki-db` sign the request, and stores the key sealed to its TPM (PCR 7). It
 is unsealed to tmpfs at boot without calling OpenBao, and a timer renews it, so
 an outage of up to a third of the TTL (about two days) is survived, reboots
-included. The keys cannot stay inside the TPM: etcd reads them as files.
+included. The timer logs in to OpenBao only when a certificate is due, so a
+sealed OpenBao is no failure until then; a login that no longer works shows at
+the same point. The keys cannot stay inside the TPM: etcd reads them as files.
 
 ### 4.5 Day-0 provisioning ceremony
 

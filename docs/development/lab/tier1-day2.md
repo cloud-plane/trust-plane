@@ -48,15 +48,14 @@ login alice | trust_ops cluster status
 `accepted: unsealed`; within a minute the node is a `standby` `voter`. The disk
 opened by itself during that boot, because the TPM knows the boot chain.
 
-| You see                                   | Cause                                     | Do                                                      |
-| ----------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
-| No answer from the node                   | Still booting, or waiting at the disk.    | `virsh -c qemu:///system console trust-lab-node-03`     |
-| `accepted: unsealed` at the first share   | The node was not sealed.                  | Check that the reboot or restart happened.              |
-| `sudo: a password is required`            | The admin key is not in the agent.        | `ssh-add`.                                              |
-| `verify`: failed `trust-certs-renew`      | It ran at boot, while OpenBao was sealed. | On the node: `sudo systemctl start trust-certs-renew`.  |
-| `progress` returns to `0/2`               | OpenBao restarted between shares.         | Submit both again.                                      |
-| The same operator twice does not advance  | A share counts once.                      | Another operator.                                       |
-| `sealed=false`, `cluster status` `absent` | It has not rejoined yet.                  | Wait, then look at `journalctl -u openbao` on the node. |
+| You see                                   | Cause                                   | Do                                                       |
+| ----------------------------------------- | --------------------------------------- | -------------------------------------------------------- |
+| No answer from the node                   | Still booting, or waiting at the disk.  | `virsh -c qemu:///system console trust-lab-node-03`      |
+| `accepted: unsealed` at the first share   | The node was not sealed.                | Check that the reboot or restart happened.               |
+| `sudo: a password is required`            | The admin key is not in the agent.      | `ssh-add`.                                               |
+| `progress` returns to `0/2`               | OpenBao restarted between shares.       | Submit both again.                                       |
+| The same operator twice does not advance  | A share counts once.                    | Another operator.                                        |
+| `sealed=false`, `cluster status` `absent` | It has not rejoined yet.                | Wait, then look at `journalctl -u openbao` on the node.  |
 
 ## Change the OpenBao configuration
 

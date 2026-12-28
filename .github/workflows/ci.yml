@@ -73,6 +73,14 @@ jobs:
           nix build .#checks.x86_64-linux.bao-pgp-key-types
       - name: Build tier1-anchors (which CA each Tier 1 verifier trusts)
         run: nix build .#checks.x86_64-linux.tier1-anchors
+      - name: Build the module and roster checks
+        # What `lib.mkBaoConfig`, `lib.mkInventory`, `lib.mkOperatorTrust` and
+        # the operator-listener option render -- no VM.
+        run: |
+          nix build .#checks.x86_64-linux.bao-config
+          nix build .#checks.x86_64-linux.inventory
+          nix build .#checks.x86_64-linux.operator-trust
+          nix build .#checks.x86_64-linux.openbao-operator-option
       - name: Build trust-ops-e2e (CLI against a real OpenBao)
         run: nix build .#checks.x86_64-linux.trust-ops-e2e
       - name: Build trust-ops (cargo test runs in the check phase)
@@ -146,7 +154,7 @@ jobs:
       # test driver from a clean slate.
       - name: Build and run the VM tests (retry once on transient stall)
         run: |
-          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db spire-federation tier1-cluster disk-encryption node-tls piv-vpcd lab-ceremony lab-card card-unseal; do
+          for check in tpm-seal admin-access bao-cluster secure-boot spire spire-db spire-federation tier1-cluster disk-encryption node-tls manual-unseal piv-vpcd lab-ceremony lab-card card-unseal; do
             drv=".#checks.x86_64-linux.${check}"
             ok=0
             for attempt in 1 2; do

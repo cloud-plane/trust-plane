@@ -220,11 +220,12 @@ pkgs.testers.runNixOSTest {
 
       def served(node, port, extra="", name="db"):
           # s_client exits non-zero when the server drops the session early;
-          # only the certificate it showed matters here.
+          # only the certificate it showed matters here. Empty while the listener
+          # restarts for a reload, so that callers can retry.
           return node.succeed(
               f"(openssl s_client -connect {node.name}:{port} {extra} -cert /run/certs/{name}.pem"
               f" -cert_chain /run/certs/{name}.pem -key /run/certs/{name}.key"
-              " </dev/null 2>/dev/null || true) | openssl x509 -noout -serial"
+              " </dev/null 2>/dev/null || true) | openssl x509 -noout -serial 2>/dev/null || true"
           ).strip()
 
       def pid(node, unit):
@@ -479,6 +480,9 @@ pkgs.testers.runNixOSTest {
           for n, s in zip(members, serials):
               n.wait_until_succeeds(HEALTHY, timeout=600)
               assert serial(n) == s
+              # Nothing is due, so renewal has no reason to call OpenBao and
+              # must not leave a failed unit behind (design 4.4).
+              n.succeed("timeout 300 systemctl start trust-certs-renew")
           assert "spiffe://${domain}/during" in entries(node2)
           entry(node3, "offline")
 

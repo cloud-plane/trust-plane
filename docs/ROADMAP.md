@@ -74,9 +74,6 @@
   `colmena` exists.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
-  `renew` logs in to OpenBao even when nothing is due, so with manual unseal the
-  run 30 seconds after a boot finds it sealed and leaves a failed unit until the
-  next hourly run.
 - The Tier 1 profile's two audit devices are both files on the same node
   (design 7.7); shipping one off the host is left to the site.
 - The `pki-operators` intermediate has no signing profile.
@@ -197,7 +194,7 @@
   the keys of virtual cards, each share decrypted on its card and submitted to
   a real OpenBao, and again after a restart). No real device.
 - `manual-unseal`: passes (one VM — model D with raw shares: sealed boot,
-  threshold, re-unseal in place). CI does not build it.
+  threshold, re-unseal in place).
 - `bao-pgp-key-types`: passes (host-side, no VM — wrapped init to RSA-4096,
   Curve25519 and NIST P-384 recipients).
 - `bao-init-pgp`: passes (fast host-side script check, no VM — wrapped init
