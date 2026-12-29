@@ -16,10 +16,11 @@ and the fleet builder.
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `nixosModules.default`     | The `trust.*` option set (all six modules). Enables nothing by itself                                                                        |
 | `nixosModules.<component>` | Each module on its own (`tpm-unseal`, `openbao-root`, `spire-db`, `spire`, `admin-access`, `trust-common`)                                   |
+| `nixosModules.disk-layout` | `trust.diskLayout`, with `disko`: [installing a node](#installing-a-node)                                                                    |
 | `nixosModules.tier1`       | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
 | `lib.mkFleet`              | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                           |
 | `lib.mkInventory`          | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                             |
-| `lib.mkBaoConfig`          | [What the root OpenBao must hold](openbao-bootstrap.md#the-declared-configuration)                                                          |
+| `lib.mkBaoConfig`          | [What the root OpenBao must hold](openbao-bootstrap.md#the-declared-configuration)                                                           |
 | `templates.fleet`          | A skeleton downstream flake                                                                                                                  |
 
 `nixosModules.tier1` sets no site data. It does not declare administrators or
@@ -37,11 +38,11 @@ git init && git add -A
 
 The template contains:
 
-| File                  | What you edit                                                            |
-| --------------------- | ------------------------------------------------------------------------ |
-| `flake.nix`           | The node list: name, management `address`, per-node `modules`            |
-| `site.nix`            | Administrators (`role`, FIDO2 `sshKeys`), `bastionSources`, deploy key   |
-| `hardware/<node>.nix` | Each machine's `nixos-generate-config` output (replace the placeholders) |
+| File                  | What you edit                                                                |
+| --------------------- | ---------------------------------------------------------------------------- |
+| `flake.nix`           | The node list: name, management `address`, per-node `modules`                |
+| `site.nix`            | Administrators (`role`, FIDO2 `sshKeys`), `bastionSources`, deploy key       |
+| `hardware/<node>.nix` | Each machine's `nixos-generate-config --no-filesystems` output, and its disk |
 
 Then, as in this repository:
 
@@ -68,10 +69,11 @@ trust-plane.lib.mkFleet {
 ```
 
 It returns `{ names, nixosConfigurations, colmena }`. Per node it merges the
-module bundle, lanzaboote, the tier1 profile, the generated per-node settings
-(`networking.hostName`, `trust.tier1Nodes`, `trust.openbaoRoot.joinPeers`,
-`trust.spireDb.nodes` from the addresses), then your `extraModules`, then that
-node's `modules`. Feed `colmena` to `colmena.lib.makeHive` in your flake.
+module bundle, lanzaboote, the disk layout, the tier1 profile, the generated
+per-node settings (`networking.hostName`, `trust.tier1Nodes`,
+`trust.openbaoRoot.joinPeers`, `trust.spireDb.nodes` from the addresses), then
+your `extraModules`, then that node's `modules`. Feed `colmena` to
+`colmena.lib.makeHive` in your flake.
 
 Rules of thumb:
 
@@ -88,33 +90,63 @@ Rules of thumb:
 ## Installing a node
 
 A tier1 node has an encrypted root (`trust.diskEncryption`). The installer
-creates it; there is no in-place conversion. The [dev lab](lab/index.md) runs
-these steps on virtual machines, with a key file in place of the passphrase
-prompt and a prebuilt system; real hardware has not been tried.
+creates it; there is no in-place conversion. The partitions are described once,
+by `trust.diskLayout` ([disko](https://github.com/nix-community/disko)): an ESP
+and a LUKS2 root on the disk you name. The node takes its mounts from it, so its
+hardware configuration lists no filesystem.
 
-From the NixOS installer, with the firmware's Secure Boot key store empty:
-
-```bash
-# Partitions: an ESP labelled ESP, and the rest with partition label trust-root.
-cryptsetup luksFormat /dev/disk/by-partlabel/trust-root   # recovery passphrase: escrow it
-cryptsetup open /dev/disk/by-partlabel/trust-root cryptroot
-mkfs.ext4 /dev/mapper/cryptroot
-mount /dev/mapper/cryptroot /mnt
-mkdir -p /mnt/boot && mount /dev/disk/by-label/ESP /mnt/boot
-# Create the signing key on the encrypted disk, never outside it.
-mkdir -p /mnt/var/lib/sbctl /var/lib/sbctl
-mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
-sbctl create-keys
-nixos-install --flake .#trust-node-01
+```nix
+trust.diskLayout = {
+  enable = true;
+  disk = "/dev/disk/by-id/nvme-eui.0000000000000000"; # everything on it is destroyed
+};
 ```
 
-The node's hardware configuration mounts `/` from `/dev/mapper/cryptroot`.
+[nixos-anywhere](https://github.com/nix-community/nixos-anywhere) (in this
+repository's `nix develop`) writes the layout and installs the system over SSH.
+Boot the NixOS installer with the firmware's Secure Boot key store empty, and
+add your SSH key for `root`. Read the installer's host key fingerprint on its
+console (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and compare it when
+`ssh` asks:
 
-Then enrol the keys in the firmware, turn Secure Boot on, and boot. The first
-boot asks for the recovery passphrase on the console. Run `trust-disk enroll` as
-root and reboot: from then on the TPM unlocks the disk. After a change of the
-Secure Boot keys, boot with the passphrase and run `trust-disk enroll` again
+```bash
+n=trust-node-01
+host=root@10.0.0.11
+
+# The recovery passphrase, one per node: escrow it first.
+ssh -t "$host" 'umask 077; read -rsp "passphrase: " p; printf %s "$p" > /run/recovery'
+
+nixos-anywhere --phases disko,install --flake ".#$n" "$host"
+```
+
+`nixos-anywhere` does not check the host key, whatever `--ssh-option` says. So
+do not give it the passphrase (`--disk-encryption-keys`): send it over your own
+`ssh`, as above. The layout makes the Secure Boot signing key on the encrypted
+root before the install, so the key never leaves the node.
+
+A shorter form lets `nixos-anywhere` carry the passphrase, in one command:
+
+```bash
+nixos-anywhere --phases disko,install \
+  --disk-encryption-keys /run/recovery <(pass trust/$n/recovery) \
+  --flake ".#$n" "$host"
+```
+
+The passphrase then goes to whatever answers at that address. Use it only where
+nobody else can: a direct cable or an isolated provisioning network.
+
+The partitions and the LUKS volume it makes, and how to open them again, are in
+[opening a node's disk](node-operations.md#opening-a-nodes-disk). Then enrol the
+keys in the firmware (`sbctl enroll-keys` on the installer, with
+`/mnt/var/lib/sbctl` bound to `/var/lib/sbctl`), turn Secure Boot on, and boot.
+The first boot asks for the recovery passphrase on the console. Run
+`trust-disk enroll` as root and reboot: from then on the TPM unlocks the disk.
+After a change of the Secure Boot keys, boot with the passphrase and run
+`trust-disk enroll` again
 ([Secure Boot key rotation](node-operations.md#secure-boot-key-rotation)).
+
+The [dev lab](lab/index.md) runs these steps on virtual machines, by script or
+by hand; real hardware has not been tried.
 
 ## Transport certificates
 
@@ -131,8 +163,7 @@ trust-tls csr client > client.csr       # ticket: profile node, SAN = node name
 ```
 
 Sign both requests (`ca sign --ca transport --site <site>`, subject = node
-name), carry the
-`chain.pem` of each back and install it:
+name), carry the `chain.pem` of each back and install it:
 
 ```bash
 trust-tls install server < server.chain.pem

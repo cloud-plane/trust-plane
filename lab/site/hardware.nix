@@ -11,14 +11,10 @@
     "console=tty0"
     "console=ttyS0,115200"
   ];
-  fileSystems."/" = {
-    device = "/dev/mapper/cryptroot";
-    fsType = "ext4";
-  };
-  fileSystems."/boot" = {
-    device = "/dev/disk/by-label/ESP";
-    fsType = "vfat";
-    options = [ "umask=077" ];
+  # Partitions and mounts come from the layout `nixos-anywhere` writes.
+  trust.diskLayout = {
+    enable = true;
+    disk = "/dev/vda";
   };
   nixpkgs.hostPlatform = "x86_64-linux";
 }

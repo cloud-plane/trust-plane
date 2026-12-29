@@ -8,9 +8,9 @@ Three machines from nothing to an installed, locked-down system: encrypted root,
 Secure Boot with your own keys, a disk that opens only for the known boot chain.
 Production procedure: [installing a node](../consuming.md#installing-a-node).
 
-The script commands take node names to work on a subset. By hand, do one node
-through all steps, then the others. Git-track new files before building, or Nix
-will not see them.
+Installing is one `nixos-anywhere` command. The two steps after it have two ways
+that do the same work: one script command, or the commands typed by hand.
+Git-track new files before building, or Nix will not see them.
 
 ## Create the machines
 
@@ -29,14 +29,66 @@ version and boot order, boot the NixOS installer.
 
 Now set up the shell ([`. lab/env.sh`](index.md#by-hand-or-by-script)).
 
-## Install
+## One node by hand, the rest by script
 
-Script: `lab/trust-lab install`
+The choice is per node and per step. The script commands of the three steps
+below take node names, and without names they work on all three nodes. A good
+first run does `trust-node-01` by hand through all three steps, then the other
+two by script:
+
+```bash
+lab/trust-lab install    trust-node-02 trust-node-03
+lab/trust-lab secureboot trust-node-02 trust-node-03
+lab/trust-lab enroll     trust-node-02 trust-node-03
+```
+
+Name the nodes: without names, `install` and `secureboot` stop at a node that no
+longer runs the installer. `lab/trust-lab status` shows which nodes still do.
+
+The commands typed by hand below are written for `trust-node-01`. To repeat them
+on another node, replace:
+
+| In the text                 | `trust-node-02`          | `trust-node-03`          |
+| --------------------------- | ------------------------ | ------------------------ |
+| `trust-node-01`             | `trust-node-02`          | `trust-node-03`          |
+| `192.168.122.11`            | `192.168.122.12`         | `192.168.122.13`         |
+| `recovery.trust-node-01`    | `recovery.trust-node-02` | `recovery.trust-node-03` |
+| `trust-lab-node-01` (virsh) | `trust-lab-node-02`      | `trust-lab-node-03`      |
+
+The cluster needs all three nodes through all three steps before it is
+[initialised](tier1-init.md).
+
+## Install
 
 **Purpose.** Put the system on a disk that is useless without the key, and make
 the Secure Boot signing key on that disk, so it never exists outside it.
 
-Installer (`installer trust-node-01`). Partition, encrypt, mount:
+The command is the one production runs
+([installing a node](../consuming.md#installing-a-node)). The node is still
+running the installer. First the recovery passphrase, then `nixos-anywhere`:
+
+```bash
+n=trust-node-01
+installer $n 'umask 077; cat > /run/recovery' < $state/recovery.$n
+
+nixos-anywhere --phases disko,install -i $state/automation \
+  --flake "$flake#$n" root@192.168.122.11
+rm -f $state/known_hosts.$n    # the installed system has a new host key
+```
+
+The address is `.11`, `.12` or `.13` for nodes 01 to 03. `lab/trust-lab install`
+runs the same for several nodes, and prints it.
+
+In production generate one passphrase per node and put it in escrow first; it is
+the only way in when the TPM refuses. `nixos-anywhere` does not check the host
+key, so the passphrase goes over `ssh`, not through it.
+
+### What the layout does
+
+`nixos-anywhere` runs the script that `disko` generates from
+`modules/disk-layout.nix`. These are the same steps by hand. Read them to
+understand the disk; do not run them after the command above, as they destroy
+it.
 
 ```bash
 sgdisk --zap-all /dev/vda
@@ -44,13 +96,6 @@ sgdisk -n 1:0:+1G -t 1:ef00 -c 1:ESP -n 2:0:0 -t 2:8309 -c 2:trust-root /dev/vda
 udevadm settle
 mkfs.vfat -F 32 -n ESP /dev/disk/by-partlabel/ESP
 cryptsetup luksFormat --type luks2 /dev/disk/by-partlabel/trust-root
-```
-
-It asks for `YES` and then the recovery passphrase: paste the content of
-`~/trust-lab/state/recovery.trust-node-01`. In production generate one per node
-and put it in escrow first; it is the only way in when the TPM refuses.
-
-```bash
 cryptsetup open /dev/disk/by-partlabel/trust-root cryptroot
 mkfs.ext4 -L nixos /dev/mapper/cryptroot
 mount /dev/mapper/cryptroot /mnt
@@ -60,23 +105,13 @@ mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
 sbctl create-keys
 ```
 
-Operator. Build the system and copy it onto the mounted disk:
-
-```bash
-n=trust-node-01
-system=$(nix build --no-link --print-out-paths --no-write-lock-file \
-  "$flake#nixosConfigurations.$n.config.system.build.toplevel")
-NIX_SSHOPTS="-i $state/automation -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no" \
-  nix copy --no-check-sigs --to "ssh://root@192.168.122.11?remote-store=local%3Froot%3D%2Fmnt" $system
-installer $n nixos-install --root /mnt --system $system --no-root-passwd --no-channel-copy
-rm -f $state/known_hosts.$n    # the installed system has a new host key
-```
-
-The address is `.11`, `.12` or `.13` for nodes 01 to 03.
+To get back into a disk that will not boot:
+[opening a node's disk](../node-operations.md#opening-a-nodes-disk).
 
 ## Secure Boot
 
-Script: `lab/trust-lab secureboot`
+**One of two ways:** run `lab/trust-lab secureboot`, **or** type the commands
+below.
 
 **Purpose.** Tell the firmware to start only what your key signed.
 
@@ -86,7 +121,7 @@ Operator, in a second terminal, watch the console:
 virsh -c qemu:///system console trust-lab-node-01
 ```
 
-Installer:
+Installer (`installer trust-node-01` again):
 
 ```bash
 sbctl enroll-keys --yes-this-might-brick-my-machine
@@ -105,7 +140,7 @@ be unable to initialise its hardware.
 
 ## Enrol the disk in the TPM
 
-Script: `lab/trust-lab enroll`
+**One of two ways:** run `lab/trust-lab enroll`, **or** type the commands below.
 
 **Purpose.** Let the node boot unattended, but only through this boot chain.
 

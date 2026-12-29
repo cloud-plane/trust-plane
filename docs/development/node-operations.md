@@ -94,6 +94,27 @@ before starting. One node at a time, as root:
    systemctl restart etcd patroni spire-server
    ```
 
+## Opening a node's disk
+
+`trust.diskLayout` puts two partitions on the disk: an ESP with partition label
+`ESP`, and a LUKS2 volume with partition label `trust-root`, which holds the
+ext4 root. The TPM unlocks it for the installed boot chain only. From anywhere
+else, such as the NixOS installer, the recovery passphrase does:
+
+```bash
+cryptsetup open /dev/disk/by-partlabel/trust-root cryptroot   # asks for the passphrase
+mount /dev/mapper/cryptroot /mnt
+mount -o umask=077 /dev/disk/by-partlabel/ESP /mnt/boot
+nixos-enter --root /mnt          # a shell in the installed system
+# when done
+umount -R /mnt
+cryptsetup close cryptroot
+```
+
+`cryptsetup luksDump /dev/disk/by-partlabel/trust-root` lists the key slots: the
+passphrase, and the TPM once `trust-disk enroll` has run. Without the passphrase
+and without the TPM the data is lost: replace the node.
+
 ## Replacing a node
 
 For a node whose hardware is lost. The other two must be unsealed.

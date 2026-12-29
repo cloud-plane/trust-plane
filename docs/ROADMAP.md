@@ -154,6 +154,8 @@
   boot, nothing readable on the raw disk, no unseal from the running system,
   refusal in another boot state, re-enrolment, refusal after a substituted
   root).
+- `disk-layout`: passes (KVM; 4 subtests: partitions, mounts for the install,
+  Secure Boot keys on the encrypted root, passphrase).
 - `node-tls`: passes (KVM; 6 subtests: keys made on the node, no certificate
   before the trust anchor, refusal of another CA, name or key, no silent change
   of the anchor, installation, key permissions).

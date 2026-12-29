@@ -40,6 +40,7 @@ let
     [
       self.nixosModules.default
       inputs.lanzaboote.nixosModules.lanzaboote
+      self.nixosModules.disk-layout
     ]
     ++ lib.optional includeTier1Profile self.nixosModules.tier1
     ++ [

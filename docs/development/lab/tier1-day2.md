@@ -5,8 +5,7 @@ weight: 4
 ---
 
 What an operator does to a running cluster. Production procedures:
-[node operations](../node-operations.md). Start each shell with `. lab/env.sh`
-and `ssh-add`.
+[node operations](../node-operations.md). Start each shell with `. lab/env.sh`.
 
 ## Check the cluster
 
@@ -21,18 +20,19 @@ login alice | trust_ops bao verify      # is OpenBao's content still as declared
 Expected: three rows with `sealed no`, one `leader`, all `voter`;
 `autopilot: healthy, tolerates 1 failure(s)`; two audit devices; `exit 0`.
 
-| Exit | Means                                       | Do                                               |
-| ---- | ------------------------------------------- | ------------------------------------------------ |
-| 0    | Healthy.                                    | Carry on.                                        |
-| 2    | `PROBLEM` lines say what is wrong.          | Fix that before touching another node.           |
-| 1    | It could not check (no leader, no network). | See [two nodes down](drills.md#two-nodes-down).  |
+| Exit | Means                                       | Do                                              |
+| ---- | ------------------------------------------- | ----------------------------------------------- |
+| 0    | Healthy.                                    | Carry on.                                       |
+| 2    | `PROBLEM` lines say what is wrong.          | Fix that before touching another node.          |
+| 1    | It could not check (no leader, no network). | See [two nodes down](drills.md#two-nodes-down). |
 
 ## Unseal after a restart
 
-Script: `lab/trust-lab unseal trust-node-03`
+**One of two ways:** run `lab/trust-lab unseal trust-node-03`, **or** type the
+commands below.
 
-**Purpose.** A restarted OpenBao holds its data but not the key to it. Two of the
-three operators must each give their share
+**Purpose.** A restarted OpenBao holds its data but not the key to it. Two of
+the three operators must each give their share
 ([why it is manual](../operator-unseal.md)).
 
 ```bash
@@ -48,14 +48,14 @@ login alice | trust_ops cluster status
 `accepted: unsealed`; within a minute the node is a `standby` `voter`. The disk
 opened by itself during that boot, because the TPM knows the boot chain.
 
-| You see                                   | Cause                                   | Do                                                       |
-| ----------------------------------------- | --------------------------------------- | -------------------------------------------------------- |
-| No answer from the node                   | Still booting, or waiting at the disk.  | `virsh -c qemu:///system console trust-lab-node-03`      |
-| `accepted: unsealed` at the first share   | The node was not sealed.                | Check that the reboot or restart happened.               |
-| `sudo: a password is required`            | The admin key is not in the agent.      | `ssh-add`.                                               |
-| `progress` returns to `0/2`               | OpenBao restarted between shares.       | Submit both again.                                       |
-| The same operator twice does not advance  | A share counts once.                    | Another operator.                                        |
-| `sealed=false`, `cluster status` `absent` | It has not rejoined yet.                | Wait, then look at `journalctl -u openbao` on the node.  |
+| You see                                   | Cause                                     | Do                                                      |
+| ----------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| No answer from the node                   | Still booting, or waiting at the disk.    | `virsh -c qemu:///system console trust-lab-node-03`     |
+| `accepted: unsealed` at the first share   | The node was not sealed.                  | Check that the reboot or restart happened.              |
+| `sudo: a password is required`            | A plain `ssh`, without the admin's agent. | `lab/trust-lab ssh` or `on`.                            |
+| `progress` returns to `0/2`               | OpenBao restarted between shares.         | Submit both again.                                      |
+| The same operator twice does not advance  | A share counts once.                      | Another operator.                                       |
+| `sealed=false`, `cluster status` `absent` | It has not rejoined yet.                  | Wait, then look at `journalctl -u openbao` on the node. |
 
 ## Change the OpenBao configuration
 
@@ -92,10 +92,10 @@ The lab's site adds to the baseline in `$state/site/bao.nix`.
    login alice | trust_ops bao verify --config-sha256 $pin   # exit 0
    ```
 
-To remove something, delete it from `bao.nix` and repeat: `verify` reports it
-as `unknown`, and `apply` deletes it only when named, here with
-`--prune sys/policies/acl/site-seal`. Mounts, auth methods and audit devices
-are not pruned. A node's OpenBao server settings (listeners, audit devices) are
+To remove something, delete it from `bao.nix` and repeat: `verify` reports it as
+`unknown`, and `apply` deletes it only when named, here with
+`--prune sys/policies/acl/site-seal`. Mounts, auth methods and audit devices are
+not pruned. A node's OpenBao server settings (listeners, audit devices) are
 NixOS configuration instead: [deploy](#deploy-a-change) them.
 
 ## Deploy a change
@@ -112,14 +112,15 @@ a time, followers first, unsealing each before the next.
 
 ## Reboot and upgrade
 
-Script: `lab/trust-lab reboot`
+**One of two ways:** run `lab/trust-lab reboot`, **or** type the commands below.
 
-One node at a time: check the cluster (exit 0), reboot, unseal, check again. Only
-then the next. To upgrade, `deploy` first. Followers first, the leader last.
+One node at a time: check the cluster (exit 0), reboot, unseal, check again.
+Only then the next. To upgrade, `deploy` first. Followers first, the leader
+last.
 
 ## Certificate renewal
 
-Script: `lab/trust-lab renew`
+**One of two ways:** run `lab/trust-lab renew`, **or** type the commands below.
 
 Node certificates come from OpenBao and are renewed in place; etcd and Patroni
 keep running:
@@ -129,13 +130,14 @@ on trust-node-01 sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew
 ```
 
 Transport certificates are yearly and offline: repeat
-[the signing](tier1-init.md#transport-certificates) from `csr` to `install`, then
-restart OpenBao, unseal, and restart `spire-server`. OpenBao reads its
+[the signing](tier1-init.md#transport-certificates) from `csr` to `install`,
+then restart OpenBao, unseal, and restart `spire-server`. OpenBao reads its
 certificate only when it starts.
 
 ## Secure Boot key rotation
 
-Script: `lab/trust-lab rotate-sb`
+**One of two ways:** run `lab/trust-lab rotate-sb`, **or** type the commands
+below.
 
 **Purpose.** Change the signing key, and see what the TPM does when the boot
 chain changes; a firmware update looks the same. Have the recovery passphrase
@@ -150,14 +152,14 @@ for f in $(sudo sh -c 'ls /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-b
 sudo sh -c 'sbctl verify /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi'
 ```
 
-Every line must say the file is signed. **Do not reboot otherwise:** the firmware
-would refuse to start the machine
+Every line must say the file is signed. **Do not reboot otherwise:** the
+firmware would refuse to start the machine
 ([recovery](drills.md#the-firmware-refuses-to-boot)).
 
 Watch the console (`virsh -c qemu:///system console trust-lab-node-03`) and
 reboot the node. The boot stops at a passphrase prompt: the TPM did not release
-the key. Type the recovery passphrase. Then on the node, bind the disk to the new
-boot state:
+the key. Type the recovery passphrase. Then on the node, bind the disk to the
+new boot state:
 
 ```bash
 sudo trust-disk enroll      # asks for the recovery passphrase
@@ -166,8 +168,8 @@ sudo systemctl reboot       # comes up on its own
 ```
 
 The node certificate keys were sealed to the old boot state too. New ones come
-from the node's own OpenBao, so [unseal it](#unseal-after-a-restart) first. Then,
-on the node:
+from the node's own OpenBao, so [unseal it](#unseal-after-a-restart) first.
+Then, on the node:
 
 ```bash
 sudo systemctl reset-failed trust-certs-restore trust-certs-renew
@@ -192,5 +194,5 @@ lab/trust-lab replace trust-node-03    # destroys that VM and its disk
 
 Watch for, in order: the old member removed from Raft and from etcd; the disk
 encrypted and new Secure Boot keys; the passphrase typed once; the TPM
-enrolment; new transport certificates; two shares submitted; the new member added
-to etcd. If the node was the one the others join, another takes that role.
+enrolment; new transport certificates; two shares submitted; the new member
+added to etcd. If the node was the one the others join, another takes that role.

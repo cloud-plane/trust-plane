@@ -11,6 +11,12 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # Disk layout of a node, installed with nixos-anywhere (design 4.3).
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # Fleet deployment (CI runner only; see docs/design/administration.md 7.5).
     colmena = {
       url = "github:zhaofengli/colmena";
@@ -23,6 +29,7 @@
       self,
       nixpkgs,
       lanzaboote,
+      disko,
       colmena,
       ...
     }:
@@ -61,6 +68,10 @@
         node-certs = ./modules/node-certs.nix;
         disk-encryption = ./modules/disk-encryption.nix;
         node-tls = ./modules/node-tls.nix;
+        disk-layout.imports = [
+          disko.nixosModules.disko
+          ./modules/disk-layout.nix
+        ];
         spire-db = ./modules/spire-db.nix;
         spire = ./modules/spire.nix;
         admin-access = ./modules/admin-access.nix;
@@ -166,6 +177,7 @@
               pcsclite
               gnupg
               rustfmt
+              nixos-anywhere
             ]
             ++ lib.optional (
               (colmena.packages.${pkgs.stdenv.hostPlatform.system} or { }) ? colmena
