@@ -9,9 +9,8 @@ Two workflows live in `.github/workflows/`: `ci.yml` (build and test) and
 
 ## ci.yml
 
-Runs on pushes to `main` and on every PR, in **sequential** jobs that mirror the
-verification checklist (they share one GitHub Actions cache key; parallel jobs
-race on it and hit the cache API rate limit):
+Runs on pushes to `main`, on every PR and in the merge queue, in **sequential**
+jobs that mirror the verification checklist:
 
 - **`commits`** (pull requests only): lints every commit message with
   [committed](https://github.com/crate-ci/committed), configured in
@@ -31,12 +30,25 @@ race on it and hit the cache API rate limit):
   / 16 GiB) cannot hold all their VMs at once. Each check is retried once,
   because the test driver's virtio console can transiently stall on nested KVM.
 
-Nix is installed by `DeterminateSystems/nix-installer-action`, which also
+Nix is installed by `DeterminateSystems/determinate-nix-action`, which also
 configures the runner for KVM (exporting `DETERMINATE_NIX_KVM`);
-`DeterminateSystems/magic-nix-cache-action` shares store paths between runs via
-the GitHub Actions cache. Both are pinned to tags and kept current by Dependabot
-(`.github/dependabot.yml`), which also opens weekly PRs for the `flake.lock`
-inputs (`nixpkgs`, `lanzaboote`, `colmena`).
+`nix-community/cache-nix-action` shares store paths between runs via the GitHub
+Actions cache. Both are third-party and pinned to commit SHAs. Dependabot keeps
+them current (`.github/dependabot.yml`), and also opens weekly PRs for the
+`flake.lock` inputs (`nixpkgs`, `lanzaboote`, `colmena`).
+
+### Cache
+
+`/nix` is cached as one entry, `nix-Linux-<commit>`, to stay within the 10 GB
+that GitHub gives a repository:
+
+- Only the `vm-tests` job of a push to `main` saves it, then purges the older
+  entries. Every other job and event restores the newest one.
+- Before saving, it collects garbage down to what is rooted: the VM test drivers
+  and results, the other checks, the host closures, the packages and the dev
+  shell. Compilers that only built those are dropped, so a PR that changes Rust
+  code fetches the toolchain and compiles the changed packages again.
+- A run on `main` is not cancelled by the next push, so that it can save.
 
 ## docs.yml
 
@@ -49,6 +61,5 @@ deployment is independent of VM tests. Runs on pushes to `main` and on every PR
 - **`deploy`** (only on pushes to `main`): publish to GitHub Pages. Requires
   Pages to be enabled with source "GitHub Actions".
 
-It does not use `magic-nix-cache`: a second concurrent writer would bring back
-the cache API rate-limit race that makes the `ci.yml` jobs sequential. The docs
-build only needs paths from `cache.nixos.org`.
+It uses no Actions cache: the docs build only needs paths from
+`cache.nixos.org`.
