@@ -63,7 +63,9 @@ prompt after the reboot is the drill.
 
 ## The firmware refuses to boot
 
-What a rotation with unsigned boot files leads to. The console shows
+What boot files without a signature of the enrolled key lead to. To rehearse it,
+change the keys with `sudo sbctl rotate-keys` alone, which signs none of them,
+and reboot. The console shows
 `Access Denied -- rejected probably by Secure Boot` and no passphrase prompt.
 The disk is fine, and so is the signing key on it. Empty the firmware's keys (a
 server's firmware setup; here, fresh firmware variables) and boot:
@@ -75,6 +77,7 @@ virsh -c qemu:///system start trust-lab-node-03 --reset-nvram --console
 
 `systemd-boot` enrols the key files on the boot partition, which are still the
 old ones, so the node boots. Type the recovery passphrase if asked. Then on the
-node, the signing, verify and key file commands of the rotation. Empty the
-firmware's keys once more with the two `virsh` commands: it takes the new keys.
-Type the passphrase, then continue the rotation from `sudo trust-disk enroll`.
+node, `sudo trust-secureboot resign`: it signs the boot files and replaces the
+key files. Empty the firmware's keys once more with the two `virsh` commands: it
+takes the new keys. Type the passphrase, then continue the rotation from
+`sudo trust-disk enroll`.

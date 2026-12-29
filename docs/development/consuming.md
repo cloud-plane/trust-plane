@@ -147,7 +147,9 @@ and reboot: from then on the TPM unlocks the disk. It refuses while Secure Boot
 is off.
 After a change of the Secure Boot keys, boot with the passphrase and run
 `trust-disk enroll` again
-([Secure Boot key rotation](node-operations.md#secure-boot-key-rotation)).
+([Secure Boot key rotation](node-operations.md#secure-boot-key-rotation)). A
+node installed without the key files on its boot partition gets them with
+`trust-secureboot resign`.
 
 The [dev lab](lab/index.md) runs these steps on virtual machines, by script or
 by hand; real hardware has not been tried.

@@ -24,29 +24,16 @@ let
   '';
 
   # The keys for the firmware, on the ESP, where `systemd-boot` enrols them from
-  # if the firmware is in setup mode. Which vendor keys go with them follows
-  # lanzaboote's `autoEnrollKeys` options; its service is not used, as it would
-  # only write these files one boot later.
+  # if the firmware is in setup mode.
   enrolls = lanzaboote.enable && (lanzaboote.settings.secure-boot-enroll or null) != null;
-  exportKeys = lib.optionalString enrolls (
-    let
-      vendor = lanzaboote.autoEnrollKeys;
-      args = lib.cli.toCommandLineShellGNU { } {
-        export = "auth";
-        microsoft = vendor.includeMicrosoftKeys;
-        firmware-builtin = vendor.includeFirmwareBuiltinKeys;
-        tpm-eventlog = vendor.includeChecksumsFromTPM;
-        yes-this-might-brick-my-machine = vendor.allowBrickingMyMachine;
-      };
-    in
-    ''
-      (
-        cd "$(${pkgs.coreutils}/bin/mktemp -d)"
-        ${lib.getExe pkgs.sbctl} enroll-keys ${args}
-        ${pkgs.coreutils}/bin/install -D -t /mnt/boot/loader/keys/auto PK.auth KEK.auth db.auth
-      )
-    ''
-  );
+  exportKeys = lib.optionalString enrolls "${
+    lib.getExe (
+      import ./lib/export-secure-boot-keys.nix {
+        inherit lib pkgs;
+        vendor = lanzaboote.autoEnrollKeys;
+      }
+    )
+  } /mnt/boot";
 in
 {
   options.trust.diskLayout = {

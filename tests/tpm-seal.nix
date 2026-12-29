@@ -12,7 +12,10 @@ pkgs.testers.runNixOSTest {
   defaults =
     { ... }:
     {
-      imports = [ self.nixosModules.default ];
+      imports = [
+        self.nixosModules.default
+        ./lib/restartable-tpm.nix
+      ];
       virtualisation.tpm.enable = true;
       security.tpm2.enable = true;
       environment.systemPackages = [

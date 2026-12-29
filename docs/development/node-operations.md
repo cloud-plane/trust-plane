@@ -60,46 +60,37 @@ New keys change PCR 7, so the TPM then refuses both the disk and the sealed node
 certificate keys. Have console access and the node's recovery passphrase ready
 before starting. One node at a time, as root:
 
-1. Replace the keys in the firmware and on disk. The old keys sign the change,
-   so the firmware does not need to be in setup mode. A copy of them lands in
-   `/var/tmp/sbctl`.
+1. Replace the keys:
 
    ```sh
-   sbctl rotate-keys
+   trust-secureboot rotate
    ```
 
-2. Sign the boot files with the new keys. `rotate-keys` only re-signs files in
-   `sbctl`'s own database, which holds none of them: **a node rebooted without
-   this step does not boot.** The kernel and initrd under `EFI/nixos` stay
-   unsigned, their hashes are in the signed image.
+   It refuses unless Secure Boot is on and the firmware holds the current key.
+   The old keys sign the change, so the firmware does not need to be in setup
+   mode; a copy of them lands in `/var/lib/sbctl/backup`. It then installs the
+   boot loader again, which signs the boot files with the new keys, checks every
+   signature, and replaces the key files that `systemd-boot` enrols into
+   firmware reset to setup mode.
 
-   ```sh
-   for f in /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi \
-     /boot/EFI/Linux/*.efi; do sbctl sign "$f"; done
-   sbctl verify
-   ```
+   If it fails, or the session drops before it ends, **do not reboot** until:
 
-3. Replace the key files on the boot partition. `systemd-boot` enrols them into
-   firmware that is reset to setup mode; with the old ones there, that node
-   would no longer boot.
+   - *"the boot files are not finished"*: fix the cause and run
+     `trust-secureboot resign`. A node rebooted with unsigned boot files does
+     not boot.
+   - *"the key change failed"*: do not run `resign`, which would sign with keys
+     the firmware does not have. Copy the previous keys back
+     (`cp -a <directory named>/. /var/lib/sbctl/keys/`) before trying again.
+   - no message: run `trust-secureboot resign`. If it warns that the firmware
+     does not hold the key, copy the newest backup in `/var/lib/sbctl/backup`
+     back and run `resign` once more.
 
-   ```sh
-   cd "$(mktemp -d)" && sbctl enroll-keys --export auth --microsoft &&
-     install -D -t /boot/loader/keys/auto PK.auth KEK.auth db.auth
-   ```
-
-   Name the vendor keys the node is configured with
-   (`boot.lanzaboote.autoEnrollKeys`): leave out `--microsoft` if
-   `includeMicrosoftKeys` is off (and add
-   `--yes-this-might-brick-my-machine`), and add `--firmware-builtin` if
-   `includeFirmwareBuiltinKeys` is on.
-
-4. Reboot and type the recovery passphrase on the console.
-5. `trust-disk enroll`, then reboot again: the disk opens unattended. Remove
-   `/var/tmp/sbctl`, which holds the old private keys.
-6. [Unseal](operator-unseal.md). The node certificates come from OpenBao, so
+2. Reboot and type the recovery passphrase on the console.
+3. `trust-disk enroll`, then reboot again: the disk opens unattended. Remove
+   `/var/lib/sbctl/backup`, which holds the old private keys.
+4. [Unseal](operator-unseal.md). The node certificates come from OpenBao, so
    this goes first.
-7. Get new certificates and start what was waiting for them:
+5. Get new certificates and start what was waiting for them:
 
    ```sh
    systemctl reset-failed trust-certs-restore trust-certs-renew

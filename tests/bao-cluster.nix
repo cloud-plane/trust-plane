@@ -26,7 +26,10 @@ pkgs.testers.runNixOSTest {
   defaults =
     { config, ... }:
     {
-      imports = [ self.nixosModules.default ];
+      imports = [
+        self.nixosModules.default
+        ./lib/restartable-tpm.nix
+      ];
       virtualisation.memorySize = 1536;
       virtualisation.tpm.enable = true;
 

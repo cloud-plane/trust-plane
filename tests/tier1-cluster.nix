@@ -80,6 +80,7 @@ let
       imports = [
         self.inputs.lanzaboote.nixosModules.lanzaboote
         self.nixosModules.default
+        ./lib/restartable-tpm.nix
         self.nixosModules.tier1
         ipv4Hosts
       ];

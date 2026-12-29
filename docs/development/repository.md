@@ -74,6 +74,7 @@ node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew unit
 node-tls.nix        -> options.trust.nodeTls       + trust-tls (keys, requests, certificates)
 disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
 disk-layout.nix    -> options.trust.diskLayout  + the partitions, for disko and nixos-anywhere
+measured-boot.nix  -> lanzaboote settings of a host, trust-secureboot (not in the bundle)
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd
 ```

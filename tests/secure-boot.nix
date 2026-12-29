@@ -30,6 +30,7 @@ pkgs.testers.runNixOSTest {
     {
       imports = [
         self.nixosModules.default
+        ./lib/restartable-tpm.nix
         self.inputs.lanzaboote.nixosModules.lanzaboote
         ../modules/measured-boot.nix
         "${lanzabooteTests}/common/lanzaboote.nix"

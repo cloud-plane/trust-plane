@@ -143,20 +143,19 @@ below.
 chain changes; a firmware update looks the same. Have the recovery passphrase
 ready.
 
-Node (`lab/trust-lab ssh trust-node-03`). Type the commands one at a time and
-read each answer:
+Node (`lab/trust-lab ssh trust-node-03`):
 
 ```bash
-sudo sbctl rotate-keys
-for f in $(sudo sh -c 'ls /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi'); do sudo sbctl sign $f; done
-sudo sh -c 'sbctl verify /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi'
-sudo sh -c 'cd "$(mktemp -d)" && sbctl enroll-keys --export auth --microsoft && install -D -t /boot/loader/keys/auto PK.auth KEK.auth db.auth'
+sudo trust-secureboot rotate
 ```
 
-Every line must say the file is signed. **Do not reboot otherwise:** the
-firmware would refuse to start the machine
-([recovery](drills.md#the-firmware-refuses-to-boot)). The last command puts the
-new keys on the boot partition, for firmware that is reset to setup mode.
+It makes new keys, installs the boot loader so that the boot files are signed
+with them, checks the signatures and replaces the key files on the boot
+partition. Read the output. **If it ends in an error, do not reboot:** the
+firmware would refuse to start the machine. Fix the cause and run
+`sudo trust-secureboot resign`
+([recovery](drills.md#the-firmware-refuses-to-boot), if the node was rebooted
+already).
 
 Watch the console (`virsh -c qemu:///system console trust-lab-node-03`) and
 reboot the node. The boot stops at a passphrase prompt: the TPM did not release
@@ -165,7 +164,7 @@ new boot state:
 
 ```bash
 sudo trust-disk enroll      # asks for the recovery passphrase
-sudo rm -rf /var/tmp/sbctl
+sudo rm -rf /var/lib/sbctl/backup
 sudo systemctl reboot       # comes up on its own
 ```
 
