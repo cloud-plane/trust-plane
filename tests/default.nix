@@ -24,6 +24,10 @@ in
   # Encrypted root, unlocked by the TPM in the initrd (design 4.3).
   disk-encryption = import ./disk-encryption.nix args;
 
+  # The encrypted root on the Secure Boot chain, and the rotation of its keys
+  # (design 4.3).
+  secure-boot-disk = import ./secure-boot-disk.nix args;
+
   # The partitions an installer writes, `trust.diskLayout` (design 4.3).
   disk-layout = import ./disk-layout.nix args;
 

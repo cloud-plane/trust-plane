@@ -49,6 +49,7 @@ let
     {
       imports = [
         self.nixosModules.default
+        ./lib/restartable-tpm.nix
         ipv4Hosts
       ];
 

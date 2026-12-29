@@ -82,16 +82,16 @@
   rotated without removing it by hand, and a renewal needs an OpenBao restart.
 - Encrypted root (`trust.diskEncryption`): bound to PCR 7 (and an empty PCR 15)
   only until the signed PCR 11 policy exists, so any image signed with the same
-  Secure Boot key that does not measure the volume key into PCR 15 opens it. No
-  automated test combines the encrypted root with the lanzaboote chain; the dev
-  lab (`lab/trust-lab`) runs it by hand. Not tried on real hardware.
+  Secure Boot key that does not measure the volume key into PCR 15 opens it. The
+  VM test of the two together (`secure-boot-disk`) does not write the disk with
+  `disko`. Not tried on real hardware.
 - Node replacement: no revocation, so a lost node's transport client
   certificate keeps logging in as that node until it expires. Replacing the
   `bootstrapNode` means changing it in the site by hand
   ([Node operations](development/node-operations.md)).
-- Secure Boot key rotation is a manual procedure in which the boot files must be
-  signed by hand before the reboot, or the node does not boot. No VM test covers
-  it; `lab/trust-lab rotate-sb` rehearses it.
+- Secure Boot key rotation is run by the operator on each node
+  (`trust-secureboot rotate`); nothing coordinates it across the site, and the
+  passphrase, TPM and certificate steps after it are by hand.
 - Datastore CAs (design 13.5): the Tier 1 profile, `mkBaoConfig` and the lab use
   `pki-etcd` and `pki-db`, self-signed and pinned by the site. The CAs last one
   year and their replacement is not written or tested, so a cluster stops when
@@ -154,6 +154,10 @@
   boot, nothing readable on the raw disk, no unseal from the running system,
   refusal in another boot state, re-enrolment, refusal after a substituted
   root).
+- `secure-boot-disk`: passes (KVM; 10 subtests: rotation refused without Secure
+  Boot or for a foreign key, install on an encrypted root, key enrolment by `systemd-boot`,
+  unattended boot, a failed key change, `trust-secureboot rotate`, re-enrolment
+  of the disk, a rotation finished by `resign`, firmware reset taking the new keys).
 - `disk-layout`: passes (KVM; 6 subtests: passphrase over SSH,
   `nixos-anywhere` install, partitions, signed boot files, key files for the
   firmware, recovery).

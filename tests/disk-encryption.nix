@@ -18,7 +18,10 @@ pkgs.testers.runNixOSTest {
   nodes.machine =
     { lib, pkgs, ... }:
     {
-      imports = [ self.nixosModules.default ];
+      imports = [
+        self.nixosModules.default
+        ./lib/restartable-tpm.nix
+      ];
 
       virtualisation = {
         emptyDiskImages = [

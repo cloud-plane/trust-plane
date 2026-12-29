@@ -62,7 +62,16 @@ weight: 4
   value is refused while the passphrase still opens; a substituted root volume
   cannot open the original one; the passphrase typed to `sudo trust-disk enroll`
   is not in the sudo I/O log. Secure Boot is off, so it does not cover the
-  lanzaboote chain (`secure-boot` does, on an unencrypted root).
+  lanzaboote chain (`secure-boot-disk` does).
+- **`secure-boot-disk`** (1 VM with swtpm): the encrypted root on the hosts'
+  boot settings. `systemd-boot` enrols the node's keys into firmware in setup
+  mode; after `trust-disk enroll` the node boots unattended under Secure Boot;
+  `trust-secureboot rotate`, refused while Secure Boot is off or for a key the
+  firmware does not hold, leaves new keys in the firmware, on the boot files and
+  in the key files, and the disk asks for the passphrase until it is enrolled
+  again; a failed key change leaves the previous keys to restore, and a run that
+  stops later is finished by `resign`; firmware reset to setup mode takes the new keys. QEMU firmware only; the disk
+  is not written by `disko` (`disk-layout` does that).
 - **`disk-layout`** (2 VMs): an operator sends the recovery passphrase over SSH
   and runs `nixos-anywhere` against a machine that runs an installer: partition
   labels and types, LUKS2, signed boot files with keys made on the node, the key

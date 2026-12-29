@@ -95,6 +95,6 @@ writing:
 
 - `tpm-seal`, `admin-access`, `bao-cluster`: passing (part of `checks`).
 - `secure-boot`, `spire`, `spire-db`, `disk-encryption`, `disk-layout`,
-  `node-tls`: passing (part of `checks`).
+  `node-tls`, `secure-boot-disk`: passing (part of `checks`).
 - Signed PCR 11 policy (`PolicyAuthorize`) is not implemented; `policyPcrs` is a
   plain PCR list (7 on hosts and in `secure-boot`, 13 in the other VM tests).

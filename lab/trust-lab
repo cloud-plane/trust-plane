@@ -1185,30 +1185,12 @@ def replace(args):
     log(f"{node}: replaced")
 
 
-# What the firmware verifies: the loaders and the unified kernel images. The
-# kernel and initrd beside them are checked by hash, and are not signed.
-SIGNED_FILES = "/boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi"
-# The key files `systemd-boot` enrols from, as the installer wrote them for a
-# node with the default vendor keys.
-EXPORT_KEYS = (
-    'cd "$(mktemp -d)" && sbctl enroll-keys --export auth --microsoft'
-    " && install -D -t /boot/loader/keys/auto PK.auth KEK.auth db.auth"
-)
-
-
 def rotate_sb(args):
     """New Secure Boot keys, which the TPM answers by refusing the disk."""
     for node in args.nodes:
         wait_healthy(node)
         log(f"{node}: new Secure Boot keys, boot files signed with them")
-        on_node(node, "sudo sbctl rotate-keys", show=True)
-        # sbctl re-signs only what is in its own database, not lanzaboote's files.
-        on_node(node, f"for f in $(sudo sh -c 'ls {SIGNED_FILES}'); do sudo sbctl sign $f || exit 1; done", show=True)
-        report = on_node(node, f"sudo sh -c 'sbctl verify {SIGNED_FILES}'", stdout=subprocess.PIPE).stdout
-        if "not signed" in report:
-            die(f"{node}: unsigned boot files, do not reboot it:\n{report}")
-        # A firmware reset to setup mode enrols what is here: not the old keys.
-        on_node(node, f"sudo sh -c '{EXPORT_KEYS}'", show=True)
+        on_node(node, "sudo trust-secureboot rotate", show=True)
 
         log(f"{node}: rebooting; the console asks for the recovery passphrase")
         reboot_with_passphrase(
@@ -1223,7 +1205,7 @@ def after_rotation(node, operators):
     on_node(node, "sudo trust-disk enroll", show=True, input=recovery(node) + "\n")
     restart_machine(node)
     log(f"{node}: unlocks with the TPM again")
-    on_node(node, "sudo rm -rf /var/tmp/sbctl", show=True)
+    on_node(node, "sudo rm -rf /var/lib/sbctl/backup", show=True)
 
     # The certificate keys were sealed to the old boot state too. New ones
     # come from the node's own OpenBao, so unseal first.
