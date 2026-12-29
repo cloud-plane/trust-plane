@@ -79,12 +79,27 @@ before starting. One node at a time, as root:
    sbctl verify
    ```
 
-3. Reboot and type the recovery passphrase on the console.
-4. `trust-disk enroll`, then reboot again: the disk opens unattended. Remove
+3. Replace the key files on the boot partition. `systemd-boot` enrols them into
+   firmware that is reset to setup mode; with the old ones there, that node
+   would no longer boot.
+
+   ```sh
+   cd "$(mktemp -d)" && sbctl enroll-keys --export auth --microsoft &&
+     install -D -t /boot/loader/keys/auto PK.auth KEK.auth db.auth
+   ```
+
+   Name the vendor keys the node is configured with
+   (`boot.lanzaboote.autoEnrollKeys`): leave out `--microsoft` if
+   `includeMicrosoftKeys` is off (and add
+   `--yes-this-might-brick-my-machine`), and add `--firmware-builtin` if
+   `includeFirmwareBuiltinKeys` is on.
+
+4. Reboot and type the recovery passphrase on the console.
+5. `trust-disk enroll`, then reboot again: the disk opens unattended. Remove
    `/var/tmp/sbctl`, which holds the old private keys.
-5. [Unseal](operator-unseal.md). The node certificates come from OpenBao, so
+6. [Unseal](operator-unseal.md). The node certificates come from OpenBao, so
    this goes first.
-6. Get new certificates and start what was waiting for them:
+7. Get new certificates and start what was waiting for them:
 
    ```sh
    systemctl reset-failed trust-certs-restore trust-certs-renew

@@ -103,6 +103,8 @@ mkdir -p /mnt/boot && mount -o umask=077 /dev/disk/by-partlabel/ESP /mnt/boot
 mkdir -p /mnt/var/lib/sbctl /var/lib/sbctl
 mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
 sbctl create-keys
+(cd "$(mktemp -d)" && sbctl enroll-keys --export auth --microsoft &&
+  install -D -t /mnt/boot/loader/keys/auto PK.auth KEK.auth db.auth)
 ```
 
 To get back into a disk that will not boot:
@@ -115,6 +117,10 @@ below.
 
 **Purpose.** Tell the firmware to start only what your key signed.
 
+There is nothing to enrol by hand. The install left the public keys on the boot
+partition (`/boot/loader/keys/auto`), with Microsoft's. Firmware in setup mode
+gets them from `systemd-boot` on the next boot, which then restarts.
+
 Operator, in a second terminal, watch the console:
 
 ```bash
@@ -124,19 +130,19 @@ virsh -c qemu:///system console trust-lab-node-01
 Installer (`installer trust-node-01` again):
 
 ```bash
-sbctl enroll-keys --yes-this-might-brick-my-machine
 reboot
 ```
 
-The console stops at a passphrase prompt: type the recovery passphrase. Check:
+The console shows the keys being enrolled, then stops at a passphrase prompt:
+type the recovery passphrase. Check:
 
 ```bash
 on trust-node-01 sudo bootctl status | grep 'Secure Boot'    # enabled
 ```
 
-The flag is safe because the virtual machines have no option ROMs. Most servers
-do, signed by Microsoft: use `sbctl enroll-keys --microsoft`, or the machine may
-be unable to initialise its hardware.
+Production: the enrolment asks for no confirmation, so clear the firmware key
+store before the install and check this line after the first boot. Keep
+Microsoft's keys: most servers have option ROMs signed by them.
 
 ## Enrol the disk in the TPM
 

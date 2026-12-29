@@ -150,11 +150,13 @@ read each answer:
 sudo sbctl rotate-keys
 for f in $(sudo sh -c 'ls /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi'); do sudo sbctl sign $f; done
 sudo sh -c 'sbctl verify /boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi'
+sudo sh -c 'cd "$(mktemp -d)" && sbctl enroll-keys --export auth --microsoft && install -D -t /boot/loader/keys/auto PK.auth KEK.auth db.auth'
 ```
 
 Every line must say the file is signed. **Do not reboot otherwise:** the
 firmware would refuse to start the machine
-([recovery](drills.md#the-firmware-refuses-to-boot)).
+([recovery](drills.md#the-firmware-refuses-to-boot)). The last command puts the
+new keys on the boot partition, for firmware that is reset to setup mode.
 
 Watch the console (`virsh -c qemu:///system console trust-lab-node-03`) and
 reboot the node. The boot stops at a passphrase prompt: the TPM did not release

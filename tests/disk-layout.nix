@@ -109,6 +109,12 @@ pkgs.testers.runNixOSTest {
         installer.succeed("test -e /mnt/nix/var/nix/profiles/system")
         operator.fail("test -e /var/lib/sbctl/keys")
 
+    with subtest("key files for the first boot, the node's and the vendor's"):
+        installer.succeed("grep -x 'secure-boot-enroll force' /mnt/boot/loader/loader.conf")
+        for name in ["PK", "KEK", "db"]:
+            installer.succeed(f"test -s /mnt/boot/loader/keys/auto/{name}.auth")
+        installer.succeed("grep -a -q 'Microsoft Corporation' /mnt/boot/loader/keys/auto/db.auth")
+
     with subtest("recovery: the passphrase opens the disk again"):
         installer.succeed(
             "umount -R /var/lib/sbctl /mnt",

@@ -66,21 +66,15 @@ prompt after the reboot is the drill.
 What a rotation with unsigned boot files leads to. The console shows
 `Access Denied -- rejected probably by Secure Boot` and no passphrase prompt.
 The disk is fine, and so is the signing key on it. Empty the firmware's keys (a
-server's firmware setup; here, fresh firmware variables), boot, sign and enrol
-again:
+server's firmware setup; here, fresh firmware variables) and boot:
 
 ```bash
 virsh -c qemu:///system destroy trust-lab-node-03
 virsh -c qemu:///system start trust-lab-node-03 --reset-nvram --console
 ```
 
-Type the recovery passphrase. Then on the node, the signing and verify commands
-of the rotation, and:
-
-```bash
-sudo sbctl enroll-keys --yes-this-might-brick-my-machine
-sudo systemctl reboot
-```
-
-Type the passphrase once more, then continue the rotation from
-`sudo trust-disk enroll`.
+`systemd-boot` enrols the key files on the boot partition, which are still the
+old ones, so the node boots. Type the recovery passphrase if asked. Then on the
+node, the signing, verify and key file commands of the rotation. Empty the
+firmware's keys once more with the two `virsh` commands: it takes the new keys.
+Type the passphrase, then continue the rotation from `sudo trust-disk enroll`.
