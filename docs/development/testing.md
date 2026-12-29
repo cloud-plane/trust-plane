@@ -63,10 +63,12 @@ weight: 4
   cannot open the original one; the passphrase typed to `sudo trust-disk enroll`
   is not in the sudo I/O log. Secure Boot is off, so it does not cover the
   lanzaboote chain (`secure-boot` does, on an unencrypted root).
-- **`disk-layout`** (1 VM): the disko script of a node on a blank disk, as
-  `nixos-anywhere` runs it: partition labels and types, LUKS2, mounts ready for
-  the install, Secure Boot keys on the encrypted root, the passphrase. The node's
-  mounts are checked at evaluation. `nixos-anywhere` itself runs only in the lab.
+- **`disk-layout`** (2 VMs): an operator sends the recovery passphrase over SSH
+  and runs `nixos-anywhere` against a machine that runs an installer: partition
+  labels and types, LUKS2, signed boot files with keys made on the node, the key
+  files and setting `systemd-boot` enrols from, and the documented recovery. The
+  node's mounts are checked at evaluation. It does not boot the installed node;
+  the lab does.
 - **`node-tls`** (1 VM): `trust-tls` makes the node's keys and requests; it
   installs a certificate only if it is for that key, names the node and chains
   to the installed root, and does not replace the root unasked. The certificates

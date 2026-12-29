@@ -136,6 +136,5 @@ etcd, Patroni replicas), and fails if any check does.
   single-share mode that `trust-ops` does not have yet.
 - Node names resolve through `/etc/hosts`.
 - The TPM is emulated, and the hypervisor can read everything.
-- Secure Boot keys are enrolled without the Microsoft certificates.
 - The identity keys are files. Transit keys, quotas and `bao-admin-*` roles of
   design 4.5 step 7 are not set up.

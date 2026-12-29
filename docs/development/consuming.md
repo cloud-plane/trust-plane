@@ -122,7 +122,9 @@ nixos-anywhere --phases disko,install --flake ".#$n" "$host"
 `nixos-anywhere` does not check the host key, whatever `--ssh-option` says. So
 do not give it the passphrase (`--disk-encryption-keys`): send it over your own
 `ssh`, as above. The layout makes the Secure Boot signing key on the encrypted
-root before the install, so the key never leaves the node.
+root before the install, so the key never leaves the node. It puts the public
+keys for the firmware on the boot partition, with Microsoft's unless
+`boot.lanzaboote.autoEnrollKeys.includeMicrosoftKeys` says otherwise.
 
 A shorter form lets `nixos-anywhere` carry the passphrase, in one command:
 
@@ -136,11 +138,13 @@ The passphrase then goes to whatever answers at that address. Use it only where
 nobody else can: a direct cable or an isolated provisioning network.
 
 The partitions and the LUKS volume it makes, and how to open them again, are in
-[opening a node's disk](node-operations.md#opening-a-nodes-disk). Then enrol the
-keys in the firmware (`sbctl enroll-keys` on the installer, with
-`/mnt/var/lib/sbctl` bound to `/var/lib/sbctl`), turn Secure Boot on, and boot.
-The first boot asks for the recovery passphrase on the console. Run
-`trust-disk enroll` as root and reboot: from then on the TPM unlocks the disk.
+[opening a node's disk](node-operations.md#opening-a-nodes-disk).
+
+Then reboot. `systemd-boot` enrols the keys into firmware in setup mode, without
+asking, and restarts; some firmware also needs Secure Boot switched on. The boot
+asks for the recovery passphrase on the console. Run `trust-disk enroll` as root
+and reboot: from then on the TPM unlocks the disk. It refuses while Secure Boot
+is off.
 After a change of the Secure Boot keys, boot with the passphrase and run
 `trust-disk enroll` again
 ([Secure Boot key rotation](node-operations.md#secure-boot-key-rotation)).

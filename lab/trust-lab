@@ -375,19 +375,6 @@ def create(args):
         log(f"{node}: installer is up at {NODES[node]['address']}")
 
 
-MOUNT_TARGET = """
-if ! mountpoint -q /mnt; then
-  [ -e /dev/mapper/cryptroot ] ||
-    cryptsetup open --key-file=/run/recovery /dev/disk/by-partlabel/trust-root cryptroot
-  mount /dev/mapper/cryptroot /mnt
-  mkdir -p /mnt/boot
-  mount -o umask=077 /dev/disk/by-partlabel/ESP /mnt/boot
-fi
-mkdir -p /mnt/var/lib/sbctl /var/lib/sbctl
-mountpoint -q /var/lib/sbctl || mount --bind /mnt/var/lib/sbctl /var/lib/sbctl
-"""
-
-
 def send_recovery(node):
     echo(f"installer {node}", "cat > /run/recovery   # the recovery passphrase, on stdin")
     run(
@@ -422,17 +409,11 @@ def install(args):
 
 
 def secureboot(args):
+    """Boot the installed system: the firmware, in setup mode, takes the keys
+    that the install put on the boot partition."""
     for node in args.nodes:
         if not reachable(node, installer=True):
             die(f"{node}: not running the installer (already done?)")
-        send_recovery(node)
-        log(f"{node}: enrolling the Secure Boot keys")
-        on_installer(
-            node,
-            MOUNT_TARGET
-            + "sbctl enroll-keys --yes-this-might-brick-my-machine\n"
-            + "test -e /mnt/var/lib/sbctl/keys/db/db.key\nsync\n",
-        )
         log(f"{node}: rebooting into the installed system")
         reboot_with_passphrase(
             node,
@@ -1207,6 +1188,12 @@ def replace(args):
 # What the firmware verifies: the loaders and the unified kernel images. The
 # kernel and initrd beside them are checked by hash, and are not signed.
 SIGNED_FILES = "/boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/Linux/*.efi"
+# The key files `systemd-boot` enrols from, as the installer wrote them for a
+# node with the default vendor keys.
+EXPORT_KEYS = (
+    'cd "$(mktemp -d)" && sbctl enroll-keys --export auth --microsoft'
+    " && install -D -t /boot/loader/keys/auto PK.auth KEK.auth db.auth"
+)
 
 
 def rotate_sb(args):
@@ -1220,6 +1207,8 @@ def rotate_sb(args):
         report = on_node(node, f"sudo sh -c 'sbctl verify {SIGNED_FILES}'", stdout=subprocess.PIPE).stdout
         if "not signed" in report:
             die(f"{node}: unsigned boot files, do not reboot it:\n{report}")
+        # A firmware reset to setup mode enrols what is here: not the old keys.
+        on_node(node, f"sudo sh -c '{EXPORT_KEYS}'", show=True)
 
         log(f"{node}: rebooting; the console asks for the recovery passphrase")
         reboot_with_passphrase(
@@ -1290,7 +1279,7 @@ def main():
     p.set_defaults(run=create)
     for name, func, text in (
         ("install", install, "encrypt the disk and install"),
-        ("secureboot", secureboot, "enrol Secure Boot keys and boot the installed system"),
+        ("secureboot", secureboot, "boot the installed system; the firmware takes its Secure Boot keys"),
         ("enroll", enroll, "bind the disk to the TPM and reboot unattended"),
         ("deploy", deploy, "build and switch the running nodes to the working tree"),
         ("tls", tls, "sign and install the transport certificates, start OpenBao"),

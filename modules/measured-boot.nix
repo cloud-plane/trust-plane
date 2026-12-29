@@ -14,5 +14,8 @@
     enable = true;
     # Created on the host with `sbctl` during provisioning.
     pkiBundle = "/var/lib/sbctl";
+    # `systemd-boot` enrols the keys it finds on the boot partition into firmware
+    # in setup mode, without asking. The installer puts them there.
+    settings.secure-boot-enroll = "force";
   };
 }

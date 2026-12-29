@@ -38,6 +38,16 @@ PCR 0 and 2 are not used (firmware and option-ROM updates would brick unattended
 recovery). If firmware integrity is required, add PCR 0 and re-run the per-node
 delivery (4.5, steps 4-5) after each firmware update.
 
+**Enrolment.** The installer makes the signing keys on the node and leaves the
+public ones, with Microsoft's for signed option ROMs, on the boot partition.
+`systemd-boot` enrols them into firmware in setup mode, without confirmation.
+Whoever can write that partition while the firmware is in setup mode chooses the
+keys, and the node runs what they signed. A passphrase typed on its console is
+then theirs. A disk slot already bound to the TPM does not open for them, but at
+the first boot there is none yet, and `trust-disk enroll` would bind to their
+boot state. The window at installation asks for root on the installer or access
+to the hardware; clearing the firmware's keys again reopens it.
+
 **LUKS.** The whole root filesystem is one LUKS2 volume, unlocked in the initrd
 (`trust.diskEncryption`). Secure Boot verifies the boot image, not the
 filesystem it mounts, so an unencrypted root would let anyone holding the disk

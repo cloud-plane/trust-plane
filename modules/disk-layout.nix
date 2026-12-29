@@ -22,6 +22,31 @@ let
     mountpoint -q ${lanzaboote.pkiBundle} || mount --bind /mnt${lanzaboote.pkiBundle} ${lanzaboote.pkiBundle}
     test -e ${lanzaboote.pkiBundle}/keys/db/db.key || ${lib.getExe pkgs.sbctl} create-keys
   '';
+
+  # The keys for the firmware, on the ESP, where `systemd-boot` enrols them from
+  # if the firmware is in setup mode. Which vendor keys go with them follows
+  # lanzaboote's `autoEnrollKeys` options; its service is not used, as it would
+  # only write these files one boot later.
+  enrolls = lanzaboote.enable && (lanzaboote.settings.secure-boot-enroll or null) != null;
+  exportKeys = lib.optionalString enrolls (
+    let
+      vendor = lanzaboote.autoEnrollKeys;
+      args = lib.cli.toCommandLineShellGNU { } {
+        export = "auth";
+        microsoft = vendor.includeMicrosoftKeys;
+        firmware-builtin = vendor.includeFirmwareBuiltinKeys;
+        tpm-eventlog = vendor.includeChecksumsFromTPM;
+        yes-this-might-brick-my-machine = vendor.allowBrickingMyMachine;
+      };
+    in
+    ''
+      (
+        cd "$(${pkgs.coreutils}/bin/mktemp -d)"
+        ${lib.getExe pkgs.sbctl} enroll-keys ${args}
+        ${pkgs.coreutils}/bin/install -D -t /mnt/boot/loader/keys/auto PK.auth KEK.auth db.auth
+      )
+    ''
+  );
 in
 {
   options.trust.diskLayout = {
@@ -63,6 +88,8 @@ in
               ];
               mountpoint = "/boot";
               mountOptions = [ "umask=077" ];
+              # After `/`, which holds the keys: disko mounts it first.
+              postMountHook = exportKeys;
             };
           };
           root = {
