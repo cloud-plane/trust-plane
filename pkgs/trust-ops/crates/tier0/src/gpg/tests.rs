@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the parent module.
 
-use super::testing::make_key;
+use super::testing::{make_key, retry_corrupted};
 use super::*;
 
 fn gpg() -> Gpg {
@@ -409,4 +409,35 @@ fn a_card_gpg_cannot_open_is_told_apart_from_other_failures() {
         matches!(&err, GpgError::CardNotOpened(m) if m.contains("No such device")),
         "{err}"
     );
+}
+
+#[test]
+fn a_corrupted_key_file_is_retried_and_other_failures_are_not() {
+    let mut tries = 0;
+    let made = retry_corrupted(|| {
+        tries += 1;
+        match tries {
+            1 => Err(GpgError::Failed(
+                "gpg: signing failed: Corrupted protection".into(),
+            )),
+            _ => Ok(tries),
+        }
+    });
+    assert_eq!(made.unwrap(), 2);
+
+    let mut tries = 0;
+    let other: Result<(), _> = retry_corrupted(|| {
+        tries += 1;
+        Err(GpgError::Failed("gpg: no such key".into()))
+    });
+    assert!(other.is_err());
+    assert_eq!(tries, 1);
+
+    let mut tries = 0;
+    let always: Result<(), _> = retry_corrupted(|| {
+        tries += 1;
+        Err(GpgError::Failed("Corrupted protection".into()))
+    });
+    assert!(always.is_err());
+    assert_eq!(tries, 3);
 }
