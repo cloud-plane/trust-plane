@@ -73,9 +73,10 @@ pkgs.testers.runNixOSTest {
     public = "/root/lab/state/public"
     operators = ["alice", "bob", "carol"]
 
+    # `grep -c`, not `-q`: trust-ops fails if its reader exits early.
     def seal_status(expected):
         machine.wait_until_succeeds(
-            f"trust-ops node seal-status 2>/dev/null | grep -q '{expected}'", timeout=300
+            f"trust-ops node seal-status 2>/dev/null | grep -c '{expected}'", timeout=300
         )
 
     def submit(name):

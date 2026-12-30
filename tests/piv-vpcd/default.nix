@@ -31,7 +31,8 @@ let
       {
         postInstall = ''
           for t in $(find target -type f -executable -path '*/deps/trust_ops_tier0-*'); do
-            if "$t" --list --ignored | grep -q decrypts_on_the_card; then
+            # `grep -c`, not `-q`: the test binary fails if its reader exits early.
+            if [ "$("$t" --list --ignored | grep -c decrypts_on_the_card)" -gt 0 ]; then
               install -D "$t" $out/libexec/card-tests
             fi
           done
