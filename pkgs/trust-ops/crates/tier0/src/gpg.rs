@@ -608,6 +608,25 @@ pub mod testing {
 
     /// `curve`: `cv25519` or `nistp384`; `"rsa3072"` makes an RSA subkey.
     pub fn make_key(gpg: &Gpg, name: &str, curve: &str) -> TestKey {
+        retry_corrupted(|| try_make_key(gpg, name, curve)).unwrap()
+    }
+
+    /// Run `attempt` again, three times in all, if `gpg-agent` could not read
+    /// back a key file it wrote itself. GnuPG does that now and then; each
+    /// attempt must start from a new home.
+    pub fn retry_corrupted<T>(
+        mut attempt: impl FnMut() -> Result<T, GpgError>,
+    ) -> Result<T, GpgError> {
+        for _ in 1..3 {
+            match attempt() {
+                Err(e) if e.to_string().contains("Corrupted protection") => {}
+                done => return done,
+            }
+        }
+        attempt()
+    }
+
+    fn try_make_key(gpg: &Gpg, name: &str, curve: &str) -> Result<TestKey, GpgError> {
         let home = gpg.home().unwrap();
         let h = home.path();
         let pw = ["--pinentry-mode", "loopback", "--passphrase", "pw"];
@@ -619,20 +638,18 @@ pub mod testing {
         let mut a = pw.to_vec();
         let uid = format!("{name} <{name}@example.test>");
         a.extend(["--quick-generate-key", &uid, primary, "cert", "0"]);
-        gpg.run(h, &a, b"").unwrap();
-        let fpr = fingerprint_of(gpg, h);
+        gpg.run(h, &a, b"")?;
+        let fpr = fingerprint_of(gpg, h)?;
         let mut b = pw.to_vec();
         b.extend(["--quick-add-key", &fpr, curve, "encr", "0"]);
-        gpg.run(h, &b, b"").unwrap();
+        gpg.run(h, &b, b"")?;
         let mut e = pw.to_vec();
         e.extend(["--armor", "--export", &fpr]);
-        let public = gpg.run(h, &e, b"").unwrap();
+        let public = gpg.run(h, &e, b"")?;
         let mut es = pw.to_vec();
         es.extend(["--armor", "--export-secret-keys", &fpr]);
-        let secret = gpg.run(h, &es, b"").unwrap();
-        let listing = gpg
-            .run(h, &["--with-colons", "--list-keys", &fpr], b"")
-            .unwrap();
+        let secret = gpg.run(h, &es, b"")?;
+        let listing = gpg.run(h, &["--with-colons", "--list-keys", &fpr], b"")?;
         let subkey_fingerprint = String::from_utf8_lossy(&listing)
             .lines()
             .filter(|l| l.starts_with("fpr:"))
@@ -641,24 +658,22 @@ pub mod testing {
             .unwrap()
             .to_owned();
         drop(home);
-        TestKey {
+        Ok(TestKey {
             fingerprint: fpr,
             public_armor: String::from_utf8(public).unwrap(),
             secret_armor: String::from_utf8(secret).unwrap(),
             subkey_fingerprint,
-        }
+        })
     }
 
-    fn fingerprint_of(gpg: &Gpg, home: &Path) -> String {
-        let out = gpg
-            .run(home, &["--with-colons", "--list-keys"], b"")
-            .unwrap();
-        String::from_utf8_lossy(&out)
+    fn fingerprint_of(gpg: &Gpg, home: &Path) -> Result<String, GpgError> {
+        let out = gpg.run(home, &["--with-colons", "--list-keys"], b"")?;
+        Ok(String::from_utf8_lossy(&out)
             .lines()
             .find(|l| l.starts_with("fpr:"))
             .and_then(|l| l.split(':').nth(9))
             .unwrap()
-            .to_owned()
+            .to_owned())
     }
 }
 

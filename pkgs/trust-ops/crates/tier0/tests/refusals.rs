@@ -17,7 +17,7 @@ use trust_ops_core::audit::Sha256Hex;
 /// A run without it is gated as prod.
 const ROOT_HOOK: &str = "TRUST_OPS_SIMULATED_ROOT_OK";
 
-fn gpg(home: &std::path::Path, args: &[&str]) -> String {
+fn gpg(home: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("gpg")
         .env("GNUPGHOME", home)
         .args(["--batch", "--no-tty", "--pinentry-mode", "loopback"])
@@ -25,24 +25,34 @@ fn gpg(home: &std::path::Path, args: &[&str]) -> String {
         .args(args)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "gpg: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(String::from_utf8(out.stdout).unwrap())
 }
 
 /// Five custodians with real public keys; card serials `T0-1` to `T0-5`.
 fn custodians() -> (Vec<Value>, Vec<String>) {
+    // `gpg-agent` now and then cannot read back a key file it wrote itself:
+    // start again from a new home.
+    for _ in 1..3 {
+        match try_custodians() {
+            Err(e) if e.contains("Corrupted protection") => {}
+            done => return done.expect("gpg"),
+        }
+    }
+    try_custodians().expect("gpg")
+}
+
+fn try_custodians() -> Result<(Vec<Value>, Vec<String>), String> {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let mut fingerprints = Vec::new();
     let custodians = (1..=5)
         .map(|i| {
             let uid = format!("t0-{i} <t0-{i}@example.test>");
-            gpg(h, &["--quick-generate-key", &uid, "ed25519", "cert", "0"]);
-            let listing = gpg(h, &["--with-colons", "--list-keys", &uid]);
+            gpg(h, &["--quick-generate-key", &uid, "ed25519", "cert", "0"])?;
+            let listing = gpg(h, &["--with-colons", "--list-keys", &uid])?;
             let fingerprint = listing
                 .lines()
                 .find(|l| l.starts_with("fpr:"))
@@ -52,19 +62,21 @@ fn custodians() -> (Vec<Value>, Vec<String>) {
             gpg(
                 h,
                 &["--quick-add-key", &fingerprint, "cv25519", "encr", "0"],
-            );
-            let public = gpg(h, &["--armor", "--export", &fingerprint]);
+            )?;
+            let public = gpg(h, &["--armor", "--export", &fingerprint])?;
             fingerprints.push(fingerprint.clone());
-            json!({"name": format!("t0-{i}"), "fingerprint": fingerprint,
-                   "public_key_armor": public, "card_serial": format!("T0-{i}")})
+            Ok(
+                json!({"name": format!("t0-{i}"), "fingerprint": fingerprint,
+                      "public_key_armor": public, "card_serial": format!("T0-{i}")}),
+            )
         })
-        .collect();
+        .collect::<Result<Vec<Value>, String>>()?;
     let _ = Command::new("gpgconf")
         .env("GNUPGHOME", h)
         .args(["--kill", "all"])
         .stdout(Stdio::null())
         .status();
-    (custodians, fingerprints)
+    Ok((custodians, fingerprints))
 }
 
 /// A ceremony directory: the manifest and a Tier 1 export whose first
