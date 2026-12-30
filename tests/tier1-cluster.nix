@@ -170,9 +170,10 @@ pkgs.testers.runNixOSTest {
       def seal_status(node):
           return admin.succeed(f"trust-ops node seal-status {SITE} --node {node}")
 
+      # `grep -c`, not `-q`: trust-ops fails if its reader exits early.
       def unseal(node):
           admin.wait_until_succeeds(
-              f"trust-ops node seal-status {SITE} --node {node} | grep -q initialized=true",
+              f"trust-ops node seal-status {SITE} --node {node} | grep -c initialized=true",
               timeout=300,
           )
           for op in ("op1", "op2"):
@@ -182,7 +183,7 @@ pkgs.testers.runNixOSTest {
                   f" | trust-ops unseal submit {SITE} --audit-dir /root/audit --node {node} --actor {op}"
               )
           admin.wait_until_succeeds(
-              f"trust-ops node seal-status {SITE} --node {node} | grep -q sealed=false",
+              f"trust-ops node seal-status {SITE} --node {node} | grep -c sealed=false",
               timeout=300,
           )
 

@@ -30,20 +30,24 @@ jobs that mirror the verification checklist:
   / 16 GiB) cannot hold all their VMs at once. Each check is retried once,
   because the test driver's virtio console can transiently stall on nested KVM.
 
-Nix is installed by `DeterminateSystems/determinate-nix-action`, which also
-configures the runner for KVM (exporting `DETERMINATE_NIX_KVM`);
-`nix-community/cache-nix-action` shares store paths between runs via the GitHub
-Actions cache. Both are third-party and pinned to commit SHAs. Dependabot keeps
-them current (`.github/dependabot.yml`), and also opens weekly PRs for the
-`flake.lock` inputs (`nixpkgs`, `lanzaboote`, `colmena`).
+Nix is installed by `cachix/install-nix-action`, which also configures the
+runner for KVM; `nix-community/cache-nix-action` shares store paths between runs
+via the GitHub Actions cache. The installer must stay upstream Nix: the cache
+action cannot merge the store database of Determinate Nix. Action versions are
+locked to commits in `.github/workflows/actions.lock` (update it with
+`gh actions-lock`). Dependabot (`.github/dependabot.yml`) opens weekly PRs for
+the actions and for the `flake.lock` inputs (`nixpkgs`, `lanzaboote`,
+`colmena`).
 
 ### Cache
 
-`/nix` is cached as one entry, `nix-Linux-<commit>`, to stay within the 10 GB
+`/nix` is cached as one entry, `nix-v2-Linux-<commit>`, to stay within the 10 GB
 that GitHub gives a repository:
 
-- Only the `vm-tests` job of a push to `main` saves it, then purges the older
-  entries. Every other job and event restores the newest one.
+- Only the `vm-tests` job of a push to `main` saves it. Every other job and
+  event restores the newest one.
+- After that, the `purge-cache` job deletes the entries older than the new one.
+  It is the only job that may delete caches (`actions: write`).
 - Before saving, it collects garbage down to what is rooted: the VM test drivers
   and results, the other checks, the host closures, the packages and the dev
   shell. Compilers that only built those are dropped, so a PR that changes Rust
