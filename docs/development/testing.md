@@ -84,6 +84,11 @@ weight: 4
   commit, another signer, a rewritten `main` and a testing branch; does not
   build what the cache lacks. The "system" is a stand-in derivation, so no
   NixOS closure is switched.
+- **`rollout`** (3 VMs: two nodes, and the forge with etcd): `trust-rollout`
+  deploys on one node at a time; leaves an unhealthy cluster alone; keeps the
+  lock after a failed switch or check, which stops the other node; resumes
+  after a restart. A kept lock alerts, a hold taken by hand stays, and a commit
+  reverted before it was deployed is not confirmed. The health check is a stand-in and etcd has no TLS.
 - **`node-tls`** (1 VM): `trust-tls` makes the node's keys and requests; it
   installs a certificate only if it is for that key, names the node and chains
   to the installed root, and does not replace the root unasked. The certificates
@@ -95,7 +100,9 @@ weight: 4
   lab); `bao apply`, `generate-ca`, `csr`, `import-signed` and a clean
   `verify`; etcd, Patroni and SPIRE stay down until the datastore CAs are
   pinned, then every node gets its certificates at the first try; after all
-  nodes crash, unsealing is the only manual step. Secure Boot and disk
+  nodes crash, unsealing is the only manual step. The rollout gate's health
+  check passes on the formed cluster and fails with a Patroni member stopped.
+  Secure Boot and disk
   encryption are off, and the CA certificates are copied to the profile's
   default paths instead of pinned in a configuration and deployed.
 - **`spire-db`** (4 VMs: three datastore nodes, each with etcd, Patroni and a

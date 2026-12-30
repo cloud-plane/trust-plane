@@ -19,11 +19,8 @@
 # the real system closure.
 { self, pkgs, ... }:
 let
-  snakeoil = import ./lib/snakeoil-ssh.nix { inherit pkgs; };
-
-  # A public test key for the VM's binary cache. Never use it outside tests.
-  cacheSecretKey = "trust-pull-test-1:0DdQCoBqUYG5pG3XQsq2l6hqgYh/tDvwyuPolvTWiSGgSGnLb6wrQRTbfIscJ3U0LES3zCHqQ+eL55f8PbrG8Q==";
-  cachePublicKey = "trust-pull-test-1:oEhpy2+sK0EU23yLHCd1NCxEt8wh6kPni+eX/D26xvE=";
+  forge = import ./lib/pull-forge.nix { inherit pkgs; };
+  inherit (forge) snakeoil cacheSecretKey cachePublicKey;
 
   siteFlake = pkgs.writeText "flake.nix" ''
     {
@@ -55,29 +52,7 @@ in
 pkgs.testers.runNixOSTest {
   name = "trust-pull";
 
-  nodes.forge =
-    { pkgs, ... }:
-    {
-      virtualisation.writableStore = true;
-      nix.settings = {
-        experimental-features = [
-          "nix-command"
-          "flakes"
-        ];
-        substituters = pkgs.lib.mkForce [ ];
-      };
-      users.users.git = {
-        isNormalUser = true;
-        openssh.authorizedKeys.keys = [ snakeoil.snakeOilEd25519PublicKey ];
-      };
-      services.openssh.enable = true;
-      services.nginx = {
-        enable = true;
-        virtualHosts.forge.root = "/srv/cache";
-      };
-      networking.firewall.allowedTCPPorts = [ 80 ];
-      environment.systemPackages = [ pkgs.git ];
-    };
+  nodes.forge = forge.module;
 
   nodes.node = {
     imports = [ self.nixosModules.pull ];

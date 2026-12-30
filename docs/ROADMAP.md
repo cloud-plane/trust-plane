@@ -71,10 +71,13 @@
   `trust-ops-e2e` on one node); hosts, etcd, Patroni and SPIRE are checked by
   the dev lab alone, and nothing runs either on a schedule.
 - Pull deployment (design 7.5): `trust.pull` has a node follow its site
-  repository, proven by the `pull` VM test with a stand-in system closure; a
-  deployment waits for root (`comin confirmation accept`). The rollout gate, the
-  revision reports and the staleness alert are not implemented, no site or lab
-  uses it, and GitHub's merge signature is untried.
+  repository, proven by the `pull` VM test with a stand-in system closure. A
+  deployment waits for root (`comin confirmation accept`) or for the rollout
+  gate `trust-rollout`, which deploys one node at a time (the `rollout` VM test;
+  `tier1-cluster` runs the Tier 1 health check). The gate's etcd lock is untried
+  over TLS. A kept lock is only a journal entry of priority `err`. The revision
+  reports and the staleness alert are not implemented, no site or lab uses pull,
+  and GitHub's merge signature is untried.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - The Tier 1 profile's two audit devices are both files on the same node

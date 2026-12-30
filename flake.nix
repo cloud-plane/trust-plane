@@ -80,14 +80,21 @@
           ./modules/disk-layout.nix
         ];
         spire-db = ./modules/spire-db.nix;
-        pull.imports = [
-          comin.nixosModules.comin
-          ./modules/pull.nix
-        ];
+        pull = {
+          # imported by `tier1` and by `mkFleet`
+          key = "trust-plane#nixosModules.pull";
+          imports = [
+            comin.nixosModules.comin
+            ./modules/pull.nix
+          ];
+        };
         spire = ./modules/spire.nix;
         admin-access = ./modules/admin-access.nix;
         # Tier 1 baseline (enables all services); needs the lanzaboote module.
-        tier1 = ./modules/tier1-profile.nix;
+        tier1.imports = [
+          self.nixosModules.pull
+          ./modules/tier1-profile.nix
+        ];
       };
 
       # --- For downstream repositories ---------------------------------------

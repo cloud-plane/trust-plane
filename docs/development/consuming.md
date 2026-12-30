@@ -17,7 +17,7 @@ and the fleet builder.
 | `nixosModules.default`     | The `trust.*` option set (all six modules). Enables nothing by itself                                                                        |
 | `nixosModules.<component>` | Each module on its own (`tpm-unseal`, `openbao-root`, `spire-db`, `spire`, `admin-access`, `trust-common`)                                   |
 | `nixosModules.disk-layout` | `trust.diskLayout`, with `disko`: [installing a node](#installing-a-node)                                                                    |
-| `nixosModules.pull`        | `trust.pull`, with `comin`: [pull deployment](#pull-deployment)                                                                              |
+| `nixosModules.pull`        | `trust.pull`, with `comin`: [pull deployment](#pull-deployment); part of `tier1`                                                                              |
 | `nixosModules.tier1`       | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
 | `lib.mkFleet`              | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                           |
 | `lib.mkInventory`          | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                             |
@@ -74,9 +74,17 @@ trust.pull = {
 
 The node then builds nothing and substitutes from this cache alone, so the
 site's CI publishes each node's closure before the merge reaches the nodes.
-Every deployment waits for root: `comin confirmation show`, then
-`comin confirmation accept`. Nothing yet keeps three nodes from being confirmed
-at once; confirm one at a time and check the cluster in between.
+Without the rollout gate every deployment waits for root:
+`comin confirmation show`, then `comin confirmation accept`, one node at a time.
+
+`trust.pull.rollout.enable = true` has `trust-rollout` confirm instead, on one
+node at a time, holding a lock in etcd. The Tier 1 profile supplies the etcd of
+the cluster and its health check. Enable it once the cluster is initialised and
+healthy. A deployment or check that fails leaves the lock held and is logged at
+priority `err` with the prefix `ALERT:`, which nothing forwards yet: after the fix is merged and the nodes have it,
+`trust-rollout unlock` on one node, as root. `trust-rollout lock <name>` holds
+the nodes back, for example during a push. A new version of the gate takes
+effect at its next restart, not at the switch that brings it.
 
 ## `lib.mkFleet`
 

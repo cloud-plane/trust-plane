@@ -6,14 +6,48 @@
 #
 # The site supplies the repository, a read credential, the signer keys and the
 # binary cache. A deployment waits for root to confirm it
-# (`comin confirmation accept`); the rollout gate that would confirm it across
-# the cluster is not implemented.
-{ config, lib, ... }:
+# (`comin confirmation accept`), or for the rollout gate, `rollout`, which
+# confirms on one node of the cluster at a time.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.trust.pull;
   # go-git logs in as the configured user, not as the one in the URL
   urlUser = builtins.match "ssh://([^@/]+)@.*" cfg.url;
   sshUser = if urlUser == null then "git" else lib.head urlUser;
+
+  trust-rollout = pkgs.callPackage ../pkgs/trust-rollout {
+    protoDir = "${config.services.comin.package.src}/pkg/protobuf";
+    configFile = pkgs.writeText "trust-rollout.json" (
+      builtins.toJSON {
+        node = config.networking.hostName;
+        inherit (cfg.rollout)
+          healthCommand
+          healthTimeoutSeconds
+          deployTimeoutSeconds
+          lockKey
+          ;
+        inherit (cfg.rollout.etcd)
+          endpoints
+          caFile
+          certFile
+          keyFile
+          ;
+      }
+    );
+  };
+
+  etcdFile =
+    what:
+    lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "${what} for etcd. A path on the node.";
+    };
 in
 {
   options.trust.pull = {
@@ -77,6 +111,46 @@ in
       default = 60;
       description = "How often the repository is fetched.";
     };
+
+    rollout = {
+      enable = lib.mkEnableOption "the rollout gate, which confirms deployments on one node at a time";
+
+      etcd = {
+        endpoints = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          description = "etcd of the cluster, which holds the rollout lock.";
+        };
+        caFile = etcdFile "CA certificate";
+        certFile = etcdFile "Client certificate";
+        keyFile = etcdFile "Client key";
+      };
+
+      healthCommand = lib.mkOption {
+        type = lib.types.str;
+        description = ''
+          Program that exits 0 when the cluster and this node are healthy.
+          Run before a deployment and, until it passes, after it.
+        '';
+      };
+
+      healthTimeoutSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 600;
+        description = "How long the cluster may take to become healthy after a deployment.";
+      };
+
+      deployTimeoutSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1800;
+        description = "How long a deployment may take.";
+      };
+
+      lockKey = lib.mkOption {
+        type = lib.types.str;
+        default = "/trust/rollout/lock";
+        description = "etcd key of the rollout lock.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -136,6 +210,22 @@ in
       # and unit files `allowSubstitutes = false`, hence the second setting.
       max-jobs = 0;
       always-allow-substitutes = true;
+    };
+
+    environment.systemPackages = lib.mkIf cfg.rollout.enable [ trust-rollout ];
+
+    systemd.services.trust-rollout = lib.mkIf cfg.rollout.enable {
+      description = "Rollout gate of pull deployment";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "comin.service" ];
+      # a switch is what it watches; the new version starts at the next boot
+      restartIfChanged = false;
+      serviceConfig = {
+        ExecStart = "${lib.getExe' trust-rollout "trust-rollout"} run";
+        StateDirectory = "trust-rollout";
+        Restart = "always";
+        RestartSec = 10;
+      };
     };
   };
 }

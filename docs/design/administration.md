@@ -140,9 +140,9 @@ its compensating control (extra review, logging alert) in the change system.
 
 #### Pull deployment
 
-Implemented (`trust.pull`, the `pull` VM test): the agent, its signature and
-history checks, the confirmation by root and the binary cache. Not implemented:
-the rollout gate, the revision reports and the staleness alert.
+Implemented (`trust.pull`, the `pull` and `rollout` VM tests): the agent, its
+signature and history checks, the confirmation by root, the binary cache and the
+rollout gate. Not implemented: the revision reports and the staleness alert.
 
 **Agent.** Each node runs [`comin`](https://github.com/nlewo/comin), which
 polls the site repository, evaluates the node's own `nixosConfigurations`
@@ -216,10 +216,18 @@ confirmation is set to manual, and a `trust-rollout` service supplies it:
    the service calls `comin`'s gRPC interface;
 4. after the switch, repeat the check, then release the lock.
 
+A cluster found unhealthy at step 2 is left alone and the lock is given back,
+nothing having changed; the node tries again after half a minute. The checks of step 2 reach every etcd member, Patroni
+and every OpenBao from one node; SPIRE answers only locally, so each node
+checks its own at step 4, before it gives the lock back.
+
 A switch that changes `trust-rollout` must not restart it
 (`restartIfChanged = false`); a service that starts and finds the lock in its
-node's name resumes at step 4. A failed switch or check leaves the lock held,
-which stops the other nodes, and alerts.
+node's name resumes at step 4 if it had confirmed a generation, and otherwise
+gives the lock back. A failed switch or check leaves the lock held, which stops
+the other nodes, and alerts. `trust-rollout status`, `lock` and `unlock`, run
+by root on a node, show, take and clear the lock. A lock taken by hand reads
+`manual:<name>`, which no node takes for its own.
 
 **Revisions.** `trust-rollout` publishes to etcd, per node, the newest commit
 `comin` has evaluated, that commit's closure and the running closure. `comin`
@@ -235,7 +243,8 @@ no automatic rollback. The fix is a revert merged to `main`; a node that
 cannot take it is rolled back at its console to the previous generation, which
 `comin` leaves in place until a newer commit changes the closure. `comin` does
 not retry a failed deployment of the same closure. A trust-plane deployer
-clears the held lock.
+clears the held lock, once the nodes have evaluated the fix: a node still
+waiting with the broken closure would be confirmed for it.
 
 **Day 0 and break-glass.** A node is installed from the site repository, and
 the gate cannot pass until the cluster is initialised and healthy. Until then,
