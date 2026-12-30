@@ -9,6 +9,7 @@
 # merge the store database of Determinate Nix. nix-community/cache-nix-action
 # shares /nix between runs as a single GitHub Actions cache entry. Only the
 # vm-tests job of a push to main saves it; every other job and event restores it.
+# The older entries are deleted by a job of their own, the only one that may.
 
 name: CI
 
@@ -59,7 +60,7 @@ jobs:
         # on the whole tree with the devShell's pinned tools.
         run: nix develop .#devShells.x86_64-linux.default --command pre-commit run --all-files --show-diff-on-failure
       - name: nixfmt
-        run: nix fmt -- --check $(git ls-files '*.nix')
+        run: git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
       - name: Flake check (evaluate all outputs)
         run: nix flake check --no-build
       - name: Build trust-tpm-tools
@@ -135,25 +136,20 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: read
-      actions: write # to purge the previous cache entry
     env:
       SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
       # Restores here. After a successful job on main it also collects garbage,
-      # so that only what the links under $RUNNER_TEMP/roots reach is kept,
-      # saves that and purges the older entries.
+      # so that only what the links under $RUNNER_TEMP/roots reach is kept, and
+      # saves that.
       - uses: nix-community/cache-nix-action@v7.0.2
         with:
           primary-key: nix-v2-${{ runner.os }}-${{ github.sha }}
           restore-prefixes-first-match: nix-v2-${{ runner.os }}-
           save: ${{ env.SAVE_CACHE }}
           gc-max-store-size-linux: 0
-          purge: ${{ env.SAVE_CACHE }}
-          purge-prefixes: nix-v2-${{ runner.os }}-
-          purge-created: 0
-          purge-primary-key: never
       - name: Require KVM
         run: |
           if [ ! -w /dev/kvm ]; then
@@ -209,3 +205,27 @@ jobs:
             installables+=(".#nixosConfigurations.${node}.config.system.build.toplevel")
           done
           nix build "${installables[@]}" .#trust-ops .#trust-tpm-tools --out-link "${roots}/shared"
+
+  purge-cache:
+    name: Purge old caches
+    needs: vm-tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # to delete cache entries
+    steps:
+      # Only entries older than the one this run saved: if the save failed,
+      # nothing is deleted.
+      - name: Delete the entries this run replaced
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: nix-v2-${{ runner.os }}-${{ github.sha }}
+          PREFIX: nix-v2-${{ runner.os }}-
+        run: |
+          # shellcheck disable=SC2016 # $saved is jq, not shell
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" \
+            --limit 100 --json id,key,createdAt \
+            --jq '(map(select(.key == env.KEY)) | first | .createdAt) as $saved
+                  | if $saved == null then empty else .[] | select(.createdAt < $saved) | .id end' |
+            xargs -r -n1 gh cache delete --repo "$GITHUB_REPOSITORY"

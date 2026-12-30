@@ -44,8 +44,10 @@ the actions and for the `flake.lock` inputs (`nixpkgs`, `lanzaboote`,
 `/nix` is cached as one entry, `nix-v2-Linux-<commit>`, to stay within the 10 GB
 that GitHub gives a repository:
 
-- Only the `vm-tests` job of a push to `main` saves it, then purges the older
-  entries. Every other job and event restores the newest one.
+- Only the `vm-tests` job of a push to `main` saves it. Every other job and
+  event restores the newest one.
+- After that, the `purge-cache` job deletes the entries older than the new one.
+  It is the only job that may delete caches (`actions: write`).
 - Before saving, it collects garbage down to what is rooted: the VM test drivers
   and results, the other checks, the host closures, the packages and the dev
   shell. Compilers that only built those are dropped, so a PR that changes Rust
