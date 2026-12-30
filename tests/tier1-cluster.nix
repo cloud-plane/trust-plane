@@ -395,6 +395,13 @@ pkgs.testers.runNixOSTest {
               n.succeed("trust-node-certs expiry")
               n.fail("TRUST_CA_WARN_DAYS=400 trust-node-certs expiry")
 
+      with subtest("the rollout gate's health check follows the cluster"):
+          node2.succeed("${nodes.node2.trust.pull.rollout.healthCommand}")
+          node3.succeed("systemctl stop patroni")
+          node2.wait_until_fails("${nodes.node2.trust.pull.rollout.healthCommand}", timeout=120)
+          node3.succeed("systemctl start --no-block patroni")
+          node2.wait_until_succeeds("${nodes.node2.trust.pull.rollout.healthCommand}", timeout=600)
+
       with subtest("after all nodes crash, unsealing is the only manual step"):
           for n in members:
               n.succeed("sync")

@@ -43,6 +43,12 @@ in
   # Two sites with their own trust domains, federated (design 13).
   spire-federation = import ./spire-federation.nix args;
 
+  # `trust.pull`: a node follows its site repository (design 7.5).
+  pull = import ./pull.nix args;
+
+  # The rollout gate of pull deployment (design 7.5).
+  rollout = import ./rollout.nix args;
+
   # Operator-driven unseal (design 11 D): sealed boot, threshold, and
   # re-seal/re-unseal in place without a reboot.
   manual-unseal = import ./manual-unseal.nix args;

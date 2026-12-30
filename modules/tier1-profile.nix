@@ -6,7 +6,52 @@
 # no site data: the consumer supplies `trust.adminAccess.users` and
 # `.bastionSources` (and hardware, networking, TLS material) in its own
 # modules. Requires the lanzaboote module (added by `lib.mkFleet`).
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  nodes = lib.attrNames config.trust.spireDb.nodes;
+  etcd = config.trust.nodeCerts.certs.etcd;
+
+  # What the rollout gate asks before and after a deployment (design 7.5):
+  # every etcd member, a Patroni leader with all replicas streaming, every
+  # OpenBao unsealed, and this node's SPIRE server. A peer's SPIRE server is
+  # checked by the peer before it gives the lock back.
+  clusterHealth = pkgs.writeShellApplication {
+    name = "trust-cluster-health";
+    runtimeInputs = [
+      config.services.etcd.package
+      pkgs.patroni
+      pkgs.curl
+      pkgs.jq
+      pkgs.spire.server
+    ];
+    text = ''
+      etcdctl --endpoints=https://${config.networking.hostName}:2379 \
+        --cacert=${toString config.trust.spireDb.etcdTls.caFile} \
+        --cert=${toString etcd.certFile} --key=${toString etcd.keyFile} \
+        endpoint health --cluster
+
+      patronictl -c ${config.environment.sessionVariables.PATRONICTL_CONFIG_FILE} list -f json | jq -e '
+        ([.[] | select(.Role == "Leader" and .State == "running")] | length) == 1
+        and ([.[] | select(.Role != "Leader" and .State == "streaming")] | length) == ${
+          toString (lib.length nodes - 1)
+        }
+      ' > /dev/null
+
+      for node in ${lib.escapeShellArgs nodes}; do
+        curl --fail --silent --show-error --max-time 10 -o /dev/null \
+          --cacert /var/lib/trust/tls/root.pem \
+          "https://$node:8200/v1/sys/health?standbyok=true"
+      done
+
+      spire-server healthcheck -socketPath ${config.services.spire.server.settings.server.socket_path}
+    '';
+  };
+in
 {
   # Measured boot (design 4.3).
   imports = [ ./measured-boot.nix ];
@@ -130,6 +175,18 @@
       onRenew = "systemctl try-restart --no-block spire-server.service";
       units = [ "spire-server" ];
     };
+  };
+
+  # --- Pull deployment (design 7.5) ----------------------------------------
+  # Used only when a site enables `trust.pull` and its gate.
+  trust.pull.rollout = {
+    etcd = {
+      endpoints = map (n: "https://${n}:2379") nodes;
+      caFile = lib.mkDefault (toString config.trust.spireDb.etcdTls.caFile);
+      certFile = lib.mkDefault (toString etcd.certFile);
+      keyFile = lib.mkDefault (toString etcd.keyFile);
+    };
+    healthCommand = lib.mkDefault (lib.getExe clusterHealth);
   };
 
   # --- Administration (design 7) -------------------------------------------

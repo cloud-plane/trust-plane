@@ -15,6 +15,7 @@ weight: 2
 | `lib/`                  | `mkFleet.nix`: the fleet builder exported as `lib.mkFleet` for downstream repositories                                                                                                                                                                                                                                |
 | `templates/fleet/`      | Skeleton downstream flake (`nix flake init -t`). See [Consuming](consuming.md)                                                                                                                                                                                                                                        |
 | `pkgs/trust-tpm-tools/` | Shell tools for the TPM unseal key                                                                                                                                                                                                                                                                                    |
+| `pkgs/trust-rollout/`   | `trust-rollout`, the rollout gate of pull deployment (design 7.5), in Python over `comin`'s gRPC interface and `etcdctl`                                                                                                                                                                                              |
 | `pkgs/trust-ops/`       | Rust workspace for the operator tooling (design 12): `trust-ops-core` (roster, audit chain, Shamir, secrets, the shared `[LEVEL]` log), the online `trust-ops` CLI ([reference](tier1-cli.md)) and the offline `trust-ops-tier0` CLI (a separate package, no network crates); `cargo test` runs in the package builds |
 | `pkgs/virtual-card/`    | Test-only: Nitrokey's OpenPGP and PIV applets as one virtual card behind `vpcd`, for the `virtual-card`, `piv-vpcd` and `lab-ceremony` checks and the lab                                                                                                                                                             |
 | `lab/card`              | The lab's one-file virtual cards, and recorded real ones (the `lab-card` check, with `tests/virtual-cards/`)                                                                                                                                                                                                          |
@@ -30,9 +31,10 @@ weight: 2
 | ------------ | ------------------ | ------------------------------------------------------------ |
 | `nixpkgs`    | `nixos-26.05`      | Everything; `legacyPackages.<system>` is the pkgs everywhere |
 | `lanzaboote` | nix-community HEAD | Measured/Secure Boot UKI for the hosts (design 4.3)          |
-| `colmena`    | zhaofengli/colmena | Fleet deployment from the CI runner (design 7.5)             |
+| `comin`      | `v0.15.0`          | The node's pull deployment agent (design 7.5)                |
+| `colmena`    | zhaofengli/colmena | Fleet deployment by push (design 7.5)                        |
 
-Both `lanzaboote` and `colmena` use `inputs.nixpkgs.follows = "nixpkgs"`, so
+`lanzaboote`, `colmena` and `comin` use `inputs.nixpkgs.follows = "nixpkgs"`, so
 there is exactly one nixpkgs in the graph.
 
 Supported systems: `x86_64-linux` and `aarch64-linux` for `packages`,
@@ -74,6 +76,7 @@ node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew unit
 node-tls.nix        -> options.trust.nodeTls       + trust-tls (keys, requests, certificates)
 disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
 disk-layout.nix    -> options.trust.diskLayout  + the partitions, for disko and nixos-anywhere
+pull.nix           -> options.trust.pull        + comin, substituter, rollout gate (not in the bundle)
 measured-boot.nix  -> lanzaboote settings of a host, trust-secureboot (not in the bundle)
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd
@@ -159,7 +162,7 @@ Per node, `mkFleet` merges, in order:
    settings: `system.stateVersion` (a `mkDefault`), lanzaboote with the `sbctl`
    PKI bundle at `/var/lib/sbctl`, systemd initrd, no swap (secrets must not be
    swapped), all trust-plane services enabled with their TLS/ceremony paths, and
-   the `deploy` account + sudo rules used by colmena from the CI runner. It
+   the `deploy` account + sudo rules used by colmena to push (design 7.5). It
    carries **no** administrators or networks,
 4. a per-node attrset: `networking.hostName`, `trust.tier1Nodes` (all nodes),
    `trust.openbaoRoot.joinPeers` (bootstrap node: none; others: the bootstrap),

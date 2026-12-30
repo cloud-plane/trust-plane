@@ -27,23 +27,26 @@ across the parts of this design.
 
 ### 7.2 Roles
 
-| Role                        | Can                                                                                                                                          | Cannot                                                                   |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| **Custodian** (Tier 0)      | Hold one share; attend ceremonies                                                                                                            | Any Tier 1 access by virtue of the role                                  |
-| **Ceremony officer**        | Run the signed tooling                                                                                                                       | Act without quorum and a witness                                         |
-| **Security officer**        | Approve policy, PKI, Transit, audit and role-model changes; hold the PCR-policy signing approval; review audit; approve emergency operations | Deploy, SSH to hosts, hold shares or operator/admin roles                |
-| **Auditor**                 | Read-only on the external log store and audit configuration                                                                                  | Any write                                                                |
-| **Trust-plane admin**       | Author NixOS/OpenBao/SPIRE changes in git, applied after approval; incident response                                                         | Approve own changes; change audit config; read secrets or key material   |
-| **Trust-plane operator**    | Observability, approved runbooks (restart service, drain node), bastion SSH                                                                  | Writes to policy/PKI/Transit; sudo outside the allowlist                 |
-| **Identity operator**       | `storage-operator` management RPCs within rate limits; observability; runbooks                                                               | Read DEK/KEK/signing keys; approve own emergency rotation; change policy |
-| **Identity admin (deploy)** | Author and apply configuration, images and OPA policy through CI after approval                                                              | Approve own changes; touch the log pipeline                              |
-| **Cloud admin**             | Keystone administration under OPA policy                                                                                                     | Operate hosts; read key material; change OPA policy                      |
-| **Legacy DBA**              | Named DBA on the keystone SQL database; break-glass superuser                                                                                | Access to the SPIRE database or any trust-plane system                   |
-| **KMS operator / deployer** | Same split as identity operator/admin for the KMS OpenBao and KMS service                                                                    | Root OpenBao admin; tenant key material                                  |
+| Role                         | Can                                                                                                                                          | Cannot                                                                   |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| **Custodian** (Tier 0)       | Hold one share; attend ceremonies                                                                                                            | Any Tier 1 access by virtue of the role                                  |
+| **Ceremony officer**         | Run the signed tooling                                                                                                                       | Act without quorum and a witness                                         |
+| **Security officer**         | Approve policy, PKI, Transit, audit and role-model changes; hold the PCR-policy signing approval; review audit; approve emergency operations | Deploy, SSH to hosts, hold shares or operator/admin roles                |
+| **Auditor**                  | Read-only on the external log store and audit configuration                                                                                  | Any write                                                                |
+| **Trust-plane admin**        | Author NixOS/OpenBao/SPIRE changes in git, applied after approval; incident response                                                         | Approve own changes; change audit config; read secrets or key material   |
+| **Trust-plane operator**     | Observability, approved runbooks (restart service, drain node), bastion SSH                                                                  | Writes to policy/PKI/Transit; sudo outside the allowlist                 |
+| **Trust-plane deployer**     | Push merged `main` with colmena; confirm, roll back or unlock a deployment on a node (root)                                                  | Approve the change being deployed; be security officer or auditor        |
+| **Site repository approver** | Approve pull requests; administrators also set branch protection (both count as root)                                                        | Approve own changes                                                      |
+| **Identity operator**        | `storage-operator` management RPCs within rate limits; observability; runbooks                                                               | Read DEK/KEK/signing keys; approve own emergency rotation; change policy |
+| **Identity admin (deploy)**  | Author configuration, images and OPA policy; apply by merge after approval                                                                   | Approve own changes; touch the log pipeline                              |
+| **Cloud admin**              | Keystone administration under OPA policy                                                                                                     | Operate hosts; read key material; change OPA policy                      |
+| **Legacy DBA**               | Named DBA on the keystone SQL database; break-glass superuser                                                                                | Access to the SPIRE database or any trust-plane system                   |
+| **KMS operator / deployer**  | Same split as identity operator/admin for the KMS OpenBao and KMS service                                                                    | Root OpenBao admin; tenant key material                                  |
 
 **Separation of duties:** no one approves their own change; a person holds at
 most one of {trust-plane admin, identity admin, KMS deployer, security officer};
-trust-plane admins hold no identity or KMS operator/admin roles. **Fewer than
+trust-plane admins hold no identity or KMS operator/admin roles. A trust-plane
+deployer may also be a trust-plane admin or operator. **Fewer than
 the escrow threshold** of custodians (at most 2 of 5) may also hold a
 trust-plane admin or security-officer role, so Tier 1 insiders cannot rebuild U
 among themselves. If team size cannot satisfy a rule, record the exception and
@@ -110,13 +113,15 @@ its compensating control (extra review, logging alert) in the change system.
   the repository and alerts on drift. _Current state:_ an operator applies the
   merged repository with the `ci` login; nothing enforces the approvals, and no
   job diffs on a schedule. Who may hold that login is undecided.
-- **Deployment:** nodes pull their system configuration and apply it themselves;
-  nothing pushes to them. It comes from protected `main` (signed commits, two
-  approvals), and CI builds and signs the closure. A new closure also needs a
-  **signed PCR 11 policy**: a separate gate performed by the security officer
-  with the signing key in an HSM, never on the CI runner. A compromised runner
-  can therefore not ship a closure that unseals U. _Current state:_ nodes are
-  deployed by push with colmena; the pull mechanism is not designed.
+- **Deployment:** nodes pull their system configuration and apply it
+  themselves; a trust-plane deployer can also push it with colmena. Either way
+  it comes from protected `main` of the site repository (signed commits, two
+  approvals). With pull, the site's CI builds the closure and signs it for the
+  cache, and pushes nothing. A new closure also needs a **signed PCR 11
+  policy**: a separate gate performed by the security officer with the signing
+  key in an HSM, never on the CI runner. A compromised runner can therefore not
+  ship a closure that unseals U. _Current state:_ nodes are deployed by push
+  with colmena; pull is designed below and implemented in part.
 - **The PCR-policy signing key is equivalent to the escrow quorum**
   ([4.2](tier1/openbao.md)): a signed policy for a malicious closure releases U
   on any node. Signing therefore needs the security officer **and** a second
@@ -132,6 +137,148 @@ its compensating control (extra review, logging alert) in the change system.
   applies only commits with two approvals ([14](tier1/spire.md)); CI has no
   access to SPIRE. The admin API is on a local socket; manual entries are
   break-glass and alert. _Current state:_ nothing applies declared entries yet.
+
+#### Pull deployment
+
+Implemented (`trust.pull`, the `pull` and `rollout` VM tests): the agent, its
+signature and history checks, the confirmation by root, the binary cache, the
+rollout gate, the revision reports and the staleness alert. An alert is a
+journal entry of priority `err`; delivering it to a person is the log
+pipeline's work (7.7), which this repository does not have yet.
+
+**Agent.** Each node runs [`comin`](https://github.com/nlewo/comin), which
+polls the site repository, evaluates the node's own `nixosConfigurations`
+entry, builds it and switches to it. nixpkgs does not package it, so it is a
+pinned flake input of this repository.
+
+**Site repository, not this one.** A node follows its site repository and
+nothing else. This repository is a development repository: it moves without
+two approvals and a site does not trust its `main`. The site pins it, with
+every other input, in `flake.lock`. Taking a newer revision is a pull request
+in the site repository, approved like any other change and built by the site's
+own CI. Such a change shows only new hashes, so the reviewers read the
+upstream difference between the two pinned revisions.
+
+| Upstream (this repository)                          | Site repository                     |
+| --------------------------------------------------- | ----------------------------------- |
+| `trust.pull` module: agent settings, rollout gate   | Repository URL, read credential     |
+| Testing branches disabled, deploy confirmation on   | Allowed signer keys                 |
+| Health check, revision report, staleness alert      | Binary cache URL and public key     |
+| VM test                                             | Pinned inputs; CI builds and signs  |
+
+**Who enforces what.** The site's forge enforces the two approvals: branch
+protection on `main` merges a pull request only with both, allows no direct or
+forced push, and exempts no one, administrators included. The node trusts that
+and does not count approvals. It fetches `main` over an authenticated
+connection to the forge, verifies the signature on the newest commit against
+the keys the site lists (GPG or SSH, any one of them), and refuses a `main`
+that no longer contains the last commit it saw. A restart of `comin` shortens
+that memory to the last commit it deployed, so that a rewrite dropping only
+newer, undeployed commits is then accepted.
+
+Where the forge signs its own merges (on GitHub, merge and squash merges; not
+rebase merges, which the site then disables), that key is the one to list.
+Such a signature shows that the forge made the commit, not that this
+repository approved it: the forge signs commits for every repository it
+hosts. The approval guarantee therefore rests on the forge and on the
+connection to it. A site that wants it to survive a compromised forge or
+mirror lists a key held by a person who signs releases instead.
+
+**Approvers and forge administrators are root on every node.** Two approvers
+together decide what every node runs. A forge administrator can lift the
+branch protection, commit, and have the forge sign it. The site counts both as
+root when it assigns them (7.2), and alerts on every change to the protection
+of `main`.
+
+The deployed commit is state under `/var/lib/comin`; a node that loses it
+accepts any correctly signed commit, including an old one. Testing branches
+stay disabled, because they deploy commits that were never merged.
+
+**Binary cache.** The site's CI builds every node's closure and publishes it
+to a signed cache that the trust plane does not itself host. Nodes substitute
+from it and do not build (`max-jobs = 0`), so a missing path fails the
+deployment instead of compiling on a root-of-trust node. NixOS marks the
+system closure and unit files `allowSubstitutes = false`, so this also needs
+`always-allow-substitutes = true`. A cache outage delays updates and nothing
+else. Evaluation stays on the node, so it needs the pinned inputs (from the
+cache, or by egress to their sources). The cache key decides what a store path
+contains: whoever holds it can ship other contents under the right path, and
+until disks bind to a signed PCR 11 policy ([5](tier1/nodes.md)) such a node
+still unseals.
+
+**Rollout gate.** `comin` knows nothing about other nodes: without a gate, one
+commit restarts etcd, Patroni and SPIRE on all three at once. The deploy
+confirmation is set to manual, and a `trust-rollout` service supplies it:
+
+1. take the rollout lock in etcd;
+2. check that the cluster is healthy (etcd members, a Patroni leader with
+   streaming replicas, OpenBao unsealed, SPIRE healthy);
+3. confirm the pending generation by its identifier, so that a newer one is
+   not accepted unseen. `comin confirmation accept` takes no identifier, so
+   the service calls `comin`'s gRPC interface;
+4. after the switch, repeat the check, then release the lock.
+
+A cluster found unhealthy at step 2 is left alone and the lock is given back,
+nothing having changed; the node tries again after half a minute. The checks of step 2 reach every etcd member, Patroni
+and every OpenBao from one node; SPIRE answers only locally, so each node
+checks its own at step 4, before it gives the lock back.
+
+A switch that changes `trust-rollout` must not restart it
+(`restartIfChanged = false`); a service that starts and finds the lock in its
+node's name resumes at step 4 if it had confirmed a generation, and otherwise
+gives the lock back. A failed switch or check leaves the lock held, which stops
+the other nodes, and alerts. `trust-rollout status`, `lock` and `unlock`, run
+by root on a node, show, take and clear the lock. A lock taken by hand reads
+`manual:<name>`, which no node takes for its own.
+
+**Revisions.** `trust-rollout` publishes to etcd, per node, the newest commit
+`comin` has evaluated, that commit's closure and the running closure. `comin`
+does not deploy a commit that leaves a node's closure unchanged, so a node has
+reached a commit when it has evaluated it and runs its closure, not when it
+last deployed it. A node that has not reached the head of `main` within a set
+time alerts (not in the first ten minutes after its boot), whatever the reason: forge unreachable, signature refused,
+evaluation failed or lock held. A node that is down cannot say so itself, so
+each node also alerts on a peer whose report is that old. The reports need only
+root on a node and etcd (`trust-rollout revisions`); `trust-rollout forget`
+drops the report of a removed node.
+
+**Failure and recovery.** A switch installs the boot entry before it activates,
+so after a failed one the new generation is still the boot default. There is
+no automatic rollback. The fix is a revert merged to `main`; a node that
+cannot take it is rolled back at its console to the previous generation, which
+`comin` leaves in place until a newer commit changes the closure. `comin` does
+not retry a failed deployment of the same closure. A trust-plane deployer
+clears the held lock, once the nodes have evaluated the fix: a node still
+waiting with the broken closure would be confirmed for it.
+
+**Day 0 and break-glass.** A node is installed from the site repository, and
+the gate cannot pass until the cluster is initialised and healthy. Until then,
+and whenever a degraded cluster must take its own fix, a trust-plane deployer
+confirms on one node (`comin confirmation accept`) or pushes.
+
+**Push.** colmena push stays supported, with its `deploy` account, for sites
+that do not run pull and for cases pull cannot serve. It passes neither the
+forge's approvals nor the gate: whoever holds the deploy key is root, and can
+ship what was never merged. So the key is held by deployers only, on hardware,
+never by CI, and each use is logged off the node. A deployer pushes merged
+`main`, one node at a time, holding the rollout lock so that no node pulls
+meanwhile. A node running something other than the closure of `main` raises
+the staleness alert, which also exposes an unmerged push.
+
+**Left to people.**
+
+- A switch does not restart OpenBao (the nixpkgs unit sets
+  `restartIfChanged = false`), so a new OpenBao or its configuration takes
+  effect only at a restart, followed by unseal. Reboots stay manual as well.
+- A node deploys the newest commit and skips those in between. A change made in
+  steps, such as a datastore CA replacement ([13.5](tier1/federation.md)), is
+  merged one step at a time, each after all nodes have reached the previous
+  one.
+- OpenBao's declared configuration is still applied by push (`bao apply`).
+
+**Rejected.** `system.autoUpgrade` has no signature check and no point at which
+to gate. Having CI evaluate and nodes fetch a signed store path makes CI alone
+decide what runs, and drops the commit check.
 
 ### 7.6 Per-area rules
 
@@ -227,12 +374,14 @@ location. Retention 1 year online, 7 years archived (adjust to compliance).
 #### Alerts (page security officer / on-call)
 
 - Trust plane: any `generate-root` or root-policy token use; any emergency
-  identity use; any PCR-policy signature (with closure hash); KMS seal-key use
-  from an unexpected token or address; seal/unseal events, TPM unseal or PCR
-  failures, Raft peer changes; audit device added/removed/failing; policy,
-  auth-method or mount changes not made by CI; drift; Transit key deletion or
-  config change outside schedule; SPIRE entries not declared in git; new SSH
-  login or sudo outside the allowlist; PostgreSQL/etcd role changes.
+  identity use; any PCR-policy signature (with closure hash); KMS seal-key
+  use from an unexpected token or address; seal/unseal events, TPM unseal or
+  PCR failures, Raft peer changes; audit device added/removed/failing;
+  policy, auth-method or mount changes not made by CI; drift; a change to the
+  protection of the site's `main`; a node behind that `main` or a held
+  rollout lock; Transit key deletion or config change outside schedule; SPIRE
+  entries not declared in git; new SSH login or sudo outside the allowlist;
+  PostgreSQL/etcd role changes.
 - Identity: emergency rotation, emergency-store write, quarantine or
   `ClearQuarantine`, DEK rotation outside schedule; management RPC from an
   unknown identity, denied operator action or rate-limit hit; new admin-domain

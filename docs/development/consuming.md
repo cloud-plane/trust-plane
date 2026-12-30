@@ -17,6 +17,7 @@ and the fleet builder.
 | `nixosModules.default`     | The `trust.*` option set (all six modules). Enables nothing by itself                                                                        |
 | `nixosModules.<component>` | Each module on its own (`tpm-unseal`, `openbao-root`, `spire-db`, `spire`, `admin-access`, `trust-common`)                                   |
 | `nixosModules.disk-layout` | `trust.diskLayout`, with `disko`: [installing a node](#installing-a-node)                                                                    |
+| `nixosModules.pull`        | `trust.pull`, with `comin`: [pull deployment](#pull-deployment); part of `tier1`                                                                              |
 | `nixosModules.tier1`       | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
 | `lib.mkFleet`              | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                           |
 | `lib.mkInventory`          | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                             |
@@ -48,8 +49,51 @@ Then, as in this repository:
 
 ```bash
 nix build .#nixosConfigurations.trust-node-01.config.system.build.toplevel
-colmena apply --on @tier1      # from the CI runner only (design 7.5)
+colmena apply --on @tier1      # by a trust-plane deployer (design 7.5)
 ```
+
+## Pull deployment
+
+A node can instead follow the `main` of the site repository (design 7.5).
+`lib.mkFleet` includes the module; it does nothing until enabled, for example in
+`site.nix`:
+
+```nix
+trust.pull = {
+  enable = true;
+  url = "ssh://git@forge.example/site.git";
+  sshKeyFile = "/var/lib/trust/pull/deploy-key"; # read-only, put there by hand
+  knownHostsFile = "/var/lib/trust/pull/known_hosts";
+  signers.sshKeys = [ "ssh-ed25519 AAAA..." ];
+  cache = {
+    url = "https://cache.example";
+    publicKey = "site-1:...";
+  };
+};
+```
+
+The node then builds nothing and substitutes from this cache alone, so the
+site's CI publishes each node's closure before the merge reaches the nodes.
+Without the rollout gate every deployment waits for root:
+`comin confirmation show`, then `comin confirmation accept`, one node at a time.
+
+`trust.pull.rollout.enable = true` has `trust-rollout` confirm instead, on one
+node at a time, holding a lock in etcd. The Tier 1 profile supplies the etcd of
+the cluster and its health check. Enable it once the cluster is initialised and
+healthy. A deployment or check that fails leaves the lock held: after the fix is merged and the nodes have it,
+`trust-rollout unlock` on one node, as root. `trust-rollout lock <name>` holds
+the nodes back, for example during a push. A new version of the gate takes
+effect at its next restart, not at the switch that brings it.
+
+With the gate, each node also reports what it has evaluated and runs
+(`trust-rollout revisions`). A node behind `main` for longer than
+`staleAfterSeconds` (an hour), for any reason, a held lock included, and a peer
+silent for as long, are logged at priority `err` with the prefix `ALERT:` by
+`trust-rollout-report.service`; nothing is judged in the first ten minutes
+after a boot. A lock kept after a failed deployment is alerted at once, and
+repeated, by `trust-rollout.service`. Forward and page on these: nothing else
+does.
+After removing a node, `trust-rollout forget <node>`.
 
 ## `lib.mkFleet`
 
