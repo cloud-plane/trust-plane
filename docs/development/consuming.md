@@ -17,6 +17,7 @@ and the fleet builder.
 | `nixosModules.default`     | The `trust.*` option set (all six modules). Enables nothing by itself                                                                        |
 | `nixosModules.<component>` | Each module on its own (`tpm-unseal`, `openbao-root`, `spire-db`, `spire`, `admin-access`, `trust-common`)                                   |
 | `nixosModules.disk-layout` | `trust.diskLayout`, with `disko`: [installing a node](#installing-a-node)                                                                    |
+| `nixosModules.pull`        | `trust.pull`, with `comin`: [pull deployment](#pull-deployment)                                                                              |
 | `nixosModules.tier1`       | The Tier 1 baseline: enables every service with the standard TLS and ceremony paths, lanzaboote, no swap, the `deploy` account and sudo rule |
 | `lib.mkFleet`              | Builds `nixosConfigurations` and a colmena hive definition from a node description                                                           |
 | `lib.mkInventory`          | Derives the Tier 1 roster (`trust-ops --manifest`) from the fleet, so nodes, URLs and SSH keys are declared once                             |
@@ -50,6 +51,32 @@ Then, as in this repository:
 nix build .#nixosConfigurations.trust-node-01.config.system.build.toplevel
 colmena apply --on @tier1      # by a trust-plane deployer (design 7.5)
 ```
+
+## Pull deployment
+
+A node can instead follow the `main` of the site repository (design 7.5).
+`lib.mkFleet` includes the module; it does nothing until enabled, for example in
+`site.nix`:
+
+```nix
+trust.pull = {
+  enable = true;
+  url = "ssh://git@forge.example/site.git";
+  sshKeyFile = "/var/lib/trust/pull/deploy-key"; # read-only, put there by hand
+  knownHostsFile = "/var/lib/trust/pull/known_hosts";
+  signers.sshKeys = [ "ssh-ed25519 AAAA..." ];
+  cache = {
+    url = "https://cache.example";
+    publicKey = "site-1:...";
+  };
+};
+```
+
+The node then builds nothing and substitutes from this cache alone, so the
+site's CI publishes each node's closure before the merge reaches the nodes.
+Every deployment waits for root: `comin confirmation show`, then
+`comin confirmation accept`. Nothing yet keeps three nodes from being confirmed
+at once; confirm one at a time and check the cluster in between.
 
 ## `lib.mkFleet`
 

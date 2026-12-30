@@ -70,8 +70,11 @@
 - `trust-ops cluster status` reads OpenBao only, on demand (tested by
   `trust-ops-e2e` on one node); hosts, etcd, Patroni and SPIRE are checked by
   the dev lab alone, and nothing runs either on a schedule.
-- Nodes are to pull and apply their own configuration; designed (design 7.5),
-  not implemented: only the push by `colmena` exists.
+- Pull deployment (design 7.5): `trust.pull` has a node follow its site
+  repository, proven by the `pull` VM test with a stand-in system closure; a
+  deployment waits for root (`comin confirmation accept`). The rollout gate, the
+  revision reports and the staleness alert are not implemented, no site or lab
+  uses it, and GitHub's merge signature is untried.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - The Tier 1 profile's two audit devices are both files on the same node

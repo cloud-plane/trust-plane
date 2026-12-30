@@ -17,7 +17,13 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # Fleet deployment (CI runner only; see docs/design/administration.md 7.5).
+    # Pull deployment, the node's agent (design 7.5). Not in nixpkgs.
+    comin = {
+      url = "github:nlewo/comin/v0.15.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Fleet deployment by push (design 7.5).
     colmena = {
       url = "github:zhaofengli/colmena";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -31,6 +37,7 @@
       lanzaboote,
       disko,
       colmena,
+      comin,
       ...
     }:
     let
@@ -73,6 +80,10 @@
           ./modules/disk-layout.nix
         ];
         spire-db = ./modules/spire-db.nix;
+        pull.imports = [
+          comin.nixosModules.comin
+          ./modules/pull.nix
+        ];
         spire = ./modules/spire.nix;
         admin-access = ./modules/admin-access.nix;
         # Tier 1 baseline (enables all services); needs the lanzaboote module.

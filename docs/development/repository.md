@@ -30,9 +30,10 @@ weight: 2
 | ------------ | ------------------ | ------------------------------------------------------------ |
 | `nixpkgs`    | `nixos-26.05`      | Everything; `legacyPackages.<system>` is the pkgs everywhere |
 | `lanzaboote` | nix-community HEAD | Measured/Secure Boot UKI for the hosts (design 4.3)          |
+| `comin`      | `v0.15.0`          | The node's pull deployment agent (design 7.5)                |
 | `colmena`    | zhaofengli/colmena | Fleet deployment by push (design 7.5)                        |
 
-Both `lanzaboote` and `colmena` use `inputs.nixpkgs.follows = "nixpkgs"`, so
+`lanzaboote`, `colmena` and `comin` use `inputs.nixpkgs.follows = "nixpkgs"`, so
 there is exactly one nixpkgs in the graph.
 
 Supported systems: `x86_64-linux` and `aarch64-linux` for `packages`,
@@ -74,6 +75,7 @@ node-certs.nix     -> options.trust.nodeCerts   + certificate restore/renew unit
 node-tls.nix        -> options.trust.nodeTls       + trust-tls (keys, requests, certificates)
 disk-encryption.nix -> options.trust.diskEncryption + initrd unlock, trust-disk
 disk-layout.nix    -> options.trust.diskLayout  + the partitions, for disko and nixos-anywhere
+pull.nix           -> options.trust.pull        + comin settings, substituter (not in the bundle)
 measured-boot.nix  -> lanzaboote settings of a host, trust-secureboot (not in the bundle)
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd

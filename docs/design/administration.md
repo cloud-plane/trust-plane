@@ -121,7 +121,7 @@ its compensating control (extra review, logging alert) in the change system.
   policy**: a separate gate performed by the security officer with the signing
   key in an HSM, never on the CI runner. A compromised runner can therefore not
   ship a closure that unseals U. _Current state:_ nodes are deployed by push
-  with colmena; pull is designed below and not implemented.
+  with colmena; pull is designed below and implemented in part.
 - **The PCR-policy signing key is equivalent to the escrow quorum**
   ([4.2](tier1/openbao.md)): a signed policy for a malicious closure releases U
   on any node. Signing therefore needs the security officer **and** a second
@@ -140,7 +140,9 @@ its compensating control (extra review, logging alert) in the change system.
 
 #### Pull deployment
 
-Designed, not implemented.
+Implemented (`trust.pull`, the `pull` VM test): the agent, its signature and
+history checks, the confirmation by root and the binary cache. Not implemented:
+the rollout gate, the revision reports and the staleness alert.
 
 **Agent.** Each node runs [`comin`](https://github.com/nlewo/comin), which
 polls the site repository, evaluates the node's own `nixosConfigurations`

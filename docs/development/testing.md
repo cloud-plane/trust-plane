@@ -78,6 +78,12 @@ weight: 4
   files and setting `systemd-boot` enrols from, and the documented recovery. The
   node's mounts are checked at evaluation. It does not boot the installed node;
   the lab does.
+- **`pull`** (2 VMs: a node with `trust.pull`, and one machine for the forge,
+  its CI and the binary cache): the node takes a signed commit over SSH,
+  substitutes it from the signed cache and waits for root; refuses an unsigned
+  commit, another signer, a rewritten `main` and a testing branch; does not
+  build what the cache lacks. The "system" is a stand-in derivation, so no
+  NixOS closure is switched.
 - **`node-tls`** (1 VM): `trust-tls` makes the node's keys and requests; it
   installs a certificate only if it is for that key, names the node and chains
   to the installed root, and does not replace the root unasked. The certificates
