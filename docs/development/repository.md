@@ -30,7 +30,7 @@ weight: 2
 | ------------ | ------------------ | ------------------------------------------------------------ |
 | `nixpkgs`    | `nixos-26.05`      | Everything; `legacyPackages.<system>` is the pkgs everywhere |
 | `lanzaboote` | nix-community HEAD | Measured/Secure Boot UKI for the hosts (design 4.3)          |
-| `colmena`    | zhaofengli/colmena | Fleet deployment from the CI runner (design 7.5)             |
+| `colmena`    | zhaofengli/colmena | Fleet deployment by push (design 7.5)                        |
 
 Both `lanzaboote` and `colmena` use `inputs.nixpkgs.follows = "nixpkgs"`, so
 there is exactly one nixpkgs in the graph.
@@ -159,7 +159,7 @@ Per node, `mkFleet` merges, in order:
    settings: `system.stateVersion` (a `mkDefault`), lanzaboote with the `sbctl`
    PKI bundle at `/var/lib/sbctl`, systemd initrd, no swap (secrets must not be
    swapped), all trust-plane services enabled with their TLS/ceremony paths, and
-   the `deploy` account + sudo rules used by colmena from the CI runner. It
+   the `deploy` account + sudo rules used by colmena to push (design 7.5). It
    carries **no** administrators or networks,
 4. a per-node attrset: `networking.hostName`, `trust.tier1Nodes` (all nodes),
    `trust.openbaoRoot.joinPeers` (bootstrap node: none; others: the bootstrap),

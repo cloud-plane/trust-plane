@@ -48,7 +48,7 @@ Then, as in this repository:
 
 ```bash
 nix build .#nixosConfigurations.trust-node-01.config.system.build.toplevel
-colmena apply --on @tier1      # from the CI runner only (design 7.5)
+colmena apply --on @tier1      # by a trust-plane deployer (design 7.5)
 ```
 
 ## `lib.mkFleet`

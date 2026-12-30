@@ -70,8 +70,8 @@
 - `trust-ops cluster status` reads OpenBao only, on demand (tested by
   `trust-ops-e2e` on one node); hosts, etcd, Patroni and SPIRE are checked by
   the dev lab alone, and nothing runs either on a schedule.
-- Nodes are to pull and apply their own configuration; only the push by
-  `colmena` exists.
+- Nodes are to pull and apply their own configuration; designed (design 7.5),
+  not implemented: only the push by `colmena` exists.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - The Tier 1 profile's two audit devices are both files on the same node
