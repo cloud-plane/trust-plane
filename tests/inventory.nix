@@ -187,7 +187,9 @@ pkgs.runCommand "trust-inventory"
 
     echo "== the shipped validator accepts the file =="
     trust-ops roster validate "$onFile" --no-custodians
-    trust-ops roster validate "$offFile" --no-custodians | grep -q W_NO_API_CA
+    # No pipe: `grep -q` exits at the first match and trust-ops then fails to print.
+    trust-ops roster validate "$offFile" --no-custodians > off.out
+    grep -q W_NO_API_CA off.out
     jq -e '.operators | length == 2' "$onFile" >/dev/null
 
     echo "== write renders roster.json and prints the pin =="
