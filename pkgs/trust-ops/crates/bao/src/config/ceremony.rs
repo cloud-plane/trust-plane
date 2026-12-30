@@ -28,6 +28,28 @@ pub fn generate_ca(api: &dyn Api, mount: &str, common_name: &str) -> Result<Stri
     if has_issuer(api, mount)? {
         return Err(BaoError::Ceremony(format!("{mount} already has its CA")));
     }
+    new_ca(api, mount, common_name)
+}
+
+/// Generate the CA that is to replace the one of `mount`, beside it: the old
+/// one goes on signing until the declaration puts the new one first (design
+/// 13.5).
+///
+/// # Errors
+/// Unless the mount has exactly one issuer, or if the write fails.
+pub fn next_ca(api: &dyn Api, mount: &str, common_name: &str) -> Result<String, BaoError> {
+    match list(api, &format!("{mount}/issuers"))?.len() {
+        1 => new_ca(api, mount, common_name),
+        0 => Err(BaoError::Ceremony(format!("{mount} has no CA yet"))),
+        _ => Err(BaoError::Ceremony(format!(
+            "{mount} has more than one CA; retire one before making another"
+        ))),
+    }
+}
+
+/// One more self-signed CA in `mount`; OpenBao signs with it only if it is the
+/// mount's first.
+fn new_ca(api: &dyn Api, mount: &str, common_name: &str) -> Result<String, BaoError> {
     let body = json!({
         "common_name": common_name,
         "key_type": "ec",

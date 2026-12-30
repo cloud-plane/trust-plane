@@ -134,6 +134,18 @@ Transport certificates are yearly and offline: repeat
 then restart OpenBao, unseal, and restart `spire-server`. OpenBao reads its
 certificate only when it starts.
 
+## Datastore CA replacement
+
+Run `lab/trust-lab replace-ca`, and follow along against
+[replacing a datastore CA](../openbao-bootstrap.md#replacing-a-datastore-ca).
+
+**Purpose.** Change the CAs etcd and PostgreSQL trust while SPIRE keeps
+working. Production does it before the yearly end of a CA.
+
+Watch for, in order: both certificates in `$state/site/pki/pki-db.pem`; each
+node deployed and healthy before the next; the signer switched by `bao apply`;
+new node certificates; the old issuer and key named to `--prune`.
+
 ## Secure Boot key rotation
 
 **One of two ways:** run `lab/trust-lab rotate-sb`, **or** type the commands

@@ -94,8 +94,10 @@
   passphrase, TPM and certificate steps after it are by hand.
 - Datastore CAs (design 13.5): the Tier 1 profile, `mkBaoConfig` and the lab use
   `pki-etcd` and `pki-db`, self-signed and pinned by the site. The CAs last one
-  year and their replacement is not written or tested, so a cluster stops when
-  they expire. `tier1-cluster` covers the bootstrap.
+  year. `tier1-cluster` covers the bootstrap and the replacement of both CAs
+  under writes; nothing coordinates the steps, and the only warning is a failed
+  unit on the node. `lab/trust-lab replace-ca` ran once on the
+  three lab VMs; the warning unit has not been seen to fire there.
 - Sites (design 13): Tier 0 has a trust domain, a transport CA and a
   `pki-spire` per site, without a URI constraint, and `pki-spire` is imported
   without the root. Federation is proven by a VM test with hand-written

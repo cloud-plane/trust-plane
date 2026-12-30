@@ -144,11 +144,28 @@ do not stop a client certificate that carries its name in the common name only.
 - **The public certificate is pinned configuration.** It is in the downstream
   repository and reaches the nodes like the rest of their configuration. A
   change to it is reviewed as a change to the manifest is.
-- **Replacing a CA** is a rollout: nodes trust the old and the new certificate,
-  certificates are reissued, the old certificate is removed. Removing it ends
-  its trust at once; under a root anchor a replaced intermediate stays trusted
-  until it expires, unless revocation lists are configured. The rollout is not
-  written or tested yet.
+- **Replacing a CA** takes three reviewed changes without stopping the cluster. The pinned
+  file holds up to two certificates and their order is the declaration: the
+  first signs, the second is only trusted.
+
+  | Step      | Pinned file | What the operator does                                     | Result                     |
+  | --------- | ----------- | ---------------------------------------------------------- | -------------------------- |
+  | Introduce | old, new    | `bao generate-ca --next`, commit, deploy                   | all trust both, old signs  |
+  | Switch    | new, old    | commit, deploy, `bao apply`, renew node certificates       | new signs, both trusted    |
+  | Retire    | new         | commit, deploy, `bao apply --prune` of the old issuer, key | the old key is destroyed   |
+
+  Nodes are deployed one at a time: a changed CA file restarts etcd, Patroni
+  and SPIRE there, and writes pause while they come back (under half a minute in
+  `tier1-cluster`). `apply` switches the signer only between two declared CAs,
+  and only the CA mounts of this table; it never deletes. Before retiring,
+  `trust-node-certs check` on every node confirms that its certificates come
+  from the CA that stays. A node warns, with a failed unit, when its signing CA
+  has less than 60 days left. An expired CA is replaced by the same steps, with
+  the datastore down until the switch.
+
+  Removing a CA ends its trust at once; under a root anchor a replaced
+  intermediate would stay trusted until it expires, unless revocation lists are
+  configured.
 - **Authorization stays by name** where the verifier has it (`pg_ident`), and
   host names are unique across sites, so that a name says which site.
 - **Patroni's REST API** takes mutual TLS under `pki-etcd`.

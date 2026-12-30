@@ -425,3 +425,100 @@ fn a_self_signed_ca_is_made_once() {
     assert!(e.to_string().contains("already has"), "{e}");
     assert!(api.writes.borrow().is_empty());
 }
+
+fn pem(body: &str) -> String {
+    format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n")
+}
+
+/// `pki-db` with the CAs `old` (signing) and `new`, and `chain` declared.
+fn two_cas(chain: &[&str]) -> (Fake, Declared) {
+    let mut declared = Declared::parse(
+        br#"{"version": 1, "mounts": {"pki-db": {"type": "pki", "max_lease_ttl": 3600}}}"#,
+    )
+    .unwrap();
+    declared
+        .issuers
+        .insert("pki-db".into(), chain.iter().map(|c| pem(c)).collect());
+    let api = Fake::default();
+    api.put(
+        "sys/mounts/pki-db",
+        json!({"type": "pki", "config": {"max_lease_ttl": 3600}}),
+    );
+    api.put("pki-db/issuers?list=true", json!({"keys": ["old", "new"]}));
+    for name in ["old", "new"] {
+        api.put(
+            &format!("pki-db/issuer/{name}"),
+            json!({"certificate": pem(name), "key_id": format!("k-{name}")}),
+        );
+    }
+    api.put("pki-db/keys?list=true", json!({"keys": ["k-old", "k-new"]}));
+    api.put("pki-db/config/issuers", json!({"default": "old"}));
+    (api, declared)
+}
+
+fn apply_all(api: &Fake, declared: &Declared) {
+    let findings = verify(api, declared).unwrap();
+    apply(api, declared, &findings, |_| Ok(())).unwrap();
+}
+
+#[test]
+fn a_second_ca_is_made_beside_one_and_no_more() {
+    let api = Fake::default();
+    let e = next_ca(&api, "pki-db", "x").unwrap_err();
+    assert!(e.to_string().contains("no CA yet"), "{e}");
+    api.put("pki-db/issuers?list=true", json!({"keys": ["i"]}));
+    // the fake hands nothing back from a write
+    next_ca(&api, "pki-db", "x").unwrap_err();
+    assert_eq!(*api.writes.borrow(), ["pki-db/root/generate/internal"]);
+    api.writes.borrow_mut().clear();
+    api.put("pki-db/issuers?list=true", json!({"keys": ["i", "j"]}));
+    let e = next_ca(&api, "pki-db", "x").unwrap_err();
+    assert!(e.to_string().contains("retire"), "{e}");
+    assert!(api.writes.borrow().is_empty());
+}
+
+#[test]
+fn the_first_declared_ca_signs_after_apply() {
+    let (api, declared) = two_cas(&["old", "new"]);
+    assert_eq!(drift(&api, &declared), []);
+
+    let (api, declared) = two_cas(&["new", "old"]);
+    assert_eq!(
+        drift(&api, &declared),
+        [(
+            "pki-db/config/issuers".to_owned(),
+            State::Differs(vec!["default".into()])
+        )]
+    );
+    apply_all(&api, &declared);
+    assert_eq!(
+        api.stored.borrow()["pki-db/config/issuers"]["default"],
+        "new"
+    );
+    assert_eq!(drift(&api, &declared), []);
+}
+
+#[test]
+fn the_signer_is_not_switched_away_from_an_undeclared_ca() {
+    let (api, declared) = two_cas(&["new"]);
+    apply_all(&api, &declared);
+    assert!(api.writes.borrow().is_empty());
+    let findings = verify(&api, &declared).unwrap();
+    // the signer is not deleted either
+    for id in ["pki-db/issuer/old", "pki-db/key/k-old"] {
+        prune(&api, &findings, &[id.to_owned()], |_| Ok(())).unwrap_err();
+    }
+}
+
+#[test]
+fn a_retired_ca_is_pruned_with_its_key() {
+    let (api, declared) = two_cas(&["new"]);
+    api.put("pki-db/config/issuers", json!({"default": "new"}));
+    let findings = verify(&api, &declared).unwrap();
+    let ids = ["pki-db/issuer/old", "pki-db/key/k-old"].map(str::to_owned);
+    prune(&api, &findings, &ids, |_| Ok(())).unwrap();
+    assert_eq!(
+        *api.writes.borrow(),
+        ["delete pki-db/issuer/old", "delete pki-db/key/k-old"]
+    );
+}

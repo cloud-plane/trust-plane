@@ -315,6 +315,86 @@ pkgs.testers.runNixOSTest {
           )
           assert "spiffe://${domain}/before" in node3.succeed(SHOW)
 
+      # Design 13.5: the pinned file holds both CAs for a while, the signer first.
+      MOUNTS = ("pki-etcd", "pki-db")
+      cas = {m: {"old": admin.succeed(f"cat /root/{m}.pem").strip() + "\n"} for m in MOUNTS}
+
+      # Commit and deploy: a new CA file in the store changes the units that
+      # read it, and they restart. One node at a time.
+      def declare(*generations):
+          for m in MOUNTS:
+              put(admin, f"/root/{m}.pem", "".join(cas[m][g] for g in generations))
+          admin.succeed(
+              "jq --rawfile e /root/pki-etcd.pem --rawfile d /root/pki-db.pem"
+              " '.issuers += {\"pki-etcd\": $e, \"pki-db\": $d}' /root/bao.json"
+              " > /root/pinned.json && mv /root/pinned.json /root/bao.json"
+          )
+
+      def deploy():
+          for n in members:
+              for m in MOUNTS:
+                  put(n, f"{TLS}/{m}.pem", admin.succeed(f"cat /root/{m}.pem"))
+              n.succeed("systemctl restart etcd patroni spire-server")
+              datastore_formed()
+              n.wait_until_succeeds(HEALTHY, timeout=600)
+
+      with subtest("the datastore CAs are replaced while SPIRE keeps writing"):
+          writer = (
+              "i=0; while :; do i=$((i+1)); spire-server entry create -socketPath ${socket}"
+              " -selector unix:user:w$i -parentID spiffe://${domain}/test"
+              " -spiffeID spiffe://${domain}/w$i > /dev/null 2>&1 && date +%s >> /root/writes;"
+              " sleep 1; done"
+          )
+          put(node1, "/root/writer.sh", writer)
+          node1.succeed(
+              "systemd-run --unit=writer -p Environment=PATH=/run/current-system/sw/bin"
+              " bash /root/writer.sh"
+          )
+          node1.wait_until_succeeds("test -s /root/writes")
+
+          # 1. both trusted, the old one signs
+          for m in MOUNTS:
+              cas[m]["new"] = bao("generate-ca", "--mount", m, "--next").strip() + "\n"
+          declare("old", "new")
+          bao("verify")
+          deploy()
+          for n in members:
+              n.succeed("trust-node-certs check")
+
+          # 2. the new one signs, both trusted
+          declare("new", "old")
+          drift = bao("verify", expect=2)
+          assert "pki-db/config/issuers (default)" in drift, drift
+          deploy()
+          bao("apply")
+          for n in members:
+              n.fail("trust-node-certs check")
+              n.succeed("TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew")
+              n.succeed("trust-node-certs check")
+          datastore_formed()
+
+          # 3. the old one is destroyed
+          declare("new")
+          deploy()
+          drift = bao("verify", expect=2)
+          retired = [
+              line.split()[1]
+              for line in drift.splitlines()
+              if line.startswith("unknown")
+          ]
+          assert len(retired) == 4, drift
+          bao("apply", *[arg for i in retired for arg in ("--prune", i)])
+          bao("verify")
+
+          node1.succeed("systemctl stop writer")
+          writes = [int(t) for t in node1.succeed("cat /root/writes").split()]
+          gap = max(b - a for a, b in zip(writes, writes[1:]))
+          print(f"{len(writes)} writes, longest gap {gap}s")
+          assert gap < 120, f"writes stopped for {gap}s"
+          for n in members:
+              n.succeed("trust-node-certs expiry")
+              n.fail("TRUST_CA_WARN_DAYS=400 trust-node-certs expiry")
+
       with subtest("after all nodes crash, unsealing is the only manual step"):
           for n in members:
               n.succeed("sync")
