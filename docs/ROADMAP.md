@@ -73,11 +73,12 @@
 - Pull deployment (design 7.5): `trust.pull` has a node follow its site
   repository, proven by the `pull` VM test with a stand-in system closure. A
   deployment waits for root (`comin confirmation accept`) or for the rollout
-  gate `trust-rollout`, which deploys one node at a time (the `rollout` VM test;
-  `tier1-cluster` runs the Tier 1 health check). The gate's etcd lock is untried
-  over TLS. A kept lock is only a journal entry of priority `err`. The revision
-  reports and the staleness alert are not implemented, no site or lab uses pull,
-  and GitHub's merge signature is untried.
+  gate `trust-rollout`, which deploys one node at a time. With the gate, nodes
+  report their revisions to etcd and alert when one stays behind `main` or goes
+  silent (the `rollout` VM test; `tier1-cluster` runs the Tier 1 health check).
+  The gate's etcd access is untried over TLS. An alert is only a journal entry
+  of priority `err`, which nothing ships or pages yet. No site or lab uses
+  pull, and GitHub's merge signature is untried.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - The Tier 1 profile's two audit devices are both files on the same node

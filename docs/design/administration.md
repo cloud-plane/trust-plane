@@ -141,8 +141,10 @@ its compensating control (extra review, logging alert) in the change system.
 #### Pull deployment
 
 Implemented (`trust.pull`, the `pull` and `rollout` VM tests): the agent, its
-signature and history checks, the confirmation by root, the binary cache and the
-rollout gate. Not implemented: the revision reports and the staleness alert.
+signature and history checks, the confirmation by root, the binary cache, the
+rollout gate, the revision reports and the staleness alert. An alert is a
+journal entry of priority `err`; delivering it to a person is the log
+pipeline's work (7.7), which this repository does not have yet.
 
 **Agent.** Each node runs [`comin`](https://github.com/nlewo/comin), which
 polls the site repository, evaluates the node's own `nixosConfigurations`
@@ -234,8 +236,11 @@ by root on a node, show, take and clear the lock. A lock taken by hand reads
 does not deploy a commit that leaves a node's closure unchanged, so a node has
 reached a commit when it has evaluated it and runs its closure, not when it
 last deployed it. A node that has not reached the head of `main` within a set
-time alerts, whatever the reason: forge unreachable, signature refused,
-evaluation failed or lock held.
+time alerts (not in the first ten minutes after its boot), whatever the reason: forge unreachable, signature refused,
+evaluation failed or lock held. A node that is down cannot say so itself, so
+each node also alerts on a peer whose report is that old. The reports need only
+root on a node and etcd (`trust-rollout revisions`); `trust-rollout forget`
+drops the report of a removed node.
 
 **Failure and recovery.** A switch installs the boot entry before it activates,
 so after a failed one the new generation is still the boot default. There is

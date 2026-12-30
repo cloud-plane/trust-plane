@@ -80,11 +80,20 @@ Without the rollout gate every deployment waits for root:
 `trust.pull.rollout.enable = true` has `trust-rollout` confirm instead, on one
 node at a time, holding a lock in etcd. The Tier 1 profile supplies the etcd of
 the cluster and its health check. Enable it once the cluster is initialised and
-healthy. A deployment or check that fails leaves the lock held and is logged at
-priority `err` with the prefix `ALERT:`, which nothing forwards yet: after the fix is merged and the nodes have it,
+healthy. A deployment or check that fails leaves the lock held: after the fix is merged and the nodes have it,
 `trust-rollout unlock` on one node, as root. `trust-rollout lock <name>` holds
 the nodes back, for example during a push. A new version of the gate takes
 effect at its next restart, not at the switch that brings it.
+
+With the gate, each node also reports what it has evaluated and runs
+(`trust-rollout revisions`). A node behind `main` for longer than
+`staleAfterSeconds` (an hour), for any reason, a held lock included, and a peer
+silent for as long, are logged at priority `err` with the prefix `ALERT:` by
+`trust-rollout-report.service`; nothing is judged in the first ten minutes
+after a boot. A lock kept after a failed deployment is alerted at once, and
+repeated, by `trust-rollout.service`. Forward and page on these: nothing else
+does.
+After removing a node, `trust-rollout forget <node>`.
 
 ## `lib.mkFleet`
 

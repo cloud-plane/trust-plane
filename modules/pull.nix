@@ -7,7 +7,8 @@
 # The site supplies the repository, a read credential, the signer keys and the
 # binary cache. A deployment waits for root to confirm it
 # (`comin confirmation accept`), or for the rollout gate, `rollout`, which
-# confirms on one node of the cluster at a time.
+# confirms on one node of the cluster at a time. With the gate, each node also
+# reports its revisions to etcd and alerts when it falls behind.
 {
   config,
   lib,
@@ -26,6 +27,10 @@ let
       builtins.toJSON {
         node = config.networking.hostName;
         inherit (cfg.rollout)
+          reportSeconds
+          staleAfterSeconds
+          runningSystem
+          revisionPrefix
           healthCommand
           healthTimeoutSeconds
           deployTimeoutSeconds
@@ -145,6 +150,35 @@ in
         description = "How long a deployment may take.";
       };
 
+      reportSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 60;
+        description = "How often the node publishes its revisions to etcd.";
+      };
+
+      staleAfterSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 3600;
+        description = ''
+          How long a node may stay behind the head of `main`, or stay silent,
+          before it is alerted on. Alerts are journal entries of priority `err`
+          from `trust-rollout-report.service`, starting with `ALERT:`.
+        '';
+      };
+
+      revisionPrefix = lib.mkOption {
+        type = lib.types.str;
+        default = "/trust/rollout/revisions/";
+        description = "etcd prefix of the revision reports, one key per node.";
+      };
+
+      runningSystem = lib.mkOption {
+        type = lib.types.str;
+        default = "/run/current-system";
+        internal = true;
+        description = "Link to the running closure; VM tests stand in another.";
+      };
+
       lockKey = lib.mkOption {
         type = lib.types.str;
         default = "/trust/rollout/lock";
@@ -213,6 +247,26 @@ in
     };
 
     environment.systemPackages = lib.mkIf cfg.rollout.enable [ trust-rollout ];
+
+    systemd.timers.trust-rollout-report = lib.mkIf cfg.rollout.enable {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnActiveSec = cfg.rollout.reportSeconds;
+        OnUnitActiveSec = cfg.rollout.reportSeconds;
+        AccuracySec = 1;
+      };
+    };
+
+    # apart from the gate, so that a gate stuck in a deployment does not stop it
+    systemd.services.trust-rollout-report = lib.mkIf cfg.rollout.enable {
+      description = "Revision report and staleness alert of pull deployment";
+      after = [ "comin.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe' trust-rollout "trust-rollout"} report";
+        StateDirectory = "trust-rollout";
+      };
+    };
 
     systemd.services.trust-rollout = lib.mkIf cfg.rollout.enable {
       description = "Rollout gate of pull deployment";

@@ -9,6 +9,9 @@
 #  - a node unhealthy after its switch keeps the lock, which stops the other
 #  - a restarted `trust-rollout` resumes the check and releases the lock
 #  - a failed switch keeps the lock until a deployer clears it
+#  - each node reports its commit and closures to etcd; one that does not reach
+#    the head of `main` in time alerts, whatever the reason, and so do its peers
+#    when it stops reporting
 #
 # The unit has no TLS here; the Tier 1 etcd and health check are exercised by
 # `tier1-cluster`.
@@ -36,7 +39,7 @@ let
               builder = "''${bash}/bin/bash";
               args = [
                 "-c"
-                "PATH=''${coreutils}/bin; mkdir -p $out/bin; printf '#!''${bash}/bin/bash\\ncase @VERSION@ in broken*) exit 1 ;; sick*) ${pkgs.coreutils}/bin/touch /var/lib/unhealthy ;; esac\\necho @VERSION@ > /var/lib/deployed\\n' > $out/bin/switch-to-configuration; chmod +x $out/bin/switch-to-configuration; :"
+                "PATH=''${coreutils}/bin; mkdir -p $out/bin; printf '#!''${bash}/bin/bash\\ncase @VERSION@ in broken*) exit 1 ;; sick*) ${pkgs.coreutils}/bin/touch /var/lib/unhealthy ;; esac\\n${pkgs.coreutils}/bin/ln -sfn $(${pkgs.coreutils}/bin/dirname $(${pkgs.coreutils}/bin/dirname $0)) /var/lib/current\\necho @VERSION@ > /var/lib/deployed\\n' > $out/bin/switch-to-configuration; chmod +x $out/bin/switch-to-configuration; :"
               ];
             };
           };
@@ -69,6 +72,10 @@ let
         etcd.endpoints = [ "http://forge:2379" ];
         healthCommand = "${pkgs.writeShellScript "healthy" "test ! -e /var/lib/unhealthy"}";
         healthTimeoutSeconds = 30;
+        reportSeconds = 5;
+        staleAfterSeconds = 40;
+        # the stand-in "system" cannot become /run/current-system
+        runningSystem = "/var/lib/current";
       };
     };
   };
@@ -262,5 +269,72 @@ pkgs.testers.runNixOSTest {
         for n in (node1, node2):
             assert deployed(n, "v3")
         lock_is("free")
+
+    def now(node):
+        return node.succeed("date '+%Y-%m-%d %H:%M:%S'").strip()
+
+    def alerted(node, since, message):
+        node.wait_until_succeeds(
+            f"journalctl -u trust-rollout-report -p err --since '{since}' | grep -qF '{message}'",
+            timeout=180,
+        )
+
+    def current(commit_id):
+        for name in ("node1", "node2"):
+            node1.wait_until_succeeds(
+                f"trust-rollout revisions | grep -q '^{name} current commit={commit_id} '",
+                timeout=180,
+            )
+
+    head = lambda: forge.succeed(f"{REPO} rev-parse HEAD").strip()
+
+    def quiet():
+        """No alert for longer than the staleness threshold."""
+        since = {n: now(n) for n in (node1, node2)}
+        node1.sleep(50)
+        for n, at in since.items():
+            n.fail(f"journalctl -u trust-rollout-report -p err --since '{at}' | grep -q ALERT")
+
+    with subtest("nodes at the head of main report it and do not alert"):
+        current(head())
+        quiet()
+
+    with subtest("a commit that changes no closure is reached without deploying"):
+        forge.succeed(f"{REPO} commit -q --allow-empty -m nothing && {REPO} push -q /home/git/site.git HEAD:main")
+        current(head())
+        quiet()
+
+    with subtest("a node running something else alerts"):
+        since = now(node1)
+        running = node1.succeed("readlink /var/lib/current").strip()
+        node1.succeed("ln -sfn /nix/store/pushed-by-hand /var/lib/current")
+        alerted(node1, since, "ALERT: behind main")
+        node1.succeed(f"ln -sfn {running} /var/lib/current")
+        current(head())
+
+    with subtest("a commit that is refused makes the nodes alert"):
+        since = {n: now(n) for n in (node1, node2)}
+        forge.succeed(
+            f"{REPO} -c commit.gpgsign=false commit -q --allow-empty -m unsigned"
+            f" && {REPO} push -q /home/git/site.git HEAD:main"
+        )
+        for n, at in since.items():
+            alerted(n, at, "ALERT: behind main")
+        commit("v4")
+        for n in (node1, node2):
+            wait_deployed(n, "v4")
+        current(head())
+
+    with subtest("an unreachable forge makes a node alert"):
+        since = now(node1)
+        forge.succeed("systemctl stop sshd.service")
+        alerted(node1, since, "ALERT: behind main")
+        forge.succeed("systemctl start sshd.service")
+        current(head())
+
+    with subtest("a node that stops reporting is noticed by its peers"):
+        since = now(node1)
+        node2.crash()
+        alerted(node1, since, "ALERT: no report from node2")
   '';
 }

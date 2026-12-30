@@ -88,7 +88,10 @@ weight: 4
   deploys on one node at a time; leaves an unhealthy cluster alone; keeps the
   lock after a failed switch or check, which stops the other node; resumes
   after a restart. A kept lock alerts, a hold taken by hand stays, and a commit
-  reverted before it was deployed is not confirmed. The health check is a stand-in and etcd has no TLS.
+  reverted before it was deployed is not confirmed. Each node reports its revisions; a commit with an unchanged
+  closure counts as reached; a node running something else, a refused commit and
+  an unreachable forge alert, as does a peer of a node that stops reporting. The
+  health check is a stand-in and etcd has no TLS.
 - **`node-tls`** (1 VM): `trust-tls` makes the node's keys and requests; it
   installs a certificate only if it is for that key, names the node and chains
   to the installed root, and does not replace the root unasked. The certificates

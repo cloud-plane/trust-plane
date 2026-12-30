@@ -10,6 +10,7 @@ import os
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 import services_pb2
 
@@ -157,6 +158,46 @@ class GateTest(unittest.TestCase):
         self.step(self.gate(lock, comin))
         self.assertEqual(lock.value, rollout.manual("node1"))
         self.assertNotEqual(lock.value, "node1")
+
+
+class ReporterTest(unittest.TestCase):
+    def report(self, booted, last_current=0.0, peer_time=None):
+        """The alerts of a report at time 10000 of a node that is behind."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with open(os.path.join(directory.name, "current-at"), "w") as file:
+            file.write(str(last_current))
+        config = {
+            "node": "node1",
+            "revisionPrefix": "/r/",
+            "runningSystem": "/nowhere",
+            "staleAfterSeconds": 3600,
+        }
+        with mock.patch.dict(os.environ, {"STATE_DIRECTORY": directory.name}):
+            reporter = rollout.Reporter([], Comin(), config)
+        reporter.reports = lambda: (
+            {} if peer_time is None else {"node2": {"time": peer_time}}
+        )
+        errors = io.StringIO()
+        with (
+            mock.patch.object(rollout.time, "time", return_value=10000.0),
+            mock.patch.object(rollout, "booted_at", return_value=booted),
+            mock.patch.object(rollout, "run_etcdctl"),
+            contextlib.redirect_stderr(errors),
+        ):
+            reporter.publish()
+            reporter.watch_peers()
+        return errors.getvalue()
+
+    def test_a_node_long_behind_alerts(self):
+        self.assertIn("behind main", self.report(booted=0.0))
+
+    def test_time_powered_off_is_not_time_behind(self):
+        self.assertEqual(self.report(booted=9900.0), "")
+
+    def test_a_peer_is_not_silent_just_because_this_node_was_off(self):
+        self.assertEqual(self.report(booted=9900.0, peer_time=0.0), "")
+        self.assertIn("no report from node2", self.report(booted=0.0, peer_time=0.0))
 
 
 if __name__ == "__main__":

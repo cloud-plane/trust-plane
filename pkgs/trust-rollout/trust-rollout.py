@@ -4,9 +4,14 @@
 `comin` waits for a confirmation before it switches. `run` gives it while
 holding a lock in etcd, so that one node deploys at a time, and keeps the lock
 when the node or the cluster is not healthy afterwards.
+
+`report`, run by a timer, publishes to etcd what this node has evaluated and
+runs, and alerts when it stays behind the head of `main`, or when another node
+stops reporting.
 """
 
 import argparse
+import base64
 import contextlib
 import json
 import logging
@@ -22,6 +27,9 @@ from google.protobuf import empty_pb2
 
 log = logging.getLogger("trust-rollout")
 
+# time after a boot for `comin` to fetch and evaluate before anything is alerted
+BOOT_GRACE_SECONDS = 600
+
 
 class Failed(Exception):
     """A deployment or the check after it failed: the lock stays held."""
@@ -36,14 +44,7 @@ class Lock:
         self.key = key
 
     def _run(self, args, stdin=None):
-        return subprocess.run(
-            self.etcdctl + args,
-            input=stdin,
-            capture_output=True,
-            check=True,
-            text=True,
-            timeout=30,
-        ).stdout
+        return run_etcdctl(self.etcdctl, args, stdin)
 
     def _txn(self, compare, request):
         out = self._run(["txn", "-w", "json"], f"{compare}\n\n{request}\n\n\n")
@@ -62,19 +63,140 @@ class Lock:
         self._run(["del", self.key])
 
 
+def revisions(state, running_system):
+    """What `comin` has fetched and evaluated, and what the node runs."""
+    report = {
+        "head": "",
+        "commit": "",
+        "closure": "",
+        "running": os.path.realpath(running_system),
+        "fetched": False,
+    }
+    for remote in state.fetcher.git_repository_status.remotes[:1]:
+        report["head"] = remote.main.commit_id
+        report["fetched"] = bool(
+            remote.fetched.value
+            and not remote.fetch_error_msg
+            and not remote.main.error_msg
+        )
+    evaluated = [
+        g
+        for g in [*state.store.generations, state.builder.generation]
+        if g.eval_status == "evaluated"
+    ]
+    if evaluated:
+        newest = max(evaluated, key=lambda g: g.eval_ended_at.ToNanoseconds())
+        report["commit"] = newest.source.git.selected_commit_id
+        report["closure"] = newest.out_path
+    return report
+
+
 def manual(holder):
     """The lock value of a hold taken by hand, which no gate takes for its own,
     even under a node's name."""
     return f"manual:{holder}"
 
 
+def booted_at():
+    return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def state_dir():
     return os.environ.get("STATE_DIRECTORY", "/var/lib/trust-rollout")
+
+
+def is_current(report):
+    """Whether the node has reached the head of `main`: a commit that leaves
+    its closure unchanged is reached by evaluating it, without deploying."""
+    return bool(
+        report["fetched"]
+        and report["head"]
+        and report["commit"] == report["head"]
+        and report["closure"] == report["running"]
+    )
+
+
+class Reporter:
+    def __init__(self, etcdctl, comin, config):
+        self.etcdctl = etcdctl
+        self.comin = comin
+        self.node = config["node"]
+        self.prefix = config["revisionPrefix"]
+        self.running_system = config["runningSystem"]
+        self.stale_after = config["staleAfterSeconds"]
+        self.state_file = os.path.join(state_dir(), "current-at")
+
+    def settling(self):
+        """Just booted: nothing is up to date yet, here or about the peers."""
+        return time.time() - booted_at() < min(BOOT_GRACE_SECONDS, self.stale_after)
+
+    def current_at(self, current):
+        """When the node was last at the head of `main`. A node that never was
+        counts from its first report."""
+        if not current:
+            try:
+                with open(self.state_file, encoding="utf-8") as file:
+                    return float(file.read())
+            except (OSError, ValueError):
+                pass
+        now = time.time()
+        with open(self.state_file, "w", encoding="utf-8") as file:
+            file.write(str(now))
+        return now
+
+    def publish(self):
+        try:
+            report = revisions(
+                self.comin.GetState(empty_pb2.Empty(), timeout=30),
+                self.running_system,
+            )
+        except grpc.RpcError as error:
+            log.warning("comin: %s", error.details())
+            report = dict.fromkeys(("head", "commit", "closure"), "")
+            report["running"] = os.path.realpath(self.running_system)
+            report["fetched"] = False
+        report["current"] = is_current(report)
+        report["current_at"] = self.current_at(report["current"])
+        report["time"] = time.time()
+
+        behind = report["time"] - report["current_at"]
+        if behind > self.stale_after and not self.settling():
+            alert(
+                f"behind main for {int(behind)} s: head={report['head'] or '?'}"
+                f" evaluated={report['commit'] or '?'}"
+                f" fetched={str(report['fetched']).lower()}"
+            )
+        run_etcdctl(self.etcdctl, ["put", self.prefix + self.node], json.dumps(report))
+
+    def reports(self):
+        out = run_etcdctl(self.etcdctl, ["get", "--prefix", "-w", "json", self.prefix])
+        found = {}
+        for kv in json.loads(out).get("kvs", []):
+            name = base64.b64decode(kv["key"]).decode().removeprefix(self.prefix)
+            found[name] = json.loads(base64.b64decode(kv["value"]))
+        return found
+
+    def watch_peers(self):
+        for name, report in self.reports().items():
+            silent = time.time() - report["time"]
+            if name != self.node and silent > self.stale_after and not self.settling():
+                alert(f"no report from {name} for {int(silent)} s")
 
 
 def alert(message):
     # `<3>` is the journal's priority `err`, which is what gets paged
     print(f"<3>ALERT: {message}", file=sys.stderr, flush=True)
+
+
+def run_etcdctl(etcdctl, args, stdin=None):
+    return subprocess.run(
+        etcdctl + args,
+        input=stdin,
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=30,
+    ).stdout
 
 
 class Gate:
@@ -229,6 +351,10 @@ def main():
     lock_parser = commands.add_parser("lock", help="hold the lock, e.g. during a push")
     lock_parser.add_argument("holder")
     commands.add_parser("unlock", help="clear the lock, whoever holds it")
+    commands.add_parser("report", help="publish this node's revisions (the timer)")
+    commands.add_parser("revisions", help="print what every node has and runs")
+    forget = commands.add_parser("forget", help="drop a removed node's report")
+    forget.add_argument("node")
     args = parser.parse_args()
 
     with open(args.config, encoding="utf-8") as file:
@@ -238,6 +364,10 @@ def main():
         if config[key]:
             etcdctl.append(f"--{flag}={config[key]}")
     lock = Lock(etcdctl, config["lockKey"])
+    logging.basicConfig(format="%(levelname)s %(message)s", level=logging.INFO)
+    channel = grpc.insecure_channel("unix:///run/comin-grpc.sock")
+    comin = services_pb2_grpc.CominStub(channel)
+    reporter = Reporter(etcdctl, comin, config)
 
     if args.command == "status":
         print(lock.holder() or "free")
@@ -246,8 +376,25 @@ def main():
             sys.exit(f"held by {lock.holder()}")
     elif args.command == "unlock":
         lock.clear()
+    elif args.command == "report":
+        try:
+            reporter.publish()
+            reporter.watch_peers()
+        except subprocess.SubprocessError as error:
+            # the node's own staleness is judged without etcd
+            log.warning("%s", getattr(error, "stderr", None) or error)
+    elif args.command == "revisions":
+        for name, report in sorted(reporter.reports().items()):
+            print(
+                name,
+                "current" if report["current"] else "behind",
+                f"commit={report['commit']} head={report['head']}",
+                f"closure={report['closure']} running={report['running']}",
+                f"reported={int(time.time() - report['time'])}s-ago",
+            )
+    elif args.command == "forget":
+        run_etcdctl(etcdctl, ["del", reporter.prefix + args.node])
     else:
-        logging.basicConfig(format="%(levelname)s %(message)s", level=logging.INFO)
         args.node = config["node"]
         args.health_command = config["healthCommand"]
         args.health_timeout = config["healthTimeoutSeconds"]
@@ -255,8 +402,7 @@ def main():
         args.interval = 2
         args.backoff = 30
         args.state_dir = state_dir()
-        channel = grpc.insecure_channel("unix:///run/comin-grpc.sock")
-        Gate(lock, services_pb2_grpc.CominStub(channel), args).run()
+        Gate(lock, comin, args).run()
 
 
 if __name__ == "__main__":
