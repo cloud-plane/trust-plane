@@ -142,7 +142,8 @@ alias token='gpg --decrypt root-token.pgp'
    trust.spireDb.etcdTls.caFile = ./pki/pki-etcd.pem;
    ```
 
-   The two CAs last one year. Replacing one is not written or tested yet.
+   The two CAs last one year:
+   [replace them](#replacing-a-datastore-ca) before that.
 
 4. The SPIRE database, once Patroni has a leader (on the leader):
 
@@ -152,6 +153,45 @@ alias token='gpg --decrypt root-token.pgp'
    ```
 
 `lab/trust-lab configure` runs these steps in the [lab](lab/index.md).
+
+## Replacing a datastore CA
+
+A node's `trust-ca-expiry` unit fails 60 days before the CA that signs ends.
+The pinned file then holds, for a while, the old and the new certificate; the
+first one signs
+([design 13.5](../design/tier1/federation.md#135-which-ca-each-verifier-trusts)).
+Do the steps for `pki-etcd` and `pki-db` alike or one after the other. Each
+step is a commit; deploy one node at a time and check the cluster in between.
+
+1. Make the new CA and append it to the file, after the old one. Commit, render
+   `bao.json`, deploy.
+
+   ```sh
+   token | trust-ops bao generate-ca --mount pki-db --next --actor <you> >> pki/pki-db.pem
+   token | trust-ops bao verify     # exit 0
+   ```
+
+2. Move the new certificate to the top of the file. Commit, render, deploy,
+   then switch the signer and renew on every node:
+
+   ```sh
+   token | trust-ops bao apply --actor <you>
+   sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew   # each node
+   sudo trust-node-certs check                                    # each node
+   ```
+
+   Go on only when `check` succeeds on every node.
+
+3. Delete the old certificate from the file. Commit, render, deploy. `verify`
+   now reports the old issuer and its key as `unknown`; name both:
+
+   ```sh
+   token | trust-ops bao verify
+   token | trust-ops bao apply --actor <you> \
+     --prune pki-db/issuer/<id> --prune pki-db/key/<id>
+   ```
+
+   The old key is gone after this.
 
 ## Retiring the root token
 

@@ -25,7 +25,7 @@ mod retire;
 #[cfg(test)]
 mod tests;
 
-pub use ceremony::{Subject, csr, generate_ca, has_issuer, import_signed};
+pub use ceremony::{Subject, csr, generate_ca, has_issuer, import_signed, next_ca};
 pub use live::verify;
 pub use retire::retire_root;
 
@@ -294,6 +294,17 @@ pub fn apply(
         }
         api.call("POST", path, Some(&body.into()))?;
         done(path)?;
+    }
+    // Last: the mounts and their CAs are there by now.
+    for mount in CA_MOUNTS {
+        let path = format!("{mount}/config/issuers");
+        if !matches!(state(&path), Some(State::Differs(_))) {
+            continue;
+        }
+        let signer = live::signer(api, declared, mount)?
+            .ok_or_else(|| BaoError::Ceremony(format!("{mount}: the declared CA is not there")))?;
+        api.call("POST", &path, Some(&json!({"default": signer})))?;
+        done(&path)?;
     }
     Ok(())
 }

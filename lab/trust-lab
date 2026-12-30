@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pty
+import re
 import secrets
 import select
 import shutil
@@ -1222,6 +1223,65 @@ def after_rotation(node, operators):
     log(f"{node}: back in all three clusters")
 
 
+def retired(node):
+    """CAs and keys of the datastore mounts that the site no longer declares."""
+    report = bao("verify", node=node, check=False, stdout=subprocess.PIPE).stdout
+    found = [line.split()[1] for line in report.splitlines() if line.startswith("unknown")]
+    return [i for i in found if re.match(r"pki-(etcd|db)/(issuer|key)/", i)]
+
+
+def roll_out(node_command=None):
+    """Deploy the pinned CAs, one node at a time; etcd, Patroni and SPIRE restart."""
+    write_bao_config()
+    for node in NODES:
+        deploy(argparse.Namespace(nodes=[node]))
+        wait_healthy(node)
+        if node_command:
+            on_node(node, node_command, show=True)
+
+
+def replace_ca(_args):
+    """New datastore CAs without stopping the cluster (design 13.5): trust both, switch the
+    signer, destroy the old one."""
+    node = next(n for n in NODES if seal_status(n)["sealed"] == "false")
+    mounts = ("pki-etcd", "pki-db")
+    pinned = {m: SITE / "pki" / f"{m}.pem" for m in mounts}
+    if any(p.read_text().count("BEGIN CERTIFICATE") != 1 for p in pinned.values()):
+        die("a replacement is half done: finish it by hand (docs: OpenBao bootstrap, replacing a CA)")
+    # left over from a run that stopped before the last step
+    old_ids = retired(node)
+    if old_ids:
+        bao("apply", "--actor", "bob", *[a for i in old_ids for a in ("--prune", i)], node=node)
+
+    old = {m: pinned[m].read_text() for m in mounts}
+    new = {
+        m: bao("generate-ca", "--actor", "bob", "--mount", m, "--next", node=node, stdout=subprocess.PIPE).stdout
+        for m in mounts
+    }
+
+    log("1 of 3: every node trusts both CAs; the old one still signs")
+    for m in mounts:
+        pinned[m].write_text(old[m] + new[m])
+    roll_out("sudo trust-node-certs check")
+
+    log("2 of 3: the new CA signs; every node takes new certificates")
+    for m in mounts:
+        pinned[m].write_text(new[m] + old[m])
+    roll_out()
+    bao("apply", "--actor", "bob", node=node)
+    for n in NODES:
+        on_node(n, "sudo env TRUST_CERT_RENEW_PERCENT=100 trust-node-certs renew", show=True)
+        on_node(n, "sudo trust-node-certs check", show=True)
+        wait_healthy(n)
+
+    log("3 of 3: the old CA is destroyed")
+    for m in mounts:
+        pinned[m].write_text(new[m])
+    roll_out()
+    bao("apply", "--actor", "bob", *[a for i in retired(node) for a in ("--prune", i)], node=node)
+    bao("verify", node=node)
+
+
 def ssh(args):
     """A session of the admin account. `sudo` on the node asks the forwarded
     agent, so each session gets an agent of its own that holds the admin key and
@@ -1289,6 +1349,7 @@ def main():
         p = phases.add_parser(name, help=text)
         p.add_argument("nodes", nargs="*", metavar="NODE")
         p.set_defaults(run=func)
+    phases.add_parser("replace-ca", help="replace the etcd and PostgreSQL CAs, one node at a time").set_defaults(run=replace_ca)
     p = phases.add_parser("rotate-sb", help="replace the Secure Boot keys, one node at a time")
     p.add_argument("nodes", nargs="*", metavar="NODE")
     p.set_defaults(run=rotate_sb)

@@ -209,18 +209,38 @@ impl Run<'_> {
             .get(mount)
             .map(|chain| certificates(chain))
             .unwrap_or_default();
+        // A self-signed CA may be replaced, which is two issuers at once.
+        let own_ca = CA_MOUNTS.contains(&mount) && !pinned.is_empty();
+        let signing = if own_ca {
+            default_issuer(self.api, mount)?
+        } else {
+            None
+        };
         let mut used = Vec::new();
         let mut intermediate = None;
+        let mut trusted = Vec::new();
         for issuer in list(self.api, &format!("{mount}/issuers"))? {
             let id = format!("{mount}/issuer/{issuer}");
             let found = self.api.call("GET", &id, None)?.unwrap_or_default();
             let text = |key: &str| found.get(key).and_then(Value::as_str).unwrap_or_default();
-            used.push(text("key_id").to_owned());
+            let key = text("key_id").to_owned();
             let cert = certificates(text("certificate")).into_iter().next();
-            match cert.and_then(|c| pinned.iter().position(|p| *p == c)) {
-                Some(0) => intermediate = Some(issuer),
-                Some(_) => {}
-                None => self.unknown(id, "its certificate is not in the declared chain", true),
+            let position = cert.and_then(|c| pinned.iter().position(|p| *p == c));
+            // The key of a CA that is to go is named too, so both can be pruned.
+            let signs = signing.as_deref() == Some(issuer.as_str());
+            if position.is_some() || signs || !own_ca {
+                used.push(key);
+            }
+            match position {
+                Some(0) => {
+                    trusted.push(issuer.clone());
+                    intermediate = Some(issuer);
+                }
+                Some(_) => trusted.push(issuer),
+                // never delete what signs
+                None => {
+                    self.unknown(id, "its certificate is not in the declared chain", !signs);
+                }
             }
         }
         if !pinned.is_empty() {
@@ -230,13 +250,18 @@ impl Run<'_> {
                 State::Missing
             };
             let command = if CA_MOUNTS.contains(&mount) {
-                format!("trust-ops bao generate-ca --mount {mount}")
+                let next = if used.is_empty() && trusted.is_empty() {
+                    ""
+                } else {
+                    " --next"
+                };
+                format!("trust-ops bao generate-ca --mount {mount}{next}")
             } else {
                 format!("trust-ops bao import-signed --mount {mount} cert.crt.pem")
             };
             self.declared(format!("{mount}/issuers"), state, command);
         }
-        self.issuer_config(mount, intermediate.as_deref())?;
+        self.issuer_config(mount, intermediate.as_deref(), &trusted)?;
         for key in list(self.api, &format!("{mount}/keys"))? {
             if !used.contains(&key) {
                 self.unknown(
@@ -251,7 +276,12 @@ impl Run<'_> {
 
     /// Which issuer signs: the declared intermediate and no other, once it is
     /// there.
-    fn issuer_config(&mut self, mount: &str, intermediate: Option<&str>) -> Result<(), BaoError> {
+    fn issuer_config(
+        &mut self,
+        mount: &str,
+        intermediate: Option<&str>,
+        trusted: &[String],
+    ) -> Result<(), BaoError> {
         let path = format!("{mount}/config/issuers");
         if self.declared.objects.contains_key(&path) {
             return Ok(());
@@ -261,7 +291,16 @@ impl Run<'_> {
         };
         let default = found.remove("default");
         let mut set = differences(&path, &Map::new(), &found);
-        if intermediate.is_some_and(|id| default.as_ref().and_then(Value::as_str) != Some(id)) {
+        let default = default.as_ref().and_then(Value::as_str);
+        if let Some(id) = intermediate.filter(|id| default != Some(*id)) {
+            // Between two declared CAs of the site's own, `apply` switches.
+            let switch =
+                CA_MOUNTS.contains(&mount) && trusted.iter().any(|t| default == Some(t.as_str()));
+            if switch && set.is_empty() {
+                let command = format!("bao write {path} default={id}");
+                self.declared(path, State::Differs(vec!["default".into()]), command);
+                return Ok(());
+            }
             set.push("default".into());
         }
         if !set.is_empty() {
@@ -428,6 +467,36 @@ fn certificates(pem: &str) -> Vec<String> {
         .filter_map(|block| block.split_once("-----END CERTIFICATE-----"))
         .map(|(body, _)| body.split_whitespace().collect())
         .collect()
+}
+
+/// The issuer of `mount` that signs.
+fn default_issuer(api: &dyn Api, mount: &str) -> Result<Option<String>, BaoError> {
+    let found = api.call("GET", &format!("{mount}/config/issuers"), None)?;
+    Ok(found.and_then(|f| {
+        f.get("default")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    }))
+}
+
+/// The issuer of `mount` holding the first declared certificate.
+pub(super) fn signer(
+    api: &dyn Api,
+    declared: &Declared,
+    mount: &str,
+) -> Result<Option<String>, BaoError> {
+    let chain = declared.issuers.get(mount).map(|c| certificates(c));
+    let Some(first) = chain.and_then(|c| c.into_iter().next()) else {
+        return Ok(None);
+    };
+    for issuer in list(api, &format!("{mount}/issuers"))? {
+        let found = api.call("GET", &format!("{mount}/issuer/{issuer}"), None)?;
+        let text = found.as_ref().and_then(|f| f.get("certificate")?.as_str());
+        if text.and_then(|t| certificates(t).into_iter().next()) == Some(first.clone()) {
+            return Ok(Some(issuer));
+        }
+    }
+    Ok(None)
 }
 
 /// The `bao` command for a mount, auth method or audit device.

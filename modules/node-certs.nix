@@ -40,6 +40,21 @@ let
       ) cfg.certs
     );
 
+  caCalls =
+    fn:
+    lib.concatStrings (
+      lib.mapAttrsToList (
+        name: c:
+        lib.optionalString (c.caFile != null)
+          "${fn} ${
+            lib.escapeShellArgs [
+              name
+              "${c.caFile}"
+            ]
+          }\n"
+      ) cfg.certs
+    );
+
   tool = pkgs.writeShellApplication {
     name = "trust-node-certs";
     runtimeInputs = [
@@ -117,6 +132,33 @@ let
         "$hook" || failed=1
       }
 
+      # A CA bundle holds, while the CA is being replaced, two certificates:
+      # the first signs (design 13.5). `openssl x509` reads the first one.
+      # unused when no certificate names its CA
+      # shellcheck disable=SC2329
+      check_one() {
+        local name=$1
+        openssl x509 -in "$2" -out "$work/ca"
+        if openssl verify -CAfile "$work/ca" ${runDir}/"$name.pem" > /dev/null 2>&1; then
+          echo "$name: issued by the signing CA"
+        else
+          echo "$name: not issued by the signing CA of $2" >&2
+          failed=1
+        fi
+      }
+
+      # unused when no certificate names its CA
+      # shellcheck disable=SC2329
+      expiry_one() {
+        local name=$1 days=''${TRUST_CA_WARN_DAYS:-60}
+        # not pinned yet: nothing to warn about
+        [ -e "$2" ] || return 0
+        if ! openssl x509 -in "$2" -noout -checkend $((days * 86400)) > /dev/null; then
+          echo "$name: its CA ends within $days days ($(openssl x509 -in "$2" -noout -enddate))" >&2
+          failed=1
+        fi
+      }
+
       # Plaintext keys only ever exist on a tmpfs.
       work=$(mktemp -d -p /run trust-certs.XXXXXX)
       trap 'rm -rf "$work"' EXIT
@@ -140,8 +182,14 @@ let
           export BAO_TOKEN
       ${certCalls "renew_one"}
           ;;
+        check)
+      ${caCalls "check_one"}
+          ;;
+        expiry)
+      ${caCalls "expiry_one"}
+          ;;
         *)
-          echo "usage: trust-node-certs restore|renew" >&2
+          echo "usage: trust-node-certs restore|renew|check|expiry" >&2
           exit 2
           ;;
       esac
@@ -200,6 +248,14 @@ in
                 type = lib.types.str;
                 description = "PKI mount of the role.";
               };
+              caFile = lib.mkOption {
+                type = lib.types.nullOr lib.types.path;
+                default = null;
+                description = ''
+                  The CA bundle that verifiers of this certificate trust, for
+                  `trust-node-certs check` and `expiry`.
+                '';
+              };
               onRenew = lib.mkOption {
                 type = lib.types.lines;
                 default = "";
@@ -255,6 +311,16 @@ in
           };
         };
       }
+      {
+        # A failed run is the warning: a CA is replaced by hand (design 13.5).
+        trust-ca-expiry = {
+          description = "Warn before a datastore CA ends";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe tool} expiry";
+          };
+        };
+      }
       (lib.listToAttrs (
         map (
           unit:
@@ -265,6 +331,14 @@ in
         ) consumers
       ))
     ];
+
+    systemd.timers.trust-ca-expiry = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitActiveSec = "1d";
+      };
+    };
 
     systemd.timers.trust-certs-renew = {
       wantedBy = [ "timers.target" ];

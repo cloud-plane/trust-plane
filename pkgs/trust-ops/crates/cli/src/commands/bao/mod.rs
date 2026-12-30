@@ -34,7 +34,8 @@ pub enum Bao {
     Verify(verify::Args),
     /// Write what is declared; delete only what `--prune` names.
     Apply(apply::Args),
-    /// Generate a self-signed datastore CA in OpenBao; print its certificate.
+    /// Generate a self-signed datastore CA in OpenBao, with `--next` the one
+    /// that replaces it; print its certificate.
     GenerateCa(generate_ca::Args),
     /// Generate an intermediate's key in OpenBao; its request goes to Tier 0.
     Csr(csr::Args),

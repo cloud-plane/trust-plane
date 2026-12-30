@@ -101,6 +101,7 @@
     clientCertPath = "/var/lib/trust/tls/node-client.pem";
     clientKeyPath = "/var/lib/trust/tls/node-client.key";
     certs.etcd = {
+      inherit (config.trust.spireDb.etcdTls) caFile;
       mount = "pki-etcd";
       commonName = config.networking.hostName;
       role = "node-${config.networking.hostName}";
@@ -111,6 +112,7 @@
       ];
     };
     certs.db = {
+      inherit (config.trust.spireDb.tls) caFile;
       mount = "pki-db";
       commonName = config.networking.hostName;
       role = "node-${config.networking.hostName}";
@@ -121,6 +123,7 @@
       ];
     };
     certs.spire-db-client = {
+      inherit (config.trust.spireDb.tls) caFile;
       mount = "pki-db";
       commonName = "spire-server";
       role = "spire-db-client";
