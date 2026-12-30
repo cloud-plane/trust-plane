@@ -232,6 +232,9 @@ def write_site():
     for name in ("flake.nix", "site.nix", "hardware.nix", "bao.nix"):
         text = (REPO / "lab" / "site" / name).read_text()
         (SITE / name).write_text(text.replace("@trustPlane@", f"git+file://{REPO}"))
+    # A lock, once something has written one, would keep the lab on the commit
+    # of that day instead of the working tree.
+    (SITE / "flake.lock").unlink(missing_ok=True)
     admin = next(p for p in (STATE / "admin_sk.pub", STATE / "admin.pub") if p.exists())
     lab = {
         "gateway": GATEWAY,
