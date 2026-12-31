@@ -1,0 +1,17 @@
+[package]
+name = "trust-ops-spire"
+description = "Declared SPIRE registration entries: validation and comparison (design 14)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
