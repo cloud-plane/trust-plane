@@ -21,6 +21,9 @@ in
   # SPIRE server and agent under the root OpenBao (design 3.2, 4.4).
   spire = import ./spire.nix args;
 
+  # The declared SPIRE entries of a site, followed from git (design 14).
+  spire-reconcile = import ./spire-reconcile.nix args;
+
   # Encrypted root, unlocked by the TPM in the initrd (design 4.3).
   disk-encryption = import ./disk-encryption.nix args;
 

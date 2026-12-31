@@ -866,6 +866,7 @@ dependencies = [
  "trust-ops-bao",
  "trust-ops-card",
  "trust-ops-core",
+ "trust-ops-spire",
  "zeroize",
 ]
 

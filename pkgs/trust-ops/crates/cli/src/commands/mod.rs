@@ -15,4 +15,5 @@ pub mod connect;
 pub mod custodians;
 pub mod node;
 pub mod roster;
+pub mod spire;
 pub mod unseal;

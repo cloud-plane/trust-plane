@@ -79,6 +79,7 @@ disk-layout.nix    -> options.trust.diskLayout  + the partitions, for disko and 
 pull.nix           -> options.trust.pull        + comin, substituter, rollout gate (not in the bundle)
 measured-boot.nix  -> lanzaboote settings of a host, trust-secureboot (not in the bundle)
 spire.nix          -> options.trust.spire.{server,agent} + services.spire
+spire-reconciler.nix -> options.trust.spire.reconciler + trust-spire, its unit and timer (imported by spire.nix)
 admin-access.nix   -> options.trust.adminAccess + sshd/sudo/pam/nftables/auditd
 ```
 
