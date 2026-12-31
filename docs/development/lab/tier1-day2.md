@@ -166,6 +166,72 @@ follow `main`, a `deploy` puts on a node what was never published: after
 `publish`. After [replacing a node](#replace-a-node), run
 `lab/trust-lab pull trust-node-03`.
 
+## SPIRE entries
+
+**Purpose.** Say who gets which identity by merging a file, not by typing
+`spire-server entry create` ([declared entries](../consuming.md#declared-spire-entries)).
+Needs [pull deployment](#pull-deployment): after `lab/trust-lab pull`,
+`trust-node-01` follows the same `main` and writes what
+`$state/site/spire/trust.example.org.json` declares.
+
+`trust-node-02` also plays an IAM host: it runs a SPIRE agent, and a demo
+workload, `iam-api.service`, that asks for its SVID. The agent proves which host
+it is with a certificate `CN=iam` from a CA that the lab makes (`x509pop`), and
+`node-iam` in the declaration selects it. Production's node attestor is open
+(design assumption A10), and its agents run on the workload hosts, not on the
+trust plane.
+
+On `trust-node-01` (`lab/trust-lab ssh trust-node-01`), a minute after `pull`:
+
+```bash
+sudo trust-spire verify; echo "exit $?"            # 0: as declared
+journalctl -u trust-spire-reconciler -n 20
+```
+
+On any other node, the entries are there too, as the servers share a datastore:
+
+```bash
+sudo spire-server entry show -socketPath /run/spire/server/private/api.sock
+```
+
+The workload receives the identity declared for its unit. On `trust-node-02`:
+
+```bash
+sudo systemctl start iam-api
+sudo journalctl -u iam-api -n 30 -o cat | grep 'SPIFFE ID'   # .../iam/api
+```
+
+Any other process there is refused, for example your own shell:
+
+```bash
+sudo spire-agent api fetch x509 -socketPath /run/spire/agent/public/api.sock
+# PermissionDenied: no identity issued
+```
+
+Repair a manual change. On a node:
+
+```bash
+sudo spire-server entry delete -entryID git.iam-api \
+  -socketPath /run/spire/server/private/api.sock
+```
+
+Within a minute the journal of `trust-node-01` reports the entry created again.
+
+Change the declaration. Edit `$state/site/spire/trust.example.org.json`, for
+example the selector of `iam-api` to `systemd:id:other.service`, then merge it:
+
+```bash
+lab/trust-lab publish
+```
+
+A minute after the nodes switched, `sudo systemctl start iam-api` on
+`trust-node-02` fails: nothing declares an identity for that unit any more. Put
+the selector back and `publish`.
+
+A file that fails a check changes nothing: add a misspelled field, `publish`,
+and the unit fails with an `ALERT:` line that names it. Fix the file and
+`publish` again.
+
 ## Reboot and upgrade
 
 **One of two ways:** run `lab/trust-lab reboot`, **or** type the commands below.

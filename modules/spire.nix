@@ -25,6 +25,8 @@ let
   cred = "$CREDENTIALS_DIRECTORY";
 in
 {
+  imports = [ ./spire-reconciler.nix ];
+
   options.trust.spire = {
     server = {
       enable = lib.mkEnableOption "SPIRE server (Tier 1)";

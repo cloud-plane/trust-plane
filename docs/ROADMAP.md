@@ -114,8 +114,16 @@
   `pki-spire` per site, without a URI constraint, and `pki-spire` is imported
   without the root. Federation is proven by a VM test with hand-written
   settings only: `trust.spire` has no setting for it.
-- SPIRE workload registration (design 14) is not implemented: entries are
-  created by hand or by the tests.
+- SPIRE workload registration (design 14): `trust.spire.reconciler` follows a
+  site repository and writes the declared entries (the `spire-reconcile` VM
+  test, with SQLite, the server's own CA and `x509pop` for the agent). It is not
+  in the Tier 1 profile. The dev lab runs it on one node after `lab/trust-lab
+  pull`, over the PostgreSQL datastore of three SPIRE servers, with one agent
+  (`x509pop` from a lab CA) and a demo workload: run once by hand, entries
+  written and held by all three, a deletion repaired, a refused file alerted
+  on, a change applied, and the workload given its SVID and losing it. It is not tried against a
+  real forge. Its log stays in the journal; an alert is only an entry of
+  priority `err`, which nothing ships or pages yet.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts
@@ -147,6 +155,12 @@
   CA from OpenBao over a PostgreSQL datastore, workload SVID, chain to the
   trust bundle ending at `pki-spire`, restart on the stored CA without an OpenBao login, refusal of
   an unaccepted certificate and recovery).
+- `spire-reconcile`: passes (KVM; 12 subtests: declared entries written and a
+  workload SVID through a node entry, manual change and deletion repaired by the
+  timer, unsigned and rewritten heads refused, a refused file and a refused
+  write, a removed workload losing its SVID, the deletion limit, a foreign entry
+  kept until named, an unreachable and a silent git server, a SPIRE server that
+  does not answer).
 - `spire-db`: passes (KVM; 13 subtests: certificates issued by `pki-etcd` and
   `pki-db`, foreign and root-signed certificates refused, Patroni REST over mutual
   TLS,

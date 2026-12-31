@@ -91,3 +91,52 @@ only because the learner fleet is limited to Tier 2-baseline hosts.
   together.
 - **Learners that cannot reach Tier 1** (edge) need phase 2. Until it is
   available they cannot be deployed.
+
+### 5.4 Identity issuers outside the root of trust
+
+**Status: designed, not implemented.**
+
+Some workloads belong to no site and are registered by the system that runs
+them. The case in view is a shared Kubernetes **seed cluster**, which hosts the
+clusters of customers on the cloud and must register their workloads so that
+they can authenticate to IAM. Its registrations follow the life of namespaces
+and cannot wait for a reviewed commit.
+
+Such a cluster gets **its own SPIRE and its own trust domain, outside the root
+of trust**. It is not a site ([13.1](tier1/federation.md)) and not a nested
+server of one: a nested server can sign any ID of the trust domain it belongs
+to. Its customers influence what runs on it, so it is never inside the root of
+trust (rule [2.2.7](trust-model.md)).
+
+```text
+seed cluster                                   site
+  SPIRE, own CA                                  trust plane: unchanged
+  spire-controller-manager
+  workload  --- JWT-SVID over TLS -------->  IAM: trusts the seed's JWT keys,
+                                                  maps seed IDs to limited roles
+```
+
+- **The trust plane does not change.** The seed's SPIRE has its own CA and
+  datastore, not an intermediate under the offline root. No site's SPIRE
+  federates with it, no site reconciler ([14](tier1/spire.md)) writes its
+  entries, and no root OpenBao trusts it.
+- **IAM is the only verifier.** Workloads present a JWT-SVID with an
+  IAM-specific audience over TLS. IAM fetches the seed's signing keys over TLS
+  from a configured address, and refuses seed logins when it cannot get valid
+  ones. Logins from sites are not affected.
+- **Seed identities are tenant identities** (as in rule
+  [2.2.3](trust-model.md)). IAM never grants them an infrastructure role,
+  whatever their path says. This is where the protection lies: whoever
+  administers the seed can issue any ID of its trust domain.
+- **IAM maps a fixed ID template to one project.** There is no grant to the
+  whole trust domain.
+- **The project in an ID comes from what only the seed's provisioner writes**,
+  such as a namespace label protected by admission control. If a customer could
+  set it, they could take another customer's identity.
+- **The seed's SPIRE starts without IAM**: agents attest with the cluster's own
+  service account tokens (`k8s_psat`).
+
+If seed workloads ever need X.509 mutual TLS with a site, the sites must
+federate with the seed. That is a change approved by the trust plane (rule
+[2.2.6](trust-model.md)) and to [13.3](tier1/federation.md), whose first-bundle
+check assumes that both sides share the offline root.

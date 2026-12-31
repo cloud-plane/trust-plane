@@ -134,7 +134,7 @@ its compensating control (extra review, logging alert) in the change system.
   against the trust-plane repository, approved by the trust-plane security
   officer.
 - **SPIRE** registration entries are code. The site pulls them from git and
-  applies only commits with two approvals ([14](tier1/spire.md)); CI has no
+  applies what was merged with two approvals ([14](tier1/spire.md)); CI has no
   access to SPIRE. The admin API is on a local socket; manual entries are
   break-glass and alert. _Current state:_ nothing applies declared entries yet.
 

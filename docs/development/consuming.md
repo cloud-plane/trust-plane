@@ -100,6 +100,34 @@ repeated, by `trust-rollout.service`. Forward and page on these: nothing else
 does.
 After removing a node, `trust-rollout forget <node>`.
 
+## Declared SPIRE entries
+
+`trust.spire.reconciler`, part of `nixosModules.spire`, writes the registration
+entries declared in `spire/<trust domain>.json` of the site repository to the
+SPIRE server of its node (design 14.1 has the format). Enable it on one node of
+a site:
+
+```nix
+trust.spire.reconciler = {
+  enable = true;
+  url = "ssh://git@github.com/example/site.git";
+  sshKeyFile = "/var/lib/trust/spire-reconcile/deploy-key"; # read-only, put there by hand
+  knownHostsFile = "/var/lib/trust/spire-reconcile/known_hosts";
+  signers.sshKeys = [ "ssh-ed25519 AAAA..." ];
+};
+```
+
+Over HTTPS, give `tokenFile` instead of `sshKeyFile`. Protect the branch so that
+a merge takes two approvals, one of them a security officer for `spire/`: the
+node checks the signature and the history of the head, not the approvals.
+
+On that node, as root, `trust-spire verify` compares and writes nothing, and
+`trust-spire apply` writes. `apply --max-deletions N` allows a run more
+deletions than `deleteLimit`, and `apply --prune <entry ID>` deletes an entry
+the file does not manage. Alerts are journal entries of priority `err` from
+`trust-spire-reconciler.service`, starting with `ALERT:`; forward and page on
+them.
+
 ## `lib.mkFleet`
 
 ```nix

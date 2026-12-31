@@ -14,6 +14,10 @@
   pcsclite,
   gnupg,
   openssl,
+  gitMinimal,
+  openssh,
+  spire,
+  stdenv,
   crate ? "trust-ops",
   # Build the offline binary as the dev binary (`--features dev`): the
   # `--degraded` bypass and a threshold floor of 1. Only the dev test run,
@@ -77,10 +81,24 @@ rustPlatform.buildRustPackage {
   ++ [ pkg-config ];
   env = lib.optionalAttrs offline { TRUST_OPS_GPG = "${gnupg}/bin/gpg"; };
   buildInputs = [ pcsclite ];
-  nativeCheckInputs = lib.optionals offline [
-    gnupg
-    openssl
-  ];
+  nativeCheckInputs =
+    lib.optionals offline [
+      gnupg
+      openssl
+    ]
+    # the source check of declared entries runs them (design 14.2)
+    ++ lib.optionals (!offline) [
+      gitMinimal
+      gnupg
+      openssh
+    ];
+  # The declared-entry comparison is checked against a real server (design 14).
+  preCheck =
+    "unset AWS_LC_SYS_USE_SYSTEM"
+    + lib.optionalString (!offline && stdenv.hostPlatform.isLinux) ''
+
+      export TRUST_OPS_SPIRE_SERVER=${spire.server}/bin/spire-server
+    '';
   # Some tests need the dev binary, so they run in the dev build's check. The shipped build's check
   # runs the tests that need no dev option, including that the binary has none.
   checkFeatures = lib.optionals (offline && dev) [ "dev" ];
@@ -88,7 +106,6 @@ rustPlatform.buildRustPackage {
   # nixpkgs defaults aws-lc-sys to a system AWS-LC that is not provided here;
   # build the vendored source instead.
   preBuild = "unset AWS_LC_SYS_USE_SYSTEM";
-  preCheck = "unset AWS_LC_SYS_USE_SYSTEM";
 
   doCheck = true;
 

@@ -79,6 +79,8 @@ across the parts of this design.
   ([13.5](tier1/federation.md)).
 - SPIRE registration entries are declared in git and applied by the site's own
   reconciler, not by `spire-controller-manager` ([14](tier1/spire.md)).
+- A shared Kubernetes seed cluster has its own SPIRE and trust domain outside
+  the root of trust, and only IAM trusts it ([5.4](identity-perimeter.md)).
 
 ### Boot chain options
 

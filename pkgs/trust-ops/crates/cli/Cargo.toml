@@ -14,6 +14,7 @@ path = "src/main.rs"
 trust-ops-core = { path = "../core" }
 trust-ops-bao = { path = "../bao" }
 trust-ops-card = { path = "../card" }
+trust-ops-spire = { path = "../spire" }
 rpassword = "7"
 clap.workspace = true
 serde_json.workspace = true

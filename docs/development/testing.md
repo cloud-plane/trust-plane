@@ -55,6 +55,12 @@ weight: 4
   `pki-spire` certificate reaches the peer and both sites' workloads. The
   federation settings are written in the test, with SQLite and a join token
   (design 13).
+- **`spire-reconcile`** (1 VM): `trust.spire.reconciler` follows a site
+  repository over SSH and writes node and workload entries; a workload gets its
+  SVID through the node entry and loses it when the entry is removed; the timer
+  repairs a manual change; refused heads and files, a refused write, the
+  deletion limit, a foreign entry, a git server that is down or silent and a
+  stopped SPIRE server. SQLite, the server's own CA and an `x509pop` agent stand in (design 14).
 - **`disk-encryption`** (1 VM with swtpm, booted through systemd-boot): the
   first boot of an encrypted root asks for the passphrase; after
   `trust-disk enroll` it boots unattended and nothing written is readable from

@@ -53,6 +53,9 @@ enum Command {
     /// OpenBao's day-0 bootstrap configuration.
     #[command(subcommand)]
     Bao(commands::bao::Bao),
+    /// Declared SPIRE registration entries.
+    #[command(subcommand)]
+    Spire(commands::spire::Spire),
 }
 
 /// Parse the command line and dispatch.
@@ -65,5 +68,6 @@ fn main() -> ExitCode {
         Command::Node(cmd) => cmd.run(),
         Command::Cluster(cmd) => cmd.run(),
         Command::Bao(cmd) => cmd.run(),
+        Command::Spire(cmd) => cmd.run(),
     }
 }

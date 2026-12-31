@@ -866,6 +866,7 @@ dependencies = [
  "trust-ops-bao",
  "trust-ops-card",
  "trust-ops-core",
+ "trust-ops-spire",
  "zeroize",
 ]
 
@@ -913,6 +914,17 @@ dependencies = [
  "tempfile",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "trust-ops-spire"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

@@ -53,6 +53,11 @@ GATEWAY = "192.168.122.1"
 FORGE = STATE / "forge"
 FORGE_SSH_PORT = 2222
 FORGE_HTTP_PORT = 8088
+# the node `site.nix` runs the SPIRE reconciler on, once it follows the forge
+SPIRE_NODE = "trust-node-01"
+# the node that plays an IAM host: it runs a SPIRE agent and the workload
+AGENT_NODE = "trust-node-02"
+AGENT_SOCKET = "/run/spire/agent/public/api.sock"
 NODES = {
     f"trust-node-{i:02}": {"address": f"192.168.122.{10 + i}", "mac": f"52:54:00:74:6c:{i:02x}"}
     for i in (1, 2, 3)
@@ -242,6 +247,12 @@ def write_site(upstream=None):
         text = (REPO / "lab" / "site" / name).read_text()
         ref = f"git+file://{REPO}" + (f"?rev={upstream}" if upstream else "")
         (SITE / name).write_text(text.replace("@trustPlane@", ref))
+    # Declared SPIRE entries: seeded once, then the operator's to change.
+    (SITE / "spire").mkdir(exist_ok=True)
+    for source in (REPO / "lab" / "site" / "spire").glob("*.json"):
+        target = SITE / "spire" / source.name
+        if not target.exists():
+            target.write_text(source.read_text())
     # A lock, once something has written one, would keep the lab on the commit
     # of that day instead of the working tree.
     (SITE / "flake.lock").unlink(missing_ok=True)
@@ -257,6 +268,10 @@ def write_site(upstream=None):
     # a push gets pull settings only once the nodes have their deploy keys
     if upstream or (FORGE / "followed").exists():
         lab["pull"] = pull_settings()
+        # the server of every node accepts agents of this CA
+        agent_keys()
+        (SITE / "pki").mkdir(exist_ok=True)
+        shutil.copy(FORGE / "agent-ca.pem", SITE / "pki" / "agent-ca.pem")
     (SITE / "lab.json").write_text(json.dumps(lab, indent=2) + "\n")
     if not (SITE / ".git").exists():
         run(["git", "init", "-q", str(SITE)])
@@ -532,6 +547,23 @@ def forge_keys():
     )
 
 
+def agent_keys():
+    """A CA of the lab's own for `x509pop`, and the certificate of the IAM host
+    that it issues. The production node attestor is open (design assumption
+    A10)."""
+    ca, key = FORGE / "agent-ca.pem", FORGE / "agent.pem"
+    if key.exists():
+        return
+    new = ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc", "-days", "90"]
+    run([*new, "-subj", "/CN=trust-lab agent CA", "-keyout", str(FORGE / "agent-ca.key"), "-out", str(ca)])
+    # `node-iam` in the declaration selects `x509pop:subject:cn:iam`
+    run(
+        [*new, "-subj", "/CN=iam", "-CA", str(ca), "-CAkey", str(FORGE / "agent-ca.key"),
+         "-addext", "basicConstraints=critical,CA:false", "-addext", "keyUsage=critical,digitalSignature",
+         "-keyout", str(FORGE / "agent.key"), "-out", str(key)]
+    )  # fmt: skip
+
+
 def server_pid(name):
     """The process a `pull` of this lab started, if it still runs."""
     try:
@@ -677,6 +709,10 @@ def pull(args):
     for node in args.nodes:
         on_node(node, "sudo install -d -m 0700 /var/lib/trust/pull", show=True)
         on_node(node, "sudo install -m 0600 /dev/stdin /var/lib/trust/pull/key", show=True, input=key)
+        if node == AGENT_NODE:
+            for name, file in (("cert.pem", "agent.pem"), ("key.pem", "agent.key")):
+                install = f"sudo install -D -m 0600 /dev/stdin /var/lib/trust/spire-agent/{name}"
+                on_node(node, install, show=True, input=(FORGE / file).read_text())
         switch_to(node, systems[node])
     (FORGE / "followed").touch()
 
@@ -1190,10 +1226,25 @@ def sql(node, query, show=False):
     return on_node(node, f"{psql} {shlex.quote(query)}", show=show, stdout=subprocess.PIPE).stdout.strip()
 
 
-def spire_healthy(node):
+def spire_socket(node):
     attr = f"nixosConfigurations.{node}.config.services.spire.server.settings.server.socket_path"
-    socket = out(["nix", "eval", "--raw", "--no-write-lock-file", f"git+file://{SITE}#{attr}"])
+    return out(["nix", "eval", "--raw", "--no-write-lock-file", f"git+file://{SITE}#{attr}"])
+
+
+def spire_healthy(node):
+    socket = spire_socket(node)
     return lambda: succeeds(node, f"sudo spire-server healthcheck -socketPath {socket}")
+
+
+def declared_ids():
+    files = sorted((SITE / "spire").glob("*.json"))
+    return [entry["spiffe_id"] for f in files for entry in json.loads(f.read_text())["entries"]]
+
+
+def spire_holds(node, ids):
+    command = f"sudo spire-server entry show -socketPath {spire_socket(node)}"
+    shown = on_node(node, command, check=False, stdout=subprocess.PIPE).stdout.split()
+    return set(ids) <= set(shown)
 
 
 def configure(args):
@@ -1250,6 +1301,17 @@ def verify(args):
         units = on_node(node, "systemctl --failed --plain --no-legend", stdout=subprocess.PIPE).stdout.split("\n")
         broken = [u.split()[0] for u in units if u.strip()]
         check(f"{node}: no failed units{': ' + ', '.join(broken) if broken else ''}", not broken)
+    # only a lab that follows the forge has a reconciler
+    if (FORGE / "followed").exists():
+        check(f"{SPIRE_NODE}: SPIRE entries as declared", succeeds(SPIRE_NODE, "sudo trust-spire verify"))
+        for node in NODES:
+            check(f"{node}: SPIRE server holds the declared entries", spire_holds(node, declared_ids()))
+        check(f"{AGENT_NODE}: iam-api receives its SVID", succeeds(AGENT_NODE, "sudo systemctl start iam-api.service"))
+        # any other process of the same host, here an admin's shell
+        stranger = f"sudo spire-agent api fetch x509 -socketPath {AGENT_SOCKET}"
+        refusal = on_node(AGENT_NODE, f"{stranger} -timeout 5s", check=False, capture_output=True)
+        said = refusal.stdout + refusal.stderr
+        check(f"{AGENT_NODE}: no SVID outside that unit", refusal.returncode != 0 and "no identity issued" in said)
     check("OpenBao: cluster status", cluster_status().returncode == 0)
     node = next((n for n in NODES if seal_status(n, timeout=10)["sealed"] == "false"), None)
     declared = node and bao("verify", node=node, check=False).returncode == 0
