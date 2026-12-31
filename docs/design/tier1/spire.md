@@ -17,10 +17,16 @@ people and applied by the site itself: CI has no access to SPIRE. Nobody is at
 the keyboard when a change is applied, unlike with the OpenBao configuration
 ([7.5](../administration.md)).
 
+The reconciler handles the node and workload entries of its site's own trust
+domain, and git is its only source. It accepts no registrations from an API, a
+message queue or a cluster. Workloads that are registered by another system,
+such as those of a shared Kubernetes seed cluster, get their identities from a
+separate issuer with its own trust domain ([5.4](../identity-perimeter.md)).
+
 ```text
 downstream repository (main)          one Tier 1 node of the site
   spire/<trust domain>.json   <----  fetch (read only)
-  approval tags                      verify approvals, then the whole file
+                                     verify signature and history, then the file
                                      compare with SPIRE, apply the differences
                                        |
                                      SPIRE server admin socket (local)
@@ -29,7 +35,7 @@ downstream repository (main)          one Tier 1 node of the site
 ### 14.1 Declaration
 
 One JSON file per site, `spire/<trust domain>.json`, committed as it is applied:
-nothing renders or templates it, so what the approvers signed is what SPIRE
+nothing renders or templates it, so what the approvers reviewed is what SPIRE
 gets.
 
 ```json
@@ -67,46 +73,74 @@ The file is validated as a whole before anything is written. It is refused if:
 change SPIRE, or sign for the trust domain, is a change to this design and not a
 line in the file.
 
-Node entries, which group agents under a parent ID (`parent_id` is
-`spiffe://<trust domain>/spire/server`), are declared the same way. Their
-selectors depend on the node attestor, which is not chosen yet
+#### Node and workload entries
+
+A **node entry** groups agents under one ID, and a **workload entry** names that
+ID as its parent. Both are lines of the same file, told apart by `parent_id`:
+
+```json
+{
+  "name": "node-iam",
+  "spiffe_id": "spiffe://site-a.prod.cloud/node/iam",
+  "parent_id": "spiffe://site-a.prod.cloud/spire/server",
+  "selectors": ["<selector of the node attestor>"]
+}
+```
+
+The file is also refused if:
+
+- an entry has the parent `spiffe://<trust domain>/spire/server` and its
+  `spiffe_id` is not under `/node/`, or the reverse;
+- the `parent_id` of a workload entry is not the `spiffe_id` of a node entry in
+  the same file;
+- a `spiffe_id` is under `/spire/`, which belongs to SPIRE;
+- a node entry has a field other than `name`, `spiffe_id`, `parent_id` and
+  `selectors`.
+
+A workload entry therefore never names one agent, whose ID depends on how it
+attested. Node selectors depend on the node attestor, which is not chosen yet
 ([item A10](../assumptions.md)).
+
+The reconciler manages entries, not agents: it does not attest, ban or evict.
+Removing a node entry stops the agents it matched from receiving the workload
+entries under it. Shutting out a compromised host also needs an operator to ban
+its agent.
 
 Every entry is written out. There is no template that makes entries per pod or
 per new Kubernetes namespace.
 
 ### 14.2 Approval
 
-A commit is applied only if:
+Two people approve a change before it is merged, as for the node configuration,
+and the site's forge enforces it ([7.5](../administration.md)): branch
+protection, with code owners of `spire/` where a security officer has to be one
+of the two. The node does not count approvals, and no approval is recorded in a
+tag.
 
-- the commit is signed by an allowed signer (the author);
-- annotated tags on it are signed by **at least two other** allowed signers, one
-  of them a security officer (the rule of [7.5](../administration.md));
-- it is on the tracked branch and descends from the commit accepted before.
+The head of the protected branch is applied only if:
 
-Signatures are SSH signatures of the hardware-backed keys of
-[7.3](../administration.md), and the signer is identified by the key, not by the
-name written in the commit or tag.
+- it is signed by a listed key, as for pull deployment (SSH or GPG, any one of
+  them);
+- its history contains the commit accepted before.
 
-**The allowed signers, their roles, the threshold, the repository, the branch,
-the trust domain and the peers come from the node's NixOS configuration, never
-from the fetched repository.** Otherwise one commit could change who may approve
-it.
+A head that is refused leaves the accepted commit in force, and an alert is
+raised. Undoing a change is a new, approved commit.
 
-The newest commit on the branch that meets these rules is the one applied, so an
-unapproved commit on top does not block an approved one below it. Undoing a
-change is a new, approved commit.
+**The signer keys, the repository, the branch, the trust domain and the peers
+come from the node's NixOS configuration, never from the fetched repository.**
+Otherwise one commit could change who may sign the next.
 
 ### 14.3 Apply
 
 A timer runs the reconciler. Each run:
 
-1. fetches the branch and picks the commit ([14.2](#142-approval));
+1. fetches the branch and checks its head ([14.2](#142-approval));
 2. reads and validates the file ([14.1](#141-declaration));
 3. checks that SPIRE holds a bundle for every `federates_with` peer;
 4. lists the entries in SPIRE and compares every field;
 5. records the commit as accepted;
-6. deletes, then updates, then creates;
+6. deletes (workload entries before node entries), then updates, then creates
+   (node entries before workload entries);
 7. records the commit as applied if every operation succeeded.
 
 A run compares and repairs even without a new commit, from the local clone, so a
@@ -136,8 +170,11 @@ node's configuration allows (proposed default: 5) writes nothing. An operator
 applies such a change by hand, naming the number.
 
 **Failure.** A refused commit or file changes nothing: SPIRE keeps the entries
-of the last accepted one, and an alert is raised. A failed write leaves the
-others done, and the next run retries.
+of the last accepted one, and an alert is raised. A failed write does not stop
+the others: every one is tried, only those made are logged as made, and the next
+run retries. A run that hangs would keep the next from starting, so a git server
+that stops answering counts as unreachable and the run as a whole has a time
+limit.
 
 **Removal is not immediate.** A deleted entry stops being renewed. An SVID
 already issued stays valid until it expires, so the delay is the timer interval
@@ -168,9 +205,14 @@ commit, every write and every finding to the audit stream
 
 ### 14.5 Limits
 
-- A git server that withholds new commits keeps the site on the old ones. An
-  alert on failed fetches and on the age of the applied commit is needed; a
-  server that keeps answering with stale history is not detected.
+- The approvals rest on the forge. Whoever administers it, or holds a listed
+  key and can write to the branch, can register any identity. Under pull
+  deployment they are already root on every node ([7.5](../administration.md)).
+- A git server that withholds new commits keeps the site on the old ones. The
+  node alerts, as for pull deployment ([7.5](../administration.md)), when
+  fetches fail or the applied commit stays behind the branch for longer than a
+  configured time. A server that keeps answering with stale history is not
+  detected.
 - The rollback check rests on the accepted commit recorded on the node. A
   rebuilt node, or a newly named one, has none and takes the newest approved
   commit the server offers.
@@ -191,15 +233,17 @@ that a root of trust cannot accept without a second validator in front of it:
   deletes them.
 
 With the validator, two parsers would have to agree on every file, and the
-closed world of [14.3](#143-apply) would still be missing. It remains the
-candidate if Kubernetes workloads ever need entries generated per pod, which
-means running it inside the cluster with administrator rights in SPIRE.
+closed world of [14.3](#143-apply) would still be missing. It is not run against
+a site's SPIRE. An issuer outside the root of trust, whose whole trust domain
+belongs to one cluster, may use it ([5.4](../identity-perimeter.md)).
 
 ### 14.7 Verification
 
-A VM test covers, at least: an approved change applied and an SVID fetched by a
-workload; a commit without the author's signature, with too few approvals, with
-an approval by a removed signer, and an older commit, all refused; each
-rejection of [14.1](#141-declaration) leaving SPIRE unchanged; a manual edit and
-a manual delete repaired; a foreign entry reported and kept; the deletion limit;
-a refused write giving a failed unit; and the git server being unreachable.
+The library's tests cover each rejection of [14.1](#141-declaration) and each
+way a head is refused. A VM test covers, at least: a merged change applied and
+an SVID fetched by a workload; a head without a signature of a listed key and a
+rewritten branch, both refused; a refused file leaving SPIRE unchanged; a workload
+receiving its SVID through a declared node entry and losing it when that entry
+is removed; a manual edit and a manual delete repaired; a foreign entry reported
+and kept; the deletion limit; a refused write giving a failed unit; and the git
+server being unreachable or silent.

@@ -23,7 +23,9 @@ A site is usually a datacentre or cloud region. It does not have to be: what
 makes a site is its own trust boundary, not its location. A service bound to an
 env and not to a region, such as a cluster serving every region, can become a
 site of its own later. Such a site is not planned, and where its CA key would
-live is not designed.
+live is not designed. A shared cluster that only registers its own workloads for
+IAM is not a site: it is an issuer outside the root of trust
+([5.4](../identity-perimeter.md)).
 
 ```text
 env prod                                      suffix prod.cloud (naming only)
@@ -144,18 +146,18 @@ do not stop a client certificate that carries its name in the common name only.
 - **The public certificate is pinned configuration.** It is in the downstream
   repository and reaches the nodes like the rest of their configuration. A
   change to it is reviewed as a change to the manifest is.
-- **Replacing a CA** takes three reviewed changes without stopping the cluster. The pinned
-  file holds up to two certificates and their order is the declaration: the
-  first signs, the second is only trusted.
+- **Replacing a CA** takes three reviewed changes without stopping the cluster.
+  The pinned file holds up to two certificates and their order is the
+  declaration: the first signs, the second is only trusted.
 
-  | Step      | Pinned file | What the operator does                                     | Result                     |
-  | --------- | ----------- | ---------------------------------------------------------- | -------------------------- |
-  | Introduce | old, new    | `bao generate-ca --next`, commit, deploy                   | all trust both, old signs  |
-  | Switch    | new, old    | commit, deploy, `bao apply`, renew node certificates       | new signs, both trusted    |
-  | Retire    | new         | commit, deploy, `bao apply --prune` of the old issuer, key | the old key is destroyed   |
+  | Step      | Pinned file | What the operator does                                     | Result                    |
+  | --------- | ----------- | ---------------------------------------------------------- | ------------------------- |
+  | Introduce | old, new    | `bao generate-ca --next`, commit, deploy                   | all trust both, old signs |
+  | Switch    | new, old    | commit, deploy, `bao apply`, renew node certificates       | new signs, both trusted   |
+  | Retire    | new         | commit, deploy, `bao apply --prune` of the old issuer, key | the old key is destroyed  |
 
-  Nodes are deployed one at a time: a changed CA file restarts etcd, Patroni
-  and SPIRE there, and writes pause while they come back (under half a minute in
+  Nodes are deployed one at a time: a changed CA file restarts etcd, Patroni and
+  SPIRE there, and writes pause while they come back (under half a minute in
   `tier1-cluster`). `apply` switches the signer only between two declared CAs,
   and only the CA mounts of this table; it never deletes. Before retiring,
   `trust-node-certs check` on every node confirms that its certificates come
@@ -166,6 +168,7 @@ do not stop a client certificate that carries its name in the common name only.
   Removing a CA ends its trust at once; under a root anchor a replaced
   intermediate would stay trusted until it expires, unless revocation lists are
   configured.
+
 - **Authorization stays by name** where the verifier has it (`pg_ident`), and
   host names are unique across sites, so that a name says which site.
 - **Patroni's REST API** takes mutual TLS under `pki-etcd`.
