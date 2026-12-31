@@ -1,0 +1,17 @@
+{
+  "trust_domain": "trust.example.org",
+  "entries": [
+    {
+      "name": "node-iam",
+      "spiffe_id": "spiffe://trust.example.org/node/iam",
+      "parent_id": "spiffe://trust.example.org/spire/server",
+      "selectors": ["x509pop:subject:cn:iam"]
+    },
+    {
+      "name": "iam-api",
+      "spiffe_id": "spiffe://trust.example.org/iam/api",
+      "parent_id": "spiffe://trust.example.org/node/iam",
+      "selectors": ["systemd:id:iam-api.service"]
+    }
+  ]
+}

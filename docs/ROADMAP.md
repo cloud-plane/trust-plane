@@ -117,9 +117,13 @@
 - SPIRE workload registration (design 14): `trust.spire.reconciler` follows a
   site repository and writes the declared entries (the `spire-reconcile` VM
   test, with SQLite, the server's own CA and `x509pop` for the agent). It is not
-  in the Tier 1 profile or the lab, and not tried against the PostgreSQL
-  datastore or a real forge. Its log stays in the journal; an alert is only an
-  entry of priority `err`, which nothing ships or pages yet.
+  in the Tier 1 profile. The dev lab runs it on one node after `lab/trust-lab
+  pull`, over the PostgreSQL datastore of three SPIRE servers, with one agent
+  (`x509pop` from a lab CA) and a demo workload: run once by hand, entries
+  written and held by all three, a deletion repaired, a refused file alerted
+  on, a change applied, and the workload given its SVID and losing it. It is not tried against a
+  real forge. Its log stays in the journal; an alert is only an entry of
+  priority `err`, which nothing ships or pages yet.
 - SPIRE: `trust.spire` chooses no node attestor (the VM test uses a join token;
   design assumption A10 is open) and the Tier 1 profile runs no agent. The
   server reads its certificates as systemd credentials, so a renewal restarts
