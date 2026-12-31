@@ -242,6 +242,10 @@ each node also alerts on a peer whose report is that old. The reports need only
 root on a node and etcd (`trust-rollout revisions`); `trust-rollout forget`
 drops the report of a removed node.
 
+A file the site pins (a CA) enters the configuration as a store file of its
+own, not as a path inside the site's source: such a path changes with every
+commit, and with it the closure of every node.
+
 **Failure and recovery.** A switch installs the boot entry before it activates,
 so after a failed one the new generation is still the boot default. There is
 no automatic rollback. The fix is a revert merged to `main`; a node that

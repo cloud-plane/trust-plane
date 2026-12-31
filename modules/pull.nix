@@ -224,7 +224,8 @@ in
           poller.period = cfg.pollSeconds;
         }
       ];
-      gpgPublicKeyPaths = map toString cfg.signers.gpgKeyFiles;
+      # interpolated, as the pinned CA of the gate: see tier1-profile.nix
+      gpgPublicKeyPaths = map (key: "${key}") cfg.signers.gpgKeyFiles;
       sshAllowedSignersPath = lib.mkIf (cfg.signers.sshKeys != [ ]) (
         toString (
           builtins.toFile "trust-pull-signers" (

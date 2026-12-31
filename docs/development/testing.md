@@ -92,6 +92,9 @@ weight: 4
   closure counts as reached; a node running something else, a refused commit and
   an unreachable forge alert, as does a peer of a node that stops reporting. The
   health check is a stand-in and etcd has no TLS.
+- **`pull-pinned-ca`** (evaluation only): a CA the site pins reaches the rollout
+  gate, and a pinned GPG signer key reaches the agent, as store files of their
+  own, not as paths in the site's source.
 - **`node-tls`** (1 VM): `trust-tls` makes the node's keys and requests; it
   installs a certificate only if it is for that key, names the node and chains
   to the installed root, and does not replace the root unasked. The certificates
