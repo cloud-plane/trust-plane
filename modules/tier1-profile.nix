@@ -31,7 +31,7 @@ let
     ];
     text = ''
       etcdctl --endpoints=https://${config.networking.hostName}:2379 \
-        --cacert=${toString config.trust.spireDb.etcdTls.caFile} \
+        --cacert=${"${config.trust.spireDb.etcdTls.caFile}"} \
         --cert=${toString etcd.certFile} --key=${toString etcd.keyFile} \
         endpoint health --cluster
 
@@ -178,11 +178,14 @@ in
   };
 
   # --- Pull deployment (design 7.5) ----------------------------------------
-  # Used only when a site enables `trust.pull` and its gate.
+  # Used only when a site enables `trust.pull`.
   trust.pull.rollout = {
+    peers = nodes;
     etcd = {
       endpoints = map (n: "https://${n}:2379") nodes;
-      caFile = lib.mkDefault (toString config.trust.spireDb.etcdTls.caFile);
+      # interpolated, not `toString`: a pinned path must be a store file of its
+      # own, or every commit of the site changes it and redeploys every node
+      caFile = lib.mkDefault "${config.trust.spireDb.etcdTls.caFile}";
       certFile = lib.mkDefault (toString etcd.certFile);
       keyFile = lib.mkDefault (toString etcd.keyFile);
     };

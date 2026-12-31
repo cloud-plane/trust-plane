@@ -72,6 +72,9 @@ trust.pull = {
 };
 ```
 
+Over HTTPS, give `tokenFile` instead of `sshKeyFile`; the user name sent with
+the token is the one in the URL, `x-access-token` if it names none.
+
 The node then builds nothing and substitutes from this cache alone, so the
 site's CI publishes each node's closure before the merge reaches the nodes.
 Without the rollout gate every deployment waits for root:
@@ -85,12 +88,14 @@ healthy. A deployment or check that fails leaves the lock held: after the fix is
 the nodes back, for example during a push. A new version of the gate takes
 effect at its next restart, not at the switch that brings it.
 
-With the gate, each node also reports what it has evaluated and runs
-(`trust-rollout revisions`). A node behind `main` for longer than
-`staleAfterSeconds` (an hour), for any reason, a held lock included, and a peer
-silent for as long, are logged at priority `err` with the prefix `ALERT:` by
-`trust-rollout-report.service`; nothing is judged in the first ten minutes
-after a boot. A lock kept after a failed deployment is alerted at once, and
+With or without the gate, `trust-rollout-report.service` logs at priority `err`,
+with the prefix `ALERT:`, a node behind `main` for longer than
+`rollout.staleAfterSeconds` (an hour), for any reason, a held lock included.
+Nothing is judged in the first ten minutes after a boot, except on a node that
+was already behind before it. Where `rollout.etcd.endpoints` are set (the Tier 1
+profile sets them), each node also reports what it has evaluated and runs
+(`trust-rollout revisions`) and alerts on a peer silent for as long, or one in
+`rollout.peers` that has never reported. A lock kept after a failed deployment is alerted at once, and
 repeated, by `trust-rollout.service`. Forward and page on these: nothing else
 does.
 After removing a node, `trust-rollout forget <node>`.

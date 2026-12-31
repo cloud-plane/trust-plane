@@ -73,6 +73,10 @@ in
   # The trust anchors of the Tier 1 profile (design 13.5). Evaluation only.
   tier1-anchors = import ./tier1-anchors.nix args;
 
+  # A site's pinned CA reaches the rollout gate as a file of its own (design
+  # 7.5). Evaluation only.
+  pull-pinned-ca = import ./pull-pinned-ca.nix args;
+
   # `lib.mkInventory` (design 12.5): the roster derived from the fleet, accepted
   # by `trust-ops roster validate` and by `mkOperatorTrust`. Host-side, no VM.
   inventory = import ./inventory.nix args;

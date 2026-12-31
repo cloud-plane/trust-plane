@@ -140,7 +140,8 @@ its compensating control (extra review, logging alert) in the change system.
 
 #### Pull deployment
 
-Implemented (`trust.pull`, the `pull` and `rollout` VM tests): the agent, its
+Implemented (`trust.pull`, the `pull`, `rollout` and `tier1-cluster` VM
+tests): the agent, its
 signature and history checks, the confirmation by root, the binary cache, the
 rollout gate, the revision reports and the staleness alert. An alert is a
 journal entry of priority `err`; delivering it to a person is the log
@@ -241,6 +242,16 @@ evaluation failed or lock held. A node that is down cannot say so itself, so
 each node also alerts on a peer whose report is that old. The reports need only
 root on a node and etcd (`trust-rollout revisions`); `trust-rollout forget`
 drops the report of a removed node.
+
+The boot grace covers one boot: a node already behind that reboots does not
+start a new one, or a node rebooting more often than the set time would never
+alert. The Tier 1 profile also names the peers, so that one that has never
+reported alerts like one that stopped. Without the gate, a node still judges
+and logs its own delay, and publishes to etcd only if endpoints are set.
+
+A file the site pins (a CA) enters the configuration as a store file of its
+own, not as a path inside the site's source: such a path changes with every
+commit, and with it the closure of every node.
 
 **Failure and recovery.** A switch installs the boot entry before it activates,
 so after a failed one the new generation is still the boot default. There is

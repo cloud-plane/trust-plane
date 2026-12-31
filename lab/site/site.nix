@@ -2,7 +2,7 @@
 #
 # Every difference between the lab and a production site is in this file (and
 # the virtual disk layout in hardware.nix).
-{ lib, ... }:
+{ lib, pkgs, ... }:
 let
   lab = builtins.fromJSON (builtins.readFile ./lab.json);
 in
@@ -24,6 +24,23 @@ in
   # The datastore CAs, once OpenBao has made them (design 13.5).
   trust.spireDb.tls.caFile = lib.mkIf (builtins.pathExists ./pki/pki-db.pem) ./pki/pki-db.pem;
   trust.spireDb.etcdTls.caFile = lib.mkIf (builtins.pathExists ./pki/pki-etcd.pem) ./pki/pki-etcd.pem;
+
+  # Pull deployment (design 7.5), once `trust-lab pull` has made a forge and a
+  # cache on the lab host. A real site uses its forge and its CI for both.
+  trust.pull = lib.mkIf (lab ? pull) {
+    enable = true;
+    inherit (lab.pull) url;
+    sshKeyFile = "/var/lib/trust/pull/key";
+    knownHostsFile = toString (pkgs.writeText "known_hosts" "${lab.pull.knownHost}\n");
+    signers.sshKeys = [ lab.pull.signer ];
+    cache = { inherit (lab.pull.cache) url publicKey; };
+    pollSeconds = 30;
+    rollout = {
+      enable = true;
+      # short, so that the alert can be watched
+      staleAfterSeconds = 900;
+    };
+  };
 
   # A real site has DNS. Exactly one address per name.
   networking.hosts = lib.mapAttrs' (name: node: lib.nameValuePair node.address [ name ]) lab.nodes;

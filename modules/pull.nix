@@ -7,8 +7,8 @@
 # The site supplies the repository, a read credential, the signer keys and the
 # binary cache. A deployment waits for root to confirm it
 # (`comin confirmation accept`), or for the rollout gate, `rollout`, which
-# confirms on one node of the cluster at a time. With the gate, each node also
-# reports its revisions to etcd and alerts when it falls behind.
+# confirms on one node of the cluster at a time. Each node alerts when it falls
+# behind; with an etcd configured it also reports its revisions there.
 {
   config,
   lib,
@@ -18,8 +18,15 @@
 let
   cfg = config.trust.pull;
   # go-git logs in as the configured user, not as the one in the URL
-  urlUser = builtins.match "ssh://([^@/]+)@.*" cfg.url;
-  sshUser = if urlUser == null then "git" else lib.head urlUser;
+  urlUser = builtins.match "(ssh|https)://([^@/]+)@.*" cfg.url;
+  # With a token the forges accept any name, but not none
+  forgeUser =
+    if urlUser != null then
+      lib.elemAt urlUser 1
+    else if cfg.sshKeyFile != null then
+      "git"
+    else
+      "x-access-token";
 
   trust-rollout = pkgs.callPackage ../pkgs/trust-rollout {
     protoDir = "${config.services.comin.package.src}/pkg/protobuf";
@@ -29,6 +36,7 @@ let
         inherit (cfg.rollout)
           reportSeconds
           staleAfterSeconds
+          peers
           runningSystem
           revisionPrefix
           healthCommand
@@ -123,7 +131,11 @@ in
       etcd = {
         endpoints = lib.mkOption {
           type = lib.types.listOf lib.types.str;
-          description = "etcd of the cluster, which holds the rollout lock.";
+          default = [ ];
+          description = ''
+            etcd of the cluster, which holds the rollout lock and the revision
+            reports. Without it a node only alerts on itself.
+          '';
         };
         caFile = etcdFile "CA certificate";
         certFile = etcdFile "Client certificate";
@@ -131,7 +143,8 @@ in
       };
 
       healthCommand = lib.mkOption {
-        type = lib.types.str;
+        type = lib.types.nullOr lib.types.str;
+        default = null;
         description = ''
           Program that exits 0 when the cluster and this node are healthy.
           Run before a deployment and, until it passes, after it.
@@ -163,6 +176,15 @@ in
           How long a node may stay behind the head of `main`, or stay silent,
           before it is alerted on. Alerts are journal entries of priority `err`
           from `trust-rollout-report.service`, starting with `ALERT:`.
+        '';
+      };
+
+      peers = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Host names that are expected to report. One that never has is alerted
+          on, as one that stops is.
         '';
       };
 
@@ -202,6 +224,11 @@ in
         assertion = lib.hasPrefix "ssh://" cfg.url -> cfg.sshKeyFile != null;
         message = "trust.pull.sshKeyFile is required for an ssh:// repository.";
       }
+      {
+        assertion =
+          cfg.rollout.enable -> cfg.rollout.etcd.endpoints != [ ] && cfg.rollout.healthCommand != null;
+        message = "trust.pull.rollout needs etcd.endpoints and a healthCommand.";
+      }
     ];
 
     services.comin = {
@@ -215,7 +242,7 @@ in
             ssh_known_hosts_path = lib.optionalString (cfg.sshKeyFile != null) cfg.knownHostsFile;
             access_token_path = lib.optionalString (cfg.tokenFile != null) cfg.tokenFile;
           }
-          // lib.optionalAttrs (cfg.sshKeyFile != null) { username = sshUser; };
+          // lib.optionalAttrs (cfg.sshKeyFile != null || cfg.tokenFile != null) { username = forgeUser; };
           branches = {
             main.name = "main";
             # a testing branch deploys commits that were never merged
@@ -224,7 +251,8 @@ in
           poller.period = cfg.pollSeconds;
         }
       ];
-      gpgPublicKeyPaths = map toString cfg.signers.gpgKeyFiles;
+      # interpolated, as the pinned CA of the gate: see tier1-profile.nix
+      gpgPublicKeyPaths = map (key: "${key}") cfg.signers.gpgKeyFiles;
       sshAllowedSignersPath = lib.mkIf (cfg.signers.sshKeys != [ ]) (
         toString (
           builtins.toFile "trust-pull-signers" (
@@ -246,9 +274,9 @@ in
       always-allow-substitutes = true;
     };
 
-    environment.systemPackages = lib.mkIf cfg.rollout.enable [ trust-rollout ];
+    environment.systemPackages = [ trust-rollout ];
 
-    systemd.timers.trust-rollout-report = lib.mkIf cfg.rollout.enable {
+    systemd.timers.trust-rollout-report = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnActiveSec = cfg.rollout.reportSeconds;
@@ -258,7 +286,7 @@ in
     };
 
     # apart from the gate, so that a gate stuck in a deployment does not stop it
-    systemd.services.trust-rollout-report = lib.mkIf cfg.rollout.enable {
+    systemd.services.trust-rollout-report = {
       description = "Revision report and staleness alert of pull deployment";
       after = [ "comin.service" ];
       serviceConfig = {

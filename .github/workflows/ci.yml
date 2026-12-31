@@ -84,6 +84,7 @@ jobs:
           nix build .#checks.x86_64-linux.inventory
           nix build .#checks.x86_64-linux.operator-trust
           nix build .#checks.x86_64-linux.openbao-operator-option
+          nix build .#checks.x86_64-linux.pull-pinned-ca
       - name: Build trust-ops-e2e (CLI against a real OpenBao)
         run: nix build .#checks.x86_64-linux.trust-ops-e2e
       - name: Build trust-ops (cargo test runs in the check phase)

@@ -110,6 +110,62 @@ configuration). A switch never restarts OpenBao, because a restart reseals it;
 `deploy` says which nodes still run the old configuration. Restart those one at
 a time, followers first, unsealing each before the next.
 
+## Pull deployment
+
+**Purpose.** Deploy as a site without push access to its nodes does: merge, and
+let the nodes fetch, check and switch themselves, one at a time
+([pull deployment](../consuming.md#pull-deployment)). Needs a cluster that
+passes [the check](#check-the-cluster).
+
+```bash
+lab/trust-lab pull       # once
+lab/trust-lab publish    # after each change
+```
+
+The lab host plays the forge and the cache: an `sshd` of your own user that only
+serves the site repository, and an HTTP server for the signed cache, on ports
+2222 and 8088 of the `default` network. A host firewall must let the nodes
+reach both; `pull` stops if the first node cannot. With `firewalld`, until its
+next reload:
+
+```bash
+sudo firewall-cmd --zone=libvirt --add-port=2222/tcp --add-port=8088/tcp
+```
+
+That is not enough where another rule set drops what the host receives: an
+`iptables` `INPUT` policy of drop (`sudo iptables-nft -S INPUT`) wins over what
+`firewalld` accepts. There, also, until the next reboot:
+
+```bash
+sudo iptables-nft -I INPUT -i virbr0 -p tcp -m multiport --dports 2222,8088 -j ACCEPT
+```
+
+`pull` puts a read-only deploy key on each node and switches it, by
+push this last time. `publish` does what the site's CI does on a merge: it takes
+the tracked files of the working tree, builds every node, fills the cache and
+moves `main`. As with every build of the lab, the `.nix` files of the site come
+from `lab/site`, so change them there, not in `$state/site`. `publish` also
+starts the two servers again after a reboot of the host.
+
+Watch on a node (`lab/trust-lab ssh trust-node-01`):
+
+```bash
+sudo trust-rollout revisions                 # per node: evaluated, running
+sudo trust-rollout status                    # who holds the rollout lock
+journalctl -u comin -u trust-rollout -f
+```
+
+If `comin status` shows `Deployment failed` with `user activation for ... failed`,
+a login to that node ended while it switched. Run `sudo trust-rollout unlock`
+on one node, and do not log in and out of the nodes while they switch: keep one
+session open, or none.
+
+A change that restarts OpenBao still needs you, as with push. Once the nodes
+follow `main`, a `deploy` puts on a node what was never published: after
+`staleAfterSeconds` (15 minutes in the lab) it alerts, until the next
+`publish`. After [replacing a node](#replace-a-node), run
+`lab/trust-lab pull trust-node-03`.
+
 ## Reboot and upgrade
 
 **One of two ways:** run `lab/trust-lab reboot`, **or** type the commands below.

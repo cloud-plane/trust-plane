@@ -101,6 +101,11 @@ def booted_at():
     return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
+def boot_id():
+    with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as file:
+        return file.read().strip()
+
+
 def state_dir():
     return os.environ.get("STATE_DIRECTORY", "/var/lib/trust-rollout")
 
@@ -121,14 +126,37 @@ class Reporter:
         self.etcdctl = etcdctl
         self.comin = comin
         self.node = config["node"]
+        self.peers = config["peers"]
         self.prefix = config["revisionPrefix"]
         self.running_system = config["runningSystem"]
         self.stale_after = config["staleAfterSeconds"]
         self.state_file = os.path.join(state_dir(), "current-at")
+        # the first boot that found the node behind, until it is current again
+        self.behind_file = os.path.join(state_dir(), "behind-boot")
 
     def settling(self):
         """Just booted: nothing is up to date yet, here or about the peers."""
         return time.time() - booted_at() < min(BOOT_GRACE_SECONDS, self.stale_after)
+
+    def grace(self, current):
+        """Whether being behind may still be a matter of having just booted.
+        Only the first boot to find the node behind gets that, or a node that
+        reboots often would never alert."""
+        if current:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(self.behind_file)
+            return True
+        boot = boot_id()
+        try:
+            with open(self.behind_file, encoding="utf-8") as file:
+                first = file.read()
+        except FileNotFoundError:
+            first = ""
+        if not first:
+            with open(self.behind_file, "w", encoding="utf-8") as file:
+                file.write(boot)
+            first = boot
+        return first == boot and self.settling()
 
     def current_at(self, current):
         """When the node was last at the head of `main`. A node that never was
@@ -159,14 +187,18 @@ class Reporter:
         report["current_at"] = self.current_at(report["current"])
         report["time"] = time.time()
 
+        grace = self.grace(report["current"])
         behind = report["time"] - report["current_at"]
-        if behind > self.stale_after and not self.settling():
+        if behind > self.stale_after and not grace:
             alert(
                 f"behind main for {int(behind)} s: head={report['head'] or '?'}"
                 f" evaluated={report['commit'] or '?'}"
                 f" fetched={str(report['fetched']).lower()}"
             )
-        run_etcdctl(self.etcdctl, ["put", self.prefix + self.node], json.dumps(report))
+        if self.etcdctl is not None:
+            run_etcdctl(
+                self.etcdctl, ["put", self.prefix + self.node], json.dumps(report)
+            )
 
     def reports(self):
         out = run_etcdctl(self.etcdctl, ["get", "--prefix", "-w", "json", self.prefix])
@@ -177,10 +209,16 @@ class Reporter:
         return found
 
     def watch_peers(self):
-        for name, report in self.reports().items():
+        if self.etcdctl is None or self.settling():
+            return
+        reports = self.reports()
+        for name, report in reports.items():
             silent = time.time() - report["time"]
-            if name != self.node and silent > self.stale_after and not self.settling():
+            if name != self.node and silent > self.stale_after:
                 alert(f"no report from {name} for {int(silent)} s")
+        for name in self.peers:
+            if name != self.node and name not in reports:
+                alert(f"no report from {name} at all")
 
 
 def alert(message):
@@ -359,10 +397,18 @@ def main():
 
     with open(args.config, encoding="utf-8") as file:
         config = json.load(file)
-    etcdctl = ["etcdctl", f"--endpoints={','.join(config['endpoints'])}"]
-    for flag, key in (("cacert", "caFile"), ("cert", "certFile"), ("key", "keyFile")):
-        if config[key]:
-            etcdctl.append(f"--{flag}={config[key]}")
+    etcdctl = None
+    if config["endpoints"]:
+        etcdctl = ["etcdctl", f"--endpoints={','.join(config['endpoints'])}"]
+        for flag, key in (
+            ("cacert", "caFile"),
+            ("cert", "certFile"),
+            ("key", "keyFile"),
+        ):
+            if config[key]:
+                etcdctl.append(f"--{flag}={config[key]}")
+    elif args.command != "report":
+        sys.exit("no etcd is configured (trust.pull.rollout.etcd.endpoints)")
     lock = Lock(etcdctl, config["lockKey"])
     logging.basicConfig(format="%(levelname)s %(message)s", level=logging.INFO)
     channel = grpc.insecure_channel("unix:///run/comin-grpc.sock")

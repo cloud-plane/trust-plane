@@ -51,8 +51,7 @@
   (`trust-ops-card`: PIV objects and the management-key handshake, tested
   against an in-memory card and on a real YubiKey), decryption on the card
   through `gpg` and `scdaemon`, and `card write|read|attest|list|clear`; hardware spikes A17-A20 and A23 are
-  verified on a YubiKey 5 (firmware 5.8.0); still to build: the PIV signer for the
-  operator identity, the ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
+  verified on a YubiKey 5 (firmware 5.8.0); still to build: the ceremony ISO hash check, pluggable audit sinks, operator enrolment and the
   node certificate flow.
 - Forward audit logs off-host; session recording on bastions.
 - `spire-db`: peers are admitted by the one IPv4 address in `nodes`, so a
@@ -71,14 +70,20 @@
   `trust-ops-e2e` on one node); hosts, etcd, Patroni and SPIRE are checked by
   the dev lab alone, and nothing runs either on a schedule.
 - Pull deployment (design 7.5): `trust.pull` has a node follow its site
-  repository, proven by the `pull` VM test with a stand-in system closure. A
+  repository, proven by the `pull` VM test with a stand-in system closure (SSH
+  and HTTPS with a token, SSH- and GPG-signed commits). A
   deployment waits for root (`comin confirmation accept`) or for the rollout
-  gate `trust-rollout`, which deploys one node at a time. With the gate, nodes
-  report their revisions to etcd and alert when one stays behind `main` or goes
-  silent (the `rollout` VM test; `tier1-cluster` runs the Tier 1 health check).
-  The gate's etcd access is untried over TLS. An alert is only a journal entry
-  of priority `err`, which nothing ships or pages yet. No site or lab uses
-  pull, and GitHub's merge signature is untried.
+  gate `trust-rollout`, which deploys one node at a time. A node alerts when it
+  stays behind `main`; with etcd, nodes also report their revisions and alert
+  on a silent or missing peer (the `rollout` VM test; `tier1-cluster` runs the
+  Tier 1 health check, the lock and the reports over TLS etcd). An alert is
+  only a journal entry of priority `err`, which nothing ships or pages yet. The
+  dev lab can serve a forge and a cache (`lab/trust-lab pull`): the three
+  lab nodes followed it through one rollout of real NixOS closures, one node at
+  a time. A switch fails, and the gate keeps its lock, if a user's last login
+  ends just before it: the user manager stops mid-switch and its activation
+  errors (seen once in the lab). A real forge (GitHub's token and merge signature) is
+  untried.
 - Node certificates (`trust.nodeCerts`): a failed renewal is a failed unit; nothing alerts on it. The node client key that
   can request new ones is a PEM file (on the encrypted root), not TPM resident.
 - The Tier 1 profile's two audit devices are both files on the same node
@@ -173,6 +178,9 @@
 - `node-tls`: passes (KVM; 6 subtests: keys made on the node, no certificate
   before the trust anchor, refusal of another CA, name or key, no silent change
   of the anchor, installation, key permissions).
+- `pull`: passes (11 subtests).
+- `rollout`: passes (14 subtests).
+- `pull-pinned-ca`: passes (evaluation only).
 - `bao-operator-listener`: passes (host-side, no VM — second listener with
   client certificates from a CA pool and from pinned self-signed leaves
   (A27) enforced while sealed, cert auth with a pinned leaf; init and unseal work
@@ -186,7 +194,7 @@
   operator listener (the optional hardening, pinned certificate); wrapped init, encrypted artifacts,
   stdin unseal, audit chain, certificate logins, root token retirement and a
   new one by quorum). Software client identity; the PIV-card signer is
-  not built.
+  not exercised.
 - `trust-ops-tier0-offline`: passes (host-side, no VM — the offline binary's
   dependency closure is exactly the reviewed list, with no network client). The binary's behaviour (pinned Tier 0
   validation with an audited header, refusals without the pin, exports or audit
