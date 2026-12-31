@@ -10,6 +10,7 @@ libvirt `default` network.
 import argparse
 import contextlib
 import functools
+import getpass
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import select
 import shutil
 import shlex
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -47,6 +49,10 @@ CUSTODIANS = tuple(f"t0-{i}" for i in range(1, 4))  # Tier 0, threshold 2
 VIRSH = ["virsh", "-q", "-c", "qemu:///system"]
 NETWORK = "default"
 GATEWAY = "192.168.122.1"
+# the site's forge and binary cache for pull deployment, on the lab host
+FORGE = STATE / "forge"
+FORGE_SSH_PORT = 2222
+FORGE_HTTP_PORT = 8088
 NODES = {
     f"trust-node-{i:02}": {"address": f"192.168.122.{10 + i}", "mac": f"52:54:00:74:6c:{i:02x}"}
     for i in (1, 2, 3)
@@ -228,11 +234,14 @@ def admin_key(no_fido):
     return keygen(STATE / "admin", "-t", "ed25519", "-N", "")
 
 
-def write_site():
+def write_site(upstream=None):
+    """The site directory from the working tree. `upstream` pins trust-plane to
+    a commit of it, for a site that the nodes evaluate themselves."""
     SITE.mkdir(exist_ok=True)
     for name in ("flake.nix", "site.nix", "hardware.nix", "bao.nix"):
         text = (REPO / "lab" / "site" / name).read_text()
-        (SITE / name).write_text(text.replace("@trustPlane@", f"git+file://{REPO}"))
+        ref = f"git+file://{REPO}" + (f"?rev={upstream}" if upstream else "")
+        (SITE / name).write_text(text.replace("@trustPlane@", ref))
     # A lock, once something has written one, would keep the lab on the commit
     # of that day instead of the working tree.
     (SITE / "flake.lock").unlink(missing_ok=True)
@@ -245,6 +254,9 @@ def write_site():
         "operators": load(STATE / "operators.json"),
         "bootstrapNode": bootstrap(),
     }
+    # a push gets pull settings only once the nodes have their deploy keys
+    if upstream or (FORGE / "followed").exists():
+        lab["pull"] = pull_settings()
     (SITE / "lab.json").write_text(json.dumps(lab, indent=2) + "\n")
     if not (SITE / ".git").exists():
         run(["git", "init", "-q", str(SITE)])
@@ -465,23 +477,208 @@ STALE_OPENBAO = (
 )
 
 
+def switch_to(node, system):
+    """Push a built system to a running node and switch to it."""
+    env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "deploy")[1:-1]))
+    run(["nix", "copy", "--no-check-sigs", "--to", f"ssh://deploy@{NODES[node]['address']}", system], env=env)
+    on_node(node, f"sudo nix-env -p /nix/var/nix/profiles/system --set {system}", show=True)
+    switch = on_node(node, f"sudo {system}/bin/switch-to-configuration switch", show=True, check=False)
+    # 4: switched, but some units failed, as they do until the later phases.
+    if switch.returncode not in (0, 4):
+        switch.check_returncode()
+    log(f"{node}: running {system}")
+    # A restart reseals OpenBao, so a switch leaves the running one alone.
+    if on_node(node, STALE_OPENBAO, check=False).returncode == 0:
+        log(f"{node}: OpenBao still runs the old configuration: restart it, then `unseal {node}`")
+
+
 def deploy(args):
     """Change a running node, as CI does in production."""
     for node in args.nodes:
         log(f"{node}: building the system")
-        system = nix_build(f"nixosConfigurations.{node}.config.system.build.toplevel")
-        env = dict(os.environ, NIX_SSHOPTS=" ".join(ssh_argv(node, "deploy")[1:-1]))
-        run(["nix", "copy", "--no-check-sigs", "--to", f"ssh://deploy@{NODES[node]['address']}", system], env=env)
-        on_node(node, f"sudo nix-env -p /nix/var/nix/profiles/system --set {system}", show=True)
-        switch = on_node(node, f"sudo {system}/bin/switch-to-configuration switch", show=True, check=False)
-        # 4: switched, but some units failed, as they do until the later phases.
-        if switch.returncode not in (0, 4):
-            switch.check_returncode()
-        log(f"{node}: running {system}")
-        # A restart reseals OpenBao, so a switch leaves the running one alone.
-        stale = on_node(node, STALE_OPENBAO, check=False).returncode == 0
-        if stale:
-            log(f"{node}: OpenBao still runs the old configuration: restart it, then `unseal {node}`")
+        switch_to(node, nix_build(f"nixosConfigurations.{node}.config.system.build.toplevel"))
+
+
+# --- pull deployment ---------------------------------------------------------
+
+
+def pull_settings():
+    """What `site.nix` needs to follow the lab host, all of it public."""
+    host = (FORGE / "host.pub").read_text().split()
+    return {
+        "url": f"ssh://{getpass.getuser()}@{GATEWAY}:{FORGE_SSH_PORT}{FORGE / 'site.git'}",
+        "knownHost": f"[{GATEWAY}]:{FORGE_SSH_PORT} {host[0]} {host[1]}",
+        "signer": (FORGE / "signer.pub").read_text().strip(),
+        "cache": {
+            "url": f"http://{GATEWAY}:{FORGE_HTTP_PORT}",
+            "publicKey": (FORGE / "cache.pub").read_text().strip(),
+        },
+    }
+
+
+def forge_keys():
+    FORGE.mkdir(mode=0o700, exist_ok=True)
+    (FORGE / "cache").mkdir(exist_ok=True)
+    for name in ("host", "signer", "deploy"):
+        keygen(FORGE / name, "-t", "ed25519", "-N", "")
+    if not (FORGE / "cache.pub").exists():
+        run(["nix-store", "--generate-binary-cache-key", "trust-lab-1", str(FORGE / "cache.key"), str(FORGE / "cache.pub")])
+    bare = FORGE / "site.git"
+    if not bare.exists():
+        run(["git", "init", "-q", "--bare", "-b", "main", str(bare)])
+    # the deploy key of the nodes reads this repository and does nothing else
+    (FORGE / "authorized_keys").write_text(
+        f'restrict,command="{shutil.which("git")} upload-pack {bare}" {(FORGE / "deploy.pub").read_text()}'
+    )
+
+
+def server_pid(name):
+    """The process a `pull` of this lab started, if it still runs."""
+    try:
+        pid = int((FORGE / f"{name}.pid").read_text())
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return None
+    # a reused pid runs something that does not name this directory
+    return pid if str(FORGE).encode() in cmdline else None
+
+
+def start_server(name, argv, port):
+    if server_pid(name):
+        return
+    # or the check below would take another process for this server
+    with contextlib.suppress(OSError), socket.create_connection((GATEWAY, port), timeout=1):
+        die(f"{name}: another process already listens on {GATEWAY}:{port}")
+    echo("lab host", shlex.join(argv))
+    with open(FORGE / f"{name}.log", "a", encoding="utf-8") as logfile:
+        process = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=logfile, stderr=logfile, start_new_session=True
+        )
+    (FORGE / f"{name}.pid").write_text(str(process.pid))
+    deadline = time.time() + 30
+    while True:
+        with contextlib.suppress(OSError), socket.create_connection((GATEWAY, port), timeout=1):
+            return
+        if process.poll() is not None or time.time() > deadline:
+            die(f"{name} did not start; see {FORGE / f'{name}.log'}")
+        time.sleep(0.5)
+
+
+def start_forge():
+    sshd = f"{nix_build('packages.x86_64-linux.openssh^out')}/bin/sshd"
+    config = FORGE / "sshd_config"
+    config.write_text(
+        f"""ListenAddress {GATEWAY}:{FORGE_SSH_PORT}
+HostKey {FORGE / 'host'}
+AuthorizedKeysFile {FORGE / 'authorized_keys'}
+PidFile none
+StrictModes no
+UsePAM no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+"""
+    )
+    start_server("sshd", [sshd, "-D", "-e", "-f", str(config)], FORGE_SSH_PORT)
+    start_server(
+        "cache",
+        [sys.executable, "-m", "http.server", "--bind", GATEWAY, "--directory", str(FORGE / "cache"), str(FORGE_HTTP_PORT)],
+        FORGE_HTTP_PORT,
+    )
+
+
+def stop_forge():
+    for name in ("sshd", "cache"):
+        pid = server_pid(name)
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+
+
+def git_site(*args, **kwargs):
+    identity = ["-c", "user.name=trust-lab", "-c", "user.email=trust-lab@localhost"]
+    signing = ["-c", "gpg.format=ssh", "-c", f"user.signingkey={FORGE / 'signer'}", "-c", "commit.gpgsign=true"]
+    return run(["git", "-C", str(SITE), *identity, *signing, *args], **kwargs)
+
+
+def snapshot():
+    """A commit of the working tree as tracked, `HEAD` if nothing is changed.
+    Made through an index of its own: neither tree nor branch is touched.
+    (`git stash create` refuses files added with `git add -N`.)"""
+    git = ["git", "-C", str(REPO)]
+    index = FORGE / "snapshot-index"
+    shutil.copy(out([*git, "rev-parse", "--path-format=absolute", "--git-path", "index"]), index)
+    # dated like `HEAD`, so that the same tree gives the same commit
+    date = out([*git, "log", "-1", "--format=%cI"])
+    env = dict(os.environ, GIT_INDEX_FILE=str(index), GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+    run([*git, "add", "-u"], env=env)
+    tree = run([*git, "write-tree"], env=env, stdout=subprocess.PIPE).stdout.strip()
+    if tree == out([*git, "rev-parse", "HEAD^{tree}"]):
+        return out([*git, "rev-parse", "HEAD"])
+    commit = [*git, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", "HEAD", "-m", "trust-lab snapshot"]
+    return run(commit, env=env, stdout=subprocess.PIPE).stdout.strip()
+
+
+def publish_site():
+    """What the site's CI does when a pull request merges: build every node,
+    fill the signed cache, then move `main`. Returns the systems."""
+    # A node evaluates the flake itself and cannot reach this tree, so its
+    # inputs come from the cache, and only a committed one is found there.
+    upstream = snapshot()
+    write_site(upstream)
+    run(["nix", "flake", "lock", str(SITE)])
+    git_site("add", "-A")
+    git_site("commit", "-q", "--allow-empty", "-m", f"trust-plane {upstream[:12]}")
+    flake = f"git+file://{SITE}"
+    systems = {}
+    for node in NODES:
+        log(f"{node}: building the system")
+        systems[node] = out(
+            ["nix", "build", "--no-link", "--print-out-paths", f"{flake}#nixosConfigurations.{node}.config.system.build.toplevel"]
+        )
+    cache = f"file://{FORGE / 'cache'}?secret-key={FORGE / 'cache.key'}&compression=zstd"
+    run(["nix", "copy", "--to", cache, *systems.values()])
+    run(["nix", "flake", "archive", "--to", cache, flake])
+    git_site("push", "-q", "--force", str(FORGE / "site.git"), "HEAD:main")
+    return systems
+
+
+def publish(_args):
+    if not (FORGE / "signer.pub").exists():
+        die("no forge: run `pull` first")
+    start_forge()
+    publish_site()
+    log("published; watch with `lab/trust-lab ssh trust-node-01`, then `sudo trust-rollout revisions`")
+
+
+def check_forge_reachable(node):
+    """A host firewall that drops the guests leaves `pull` looking done and the
+    nodes never fetching."""
+    closed = [
+        str(port)
+        for port in (FORGE_SSH_PORT, FORGE_HTTP_PORT)
+        if on_node(node, f"timeout 5 bash -c '</dev/tcp/{GATEWAY}/{port}'", check=False, capture_output=True).returncode
+    ]
+    if closed:
+        die(
+            f"{node} cannot reach this host on port {', '.join(closed)}; open them in the host firewall, with firewalld:"
+            f" sudo firewall-cmd --zone=libvirt --add-port={FORGE_SSH_PORT}/tcp --add-port={FORGE_HTTP_PORT}/tcp;"
+            " where the iptables `INPUT` policy is drop, also:"
+            f" sudo iptables-nft -I INPUT -i virbr0 -p tcp -m multiport --dports {FORGE_SSH_PORT},{FORGE_HTTP_PORT} -j ACCEPT"
+        )
+
+
+def pull(args):
+    """Turn the nodes over to pull deployment: a forge and a cache on this host,
+    the deploy key on each node, and one last push of the published systems."""
+    forge_keys()
+    start_forge()
+    check_forge_reachable(args.nodes[0])
+    systems = publish_site()
+    key = (FORGE / "deploy").read_text()
+    for node in args.nodes:
+        on_node(node, "sudo install -d -m 0700 /var/lib/trust/pull", show=True)
+        on_node(node, "sudo install -m 0600 /dev/stdin /var/lib/trust/pull/key", show=True, input=key)
+        switch_to(node, systems[node])
+    (FORGE / "followed").touch()
 
 
 # --- the key ceremony --------------------------------------------------------
@@ -1307,6 +1504,7 @@ def status(_args):
 
 def destroy(_args):
     run([str(CARD), "remove"], check=False)
+    stop_forge()
     for node in NODES:
         remove_vm(node)
         dhcp("delete", node, check=False)
@@ -1328,10 +1526,12 @@ def main():
         ("enroll", enroll, "bind the disk to the TPM and reboot unattended"),
         ("deploy", deploy, "build and switch the running nodes to the working tree"),
         ("tls", tls, "sign and install the transport certificates, start OpenBao"),
+        ("pull", pull, "serve the site from this host and have the nodes follow it"),
     ):
         p = phases.add_parser(name, help=text)
         p.add_argument("nodes", nargs="*", metavar="NODE")
         p.set_defaults(run=func)
+    phases.add_parser("publish", help="merge the working tree into the forge's `main`, for pull").set_defaults(run=publish)
     p = phases.add_parser("roster", help="Tier 1 operators and the roster")
     p.set_defaults(run=roster)
     phases.add_parser("tier0", help="initialise Tier 0: root and transport CA").set_defaults(run=tier0_init)

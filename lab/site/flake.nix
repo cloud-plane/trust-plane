@@ -73,6 +73,8 @@
       checks.x86_64-linux.bao-config = baoConfig.check;
       packages.x86_64-linux.write-bao-config = baoConfig.write;
       packages.x86_64-linux.trust-ops = trust-plane.packages.x86_64-linux.trust-ops;
+      # What `pull` serves the site repository with, and signs the cache with.
+      packages.x86_64-linux.openssh = pkgs.openssh;
       # What `install` runs, at the version trust-plane pins.
       packages.x86_64-linux.nixos-anywhere = pkgs.nixos-anywhere;
       # The dev build of the offline tool, for `--degraded`, as
