@@ -82,7 +82,7 @@ weight: 4
   its CI and the binary cache): the node takes a signed commit over SSH,
   substitutes it from the signed cache and waits for root; refuses an unsigned
   commit, another signer, a rewritten `main` and a testing branch; does not
-  build what the cache lacks.
+  build what the cache lacks; alerts, without the gate, when it stays behind.
   A second node follows over HTTPS with a token and takes a GPG-signed merge
   commit, but not one signed by another key. The "system" is a stand-in
   derivation, so no NixOS closure is switched.
@@ -92,8 +92,8 @@ weight: 4
   after a restart. A kept lock alerts, a hold taken by hand stays, and a commit
   reverted before it was deployed is not confirmed. Each node reports its revisions; a commit with an unchanged
   closure counts as reached; a node running something else, a refused commit and
-  an unreachable forge alert, as does a peer of a node that stops reporting. The
-  health check is a stand-in and etcd has no TLS.
+  an unreachable forge alert, as does a peer of a node that stops reporting or
+  has never reported. The health check is a stand-in and etcd has no TLS.
 - **`pull-pinned-ca`** (evaluation only): a CA the site pins reaches the rollout
   gate, and a pinned GPG signer key reaches the agent, as store files of their
   own, not as paths in the site's source.
@@ -109,7 +109,8 @@ weight: 4
   `verify`; etcd, Patroni and SPIRE stay down until the datastore CAs are
   pinned, then every node gets its certificates at the first try; after all
   nodes crash, unsealing is the only manual step. The rollout gate's health
-  check passes on the formed cluster and fails with a Patroni member stopped.
+  check passes on the formed cluster and fails with a Patroni member stopped;
+  the rollout lock and the revision reports work over the cluster's TLS etcd.
   Secure Boot and disk
   encryption are off, and the CA certificates are copied to the profile's
   default paths instead of pinned in a configuration and deployed.

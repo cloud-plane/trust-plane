@@ -9,6 +9,7 @@
 #  - a `main` that no longer contains the last deployed commit is refused
 #  - a closure that is not in the cache fails instead of being built
 #  - a testing branch is ignored
+#  - without the rollout gate, a node that stays behind `main` alerts
 #  - `merged` fetches over `https://` with a token and takes a merge commit
 #    signed with GPG, as a forge signs its merges; the merged commits are not
 #    signed themselves
@@ -146,6 +147,10 @@ pkgs.testers.runNixOSTest {
         publicKey = cachePublicKey;
       };
       pollSeconds = 5;
+      rollout = {
+        reportSeconds = 5;
+        staleAfterSeconds = 30;
+      };
     };
     # The refusal of a rewritten `main` is only logged at debug level.
     services.comin.debug = true;
@@ -245,6 +250,13 @@ pkgs.testers.runNixOSTest {
         seen(f"evaluating for commit {missing}")
         node.wait_until_succeeds("journalctl -u comin | grep -qiF 'max-jobs'", timeout=180)
         node.succeed(f"{deployed} | grep -qx v2")
+
+    with subtest("without the gate, a node that stays behind main alerts"):
+        node.wait_until_succeeds(
+            "journalctl -u trust-rollout-report -p err | grep -qF 'ALERT: behind main'",
+            timeout=180,
+        )
+        node.fail("trust-rollout status")
 
     MERGED = "git -C /root/merged"
 

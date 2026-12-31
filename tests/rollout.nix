@@ -11,7 +11,7 @@
 #  - a failed switch keeps the lock until a deployer clears it
 #  - each node reports its commit and closures to etcd; one that does not reach
 #    the head of `main` in time alerts, whatever the reason, and so do its peers
-#    when it stops reporting
+#    when it stops reporting, or never has
 #
 # The unit has no TLS here; the Tier 1 etcd and health check are exercised by
 # `tier1-cluster`.
@@ -74,6 +74,10 @@ let
         healthTimeoutSeconds = 30;
         reportSeconds = 5;
         staleAfterSeconds = 40;
+        peers = [
+          "node1"
+          "node2"
+        ];
         # the stand-in "system" cannot become /run/current-system
         runningSystem = "/var/lib/current";
       };
@@ -335,6 +339,11 @@ pkgs.testers.runNixOSTest {
     with subtest("a node that stops reporting is noticed by its peers"):
         since = now(node1)
         node2.crash()
-        alerted(node1, since, "ALERT: no report from node2")
+        alerted(node1, since, "ALERT: no report from node2 for")
+
+    with subtest("a peer that has never reported is noticed"):
+        since = now(node1)
+        node1.succeed("trust-rollout forget node2")
+        alerted(node1, since, "ALERT: no report from node2 at all")
   '';
 }

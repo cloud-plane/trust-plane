@@ -161,20 +161,28 @@ class GateTest(unittest.TestCase):
 
 
 class ReporterTest(unittest.TestCase):
-    def report(self, booted, last_current=0.0, peer_time=None):
-        """The alerts of a report at time 10000 of a node that is behind."""
+    def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.state_dir = directory.name
         with open(os.path.join(directory.name, "current-at"), "w") as file:
-            file.write(str(last_current))
+            file.write("0.0")
+        self.etcdctl = mock.Mock()
+
+    def report(
+        self, booted=0.0, boot="boot1", peer_time=None, peers=(), etcd=(), current=False
+    ):
+        """The alerts of a report at time 10000, of a node that is behind
+        unless `current`."""
         config = {
             "node": "node1",
+            "peers": list(peers),
             "revisionPrefix": "/r/",
             "runningSystem": "/nowhere",
             "staleAfterSeconds": 3600,
         }
-        with mock.patch.dict(os.environ, {"STATE_DIRECTORY": directory.name}):
-            reporter = rollout.Reporter([], Comin(), config)
+        with mock.patch.dict(os.environ, {"STATE_DIRECTORY": self.state_dir}):
+            reporter = rollout.Reporter(None if etcd is None else [], Comin(), config)
         reporter.reports = lambda: (
             {} if peer_time is None else {"node2": {"time": peer_time}}
         )
@@ -182,7 +190,9 @@ class ReporterTest(unittest.TestCase):
         with (
             mock.patch.object(rollout.time, "time", return_value=10000.0),
             mock.patch.object(rollout, "booted_at", return_value=booted),
-            mock.patch.object(rollout, "run_etcdctl"),
+            mock.patch.object(rollout, "boot_id", return_value=boot),
+            mock.patch.object(rollout, "is_current", return_value=current),
+            mock.patch.object(rollout, "run_etcdctl", self.etcdctl),
             contextlib.redirect_stderr(errors),
         ):
             reporter.publish()
@@ -190,14 +200,40 @@ class ReporterTest(unittest.TestCase):
         return errors.getvalue()
 
     def test_a_node_long_behind_alerts(self):
-        self.assertIn("behind main", self.report(booted=0.0))
+        self.assertIn("behind main", self.report())
 
     def test_time_powered_off_is_not_time_behind(self):
         self.assertEqual(self.report(booted=9900.0), "")
+        # the next report of the same boot
+        self.assertEqual(self.report(booted=9900.0), "")
+
+    def test_rebooting_again_while_behind_does_not_renew_the_grace(self):
+        self.report(booted=9900.0, boot="boot1")
+        self.assertIn("behind main", self.report(booted=9900.0, boot="boot2"))
+
+    def test_having_reached_main_the_next_boot_has_its_grace(self):
+        self.report(booted=9900.0, boot="boot1")
+        self.report(booted=9900.0, boot="boot1", current=True)
+        with open(os.path.join(self.state_dir, "current-at"), "w") as file:
+            file.write("0.0")
+        self.assertEqual(self.report(booted=9900.0, boot="boot2"), "")
 
     def test_a_peer_is_not_silent_just_because_this_node_was_off(self):
         self.assertEqual(self.report(booted=9900.0, peer_time=0.0), "")
-        self.assertIn("no report from node2", self.report(booted=0.0, peer_time=0.0))
+        self.assertIn("no report from node2", self.report(peer_time=0.0, current=True))
+
+    def test_a_peer_that_never_reported_alerts(self):
+        peers = ["node1", "node2"]
+        self.assertEqual(self.report(booted=9900.0, peers=peers, current=True), "")
+        errors = self.report(peers=peers, current=True)
+        self.assertIn("no report from node2 at all", errors)
+        self.assertNotIn("node1", errors)
+
+    def test_without_etcd_a_node_still_alerts_on_itself(self):
+        errors = self.report(etcd=None, peers=["node2"])
+        self.assertIn("behind main", errors)
+        self.assertNotIn("node2", errors)
+        self.etcdctl.assert_not_called()
 
 
 if __name__ == "__main__":

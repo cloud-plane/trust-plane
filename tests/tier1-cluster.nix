@@ -13,6 +13,8 @@
 #  - etcd, Patroni and SPIRE do not start before the datastore CAs are pinned
 #  - with them, certificates are issued at the first try, etcd and Patroni form
 #    and the three SPIRE servers share one datastore
+#  - the rollout lock and the revision reports of pull deployment go over the
+#    profile's TLS etcd; no site repository is there, deploying is `rollout`
 #  - after all nodes crash, unsealing is the only manual step
 #
 # What differs from a host: no Secure Boot and no disk encryption (`secure-boot`,
@@ -84,6 +86,21 @@ let
         self.nixosModules.tier1
         ipv4Hosts
       ];
+
+      # Pull deployment with the gate, over the profile's etcd and certificates.
+      trust.pull = {
+        enable = true;
+        url = "https://forge.invalid/site.git";
+        signers.sshKeys = [ (import ./lib/snakeoil-ssh.nix { inherit pkgs; }).snakeOilEd25519PublicKey ];
+        cache = {
+          url = "http://cache.invalid";
+          publicKey = (import ./lib/pull-forge.nix { inherit pkgs; }).cachePublicKey;
+        };
+        rollout = {
+          enable = true;
+          reportSeconds = 5;
+        };
+      };
 
       virtualisation.memorySize = 2048;
       virtualisation.diskSize = 2048;
@@ -401,6 +418,15 @@ pkgs.testers.runNixOSTest {
           node2.wait_until_fails("${nodes.node2.trust.pull.rollout.healthCommand}", timeout=120)
           node3.succeed("systemctl start --no-block patroni")
           node2.wait_until_succeeds("${nodes.node2.trust.pull.rollout.healthCommand}", timeout=600)
+
+      with subtest("the rollout lock and the reports go over TLS etcd"):
+          node1.succeed("trust-rollout lock alice")
+          node2.succeed("trust-rollout status | grep -qx manual:alice")
+          node2.fail("trust-rollout lock bob")
+          node3.succeed("trust-rollout unlock")
+          node1.succeed("trust-rollout status | grep -qx free")
+          for name in NODES:
+              node1.wait_until_succeeds(f"trust-rollout revisions | grep -q '^{name} '", timeout=120)
 
       with subtest("after all nodes crash, unsealing is the only manual step"):
           for n in members:

@@ -178,8 +178,9 @@ in
   };
 
   # --- Pull deployment (design 7.5) ----------------------------------------
-  # Used only when a site enables `trust.pull` and its gate.
+  # Used only when a site enables `trust.pull`.
   trust.pull.rollout = {
+    peers = nodes;
     etcd = {
       endpoints = map (n: "https://${n}:2379") nodes;
       # interpolated, not `toString`: a pinned path must be a store file of its
