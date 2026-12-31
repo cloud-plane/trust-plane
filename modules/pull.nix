@@ -18,8 +18,15 @@
 let
   cfg = config.trust.pull;
   # go-git logs in as the configured user, not as the one in the URL
-  urlUser = builtins.match "ssh://([^@/]+)@.*" cfg.url;
-  sshUser = if urlUser == null then "git" else lib.head urlUser;
+  urlUser = builtins.match "(ssh|https)://([^@/]+)@.*" cfg.url;
+  # With a token the forges accept any name, but not none
+  forgeUser =
+    if urlUser != null then
+      lib.elemAt urlUser 1
+    else if cfg.sshKeyFile != null then
+      "git"
+    else
+      "x-access-token";
 
   trust-rollout = pkgs.callPackage ../pkgs/trust-rollout {
     protoDir = "${config.services.comin.package.src}/pkg/protobuf";
@@ -215,7 +222,7 @@ in
             ssh_known_hosts_path = lib.optionalString (cfg.sshKeyFile != null) cfg.knownHostsFile;
             access_token_path = lib.optionalString (cfg.tokenFile != null) cfg.tokenFile;
           }
-          // lib.optionalAttrs (cfg.sshKeyFile != null) { username = sshUser; };
+          // lib.optionalAttrs (cfg.sshKeyFile != null || cfg.tokenFile != null) { username = forgeUser; };
           branches = {
             main.name = "main";
             # a testing branch deploys commits that were never merged

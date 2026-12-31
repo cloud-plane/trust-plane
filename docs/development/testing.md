@@ -82,8 +82,10 @@ weight: 4
   its CI and the binary cache): the node takes a signed commit over SSH,
   substitutes it from the signed cache and waits for root; refuses an unsigned
   commit, another signer, a rewritten `main` and a testing branch; does not
-  build what the cache lacks. The "system" is a stand-in derivation, so no
-  NixOS closure is switched.
+  build what the cache lacks.
+  A second node follows over HTTPS with a token and takes a GPG-signed merge
+  commit, but not one signed by another key. The "system" is a stand-in
+  derivation, so no NixOS closure is switched.
 - **`rollout`** (3 VMs: two nodes, and the forge with etcd): `trust-rollout`
   deploys on one node at a time; leaves an unhealthy cluster alone; keeps the
   lock after a failed switch or check, which stops the other node; resumes

@@ -72,6 +72,9 @@ trust.pull = {
 };
 ```
 
+Over HTTPS, give `tokenFile` instead of `sshKeyFile`; the user name sent with
+the token is the one in the URL, `x-access-token` if it names none.
+
 The node then builds nothing and substitutes from this cache alone, so the
 site's CI publishes each node's closure before the merge reaches the nodes.
 Without the rollout gate every deployment waits for root:
