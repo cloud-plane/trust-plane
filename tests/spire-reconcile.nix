@@ -50,7 +50,7 @@ pkgs.testers.runNixOSTest {
       };
       services.spire.agent.settings.plugins.NodeAttestor.x509pop.plugin_data = {
         private_key_path = "${pki}/machine.key";
-        certificate_path = "${pki}/machine.chain.pem";
+        certificate_path = "/var/lib/spire-bootstrap/agent.chain.pem";
       };
 
       trust.spire.reconciler = {
@@ -70,7 +70,11 @@ pkgs.testers.runNixOSTest {
         openssh.authorizedKeys.keys = [ snakeoil.snakeOilEd25519PublicKey ];
       };
       users.users.workload.isNormalUser = true;
-      systemd.tmpfiles.rules = [ "d /var/lib/spire-bootstrap 0755 root root - -" ];
+      systemd.tmpfiles.rules = [
+        "d /var/lib/spire-bootstrap 0755 root root - -"
+        # a file of the host, so that a test can have it arrive late
+        "C /var/lib/spire-bootstrap/agent.chain.pem 0644 root root - ${pki}/machine.chain.pem"
+      ];
       environment.systemPackages = [ pkgs.git ];
     };
 
@@ -157,6 +161,18 @@ pkgs.testers.runNixOSTest {
               "${pkgs.openssl}/bin/openssl x509 -in /tmp/svid/svid.0.pem -noout -ext subjectAltName"
           )
           assert ident("/workload") in san, san
+
+      # a missing attestor certificate ends the agent at once, unlike a server
+      # that is down, which it waits for by itself
+      with subtest("an agent whose certificate arrives late comes up on its own"):
+          cert = "/var/lib/spire-bootstrap/agent.chain.pem"
+          machine.succeed(f"mv {cert} {cert}.later; systemctl restart --no-block spire-agent")
+          machine.sleep(30)
+          machine.succeed(f"mv {cert}.later {cert}")
+          machine.wait_until_succeeds(
+              "spire-agent healthcheck -socketPath ${agentSocket}", timeout=60
+          )
+          machine.wait_until_succeeds(FETCH, timeout=120)
 
       with subtest("the timer puts a manual change and a manual deletion back"):
           machine.succeed(

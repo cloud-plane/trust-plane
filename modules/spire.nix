@@ -156,6 +156,13 @@ in
           };
         };
       };
+
+      # An agent that lacks its attestor certificate exits at once: without
+      # this, the start limit leaves it failed when the file arrives.
+      systemd.services.spire-agent = {
+        serviceConfig.RestartSec = 10;
+        unitConfig.StartLimitIntervalSec = 0;
+      };
     })
   ];
 }

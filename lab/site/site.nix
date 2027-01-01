@@ -75,18 +75,13 @@ in
       private_key_path = "$CREDENTIALS_DIRECTORY/key.pem";
     };
   };
-  systemd.services.spire-agent = lib.mkIf config.trust.spire.agent.enable {
-    # put there by `trust-lab pull`, as a real host gets them when installed
-    serviceConfig = {
-      LoadCredential = [
+  # put there by `trust-lab pull`, as a real host gets them when installed
+  systemd.services.spire-agent.serviceConfig.LoadCredential =
+    lib.mkIf config.trust.spire.agent.enable
+      [
         "cert.pem:/var/lib/trust/spire-agent/cert.pem"
         "key.pem:/var/lib/trust/spire-agent/key.pem"
       ];
-      # the server may still be starting
-      RestartSec = 10;
-    };
-    unitConfig.StartLimitIntervalSec = 0;
-  };
 
   # The workload: `systemctl start iam-api` fetches its SVID and prints it.
   systemd.services.iam-api = lib.mkIf config.trust.spire.agent.enable {

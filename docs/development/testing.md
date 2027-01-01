@@ -60,7 +60,9 @@ weight: 4
   SVID through the node entry and loses it when the entry is removed; the timer
   repairs a manual change; refused heads and files, a refused write, the
   deletion limit, a foreign entry, a git server that is down or silent and a
-  stopped SPIRE server. SQLite, the server's own CA and an `x509pop` agent stand in (design 14).
+  stopped SPIRE server; and the agent starting by itself once a certificate
+  that was missing is there. SQLite, the server's own CA and an `x509pop` agent
+  stand in (design 14).
 - **`disk-encryption`** (1 VM with swtpm, booted through systemd-boot): the
   first boot of an encrypted root asks for the passphrase; after
   `trust-disk enroll` it boots unattended and nothing written is readable from
