@@ -74,6 +74,8 @@ jobs:
         run: |
           nix build .#checks.x86_64-linux.bao-operator-listener
           nix build .#checks.x86_64-linux.bao-pgp-key-types
+      - name: Build tier1-reconciler (which node follows the declared SPIRE entries)
+        run: nix build .#checks.x86_64-linux.tier1-reconciler
       - name: Build tier1-anchors (which CA each Tier 1 verifier trusts)
         run: nix build .#checks.x86_64-linux.tier1-anchors
       - name: Build the module and roster checks

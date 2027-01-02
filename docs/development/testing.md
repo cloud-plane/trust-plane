@@ -116,7 +116,9 @@ weight: 4
   lab); `bao apply`, `generate-ca`, `csr`, `import-signed` and a clean
   `verify`; etcd, Patroni and SPIRE stay down until the datastore CAs are
   pinned, then every node gets its certificates at the first try; after all
-  nodes crash, unsealing is the only manual step. The rollout gate's health
+  nodes crash, unsealing is the only manual step. One node's SPIRE reconciler
+  follows a repository on the fourth machine and all three servers hold the
+  declared entry. The rollout gate's health
   check passes on the formed cluster and fails with a Patroni member stopped;
   the rollout lock and the revision reports work over the cluster's TLS etcd.
   Secure Boot and disk
@@ -168,6 +170,10 @@ listener, and that enabling it without a trust pool is an assertion failure.
 operators' certificates, pins with colons or upper case accepted, a mismatching
 certificate or a CA certificate fails the build, a missing, extra or empty set
 fails evaluation, and `lib.mkFleet` `operatorTrustFile` enables the listener.
+`tier1-reconciler` evaluates `mkFleet`: only the node named by
+`spireReconcilerNode` runs the reconciler, which follows the `trust.pull`
+repository unless the site says otherwise.
+
 `tier1-anchors` evaluates the Tier 1 profile and `lib.mkBaoConfig`: etcd and
 PostgreSQL take certificates from `pki-etcd` and `pki-db`, neither trusts the
 offline root, a CA certificate the site pins reaches the node, and the mounts,

@@ -50,10 +50,8 @@ in
   # Declared SPIRE entries (design 14), from the same forge, on one node. The
   # nodes share one datastore, so all three servers then hold them.
   trust.spire.reconciler = lib.mkIf (lab ? pull && config.networking.hostName == "trust-node-01") {
+    # the repository, key and signer are those of `trust.pull`
     enable = true;
-    inherit (lab.pull) url;
-    inherit (config.trust.pull) sshKeyFile knownHostsFile;
-    signers.sshKeys = [ lab.pull.signer ];
   };
 
   # The server of every node can attest the agent below.
