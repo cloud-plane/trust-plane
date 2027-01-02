@@ -9,9 +9,10 @@ parts of the Root of Trust design.
 
 ## 14. SPIRE workload registration
 
-**Status: implemented, not in the Tier 1 profile.** `trust.spire.reconciler`
-and `trust-ops spire` do what this section says; a site turns it on for one
-node. What the unit logs goes to the journal only: shipping it to the audit
+**Status: implemented.** `trust.spire.reconciler` and `trust-ops spire` do what
+this section says; a site names the one node that runs it (`spireReconcilerNode`
+of `lib.mkFleet`), and under pull deployment the Tier 1 profile gives it the
+repository, key and signers of that. What the unit logs goes to the journal only: shipping it to the audit
 stream is open.
 
 A registration entry decides which process receives which identity. It is as

@@ -13,6 +13,8 @@
 #  - etcd, Patroni and SPIRE do not start before the datastore CAs are pinned
 #  - with them, certificates are issued at the first try, etcd and Patroni form
 #    and the three SPIRE servers share one datastore
+#  - one node follows the entries declared in a repository on `admin`
+#    (design 14) and all three servers hold them
 #  - the rollout lock and the revision reports of pull deployment go over the
 #    profile's TLS etcd; no site repository is there, deploying is `rollout`
 #  - after all nodes crash, unsealing is the only manual step
@@ -33,6 +35,7 @@ let
     nodes = names;
   };
   trust-ops = pkgs.callPackage ../pkgs/trust-ops { };
+  snakeoil = import ./lib/snakeoil-ssh.nix { inherit pkgs; };
 
   # What a downstream repository derives its roster and configuration from.
   fleet = self.lib.mkFleet {
@@ -90,8 +93,11 @@ let
       # Pull deployment with the gate, over the profile's etcd and certificates.
       trust.pull = {
         enable = true;
-        url = "https://forge.invalid/site.git";
-        signers.sshKeys = [ (import ./lib/snakeoil-ssh.nix { inherit pkgs; }).snakeOilEd25519PublicKey ];
+        # no system is published there: only the declared SPIRE entries
+        url = "ssh://git@admin/home/git/site.git";
+        sshKeyFile = "/var/lib/trust/pull/key";
+        knownHostsFile = "/var/lib/trust/pull/known_hosts";
+        signers.sshKeys = [ snakeoil.snakeOilEd25519PublicKey ];
         cache = {
           url = "http://cache.invalid";
           publicKey = (import ./lib/pull-forge.nix { inherit pkgs; }).cachePublicKey;
@@ -101,6 +107,9 @@ let
           reportSeconds = 5;
         };
       };
+
+      # what `mkFleet { spireReconcilerNode = "node2"; }` adds
+      trust.spire.reconciler.enable = config.networking.hostName == "node2";
 
       virtualisation.memorySize = 2048;
       virtualisation.diskSize = 2048;
@@ -139,8 +148,14 @@ pkgs.testers.runNixOSTest {
     admin = {
       imports = [ ipv4Hosts ];
       virtualisation.memorySize = 1024;
+      services.openssh.enable = true;
+      users.users.git = {
+        isNormalUser = true;
+        openssh.authorizedKeys.keys = [ snakeoil.snakeOilEd25519PublicKey ];
+      };
       environment.systemPackages = [
         trust-ops
+        pkgs.git
         pkgs.gnupg
         pkgs.jq
         pkgs.openssl
@@ -156,6 +171,7 @@ pkgs.testers.runNixOSTest {
     in
     ''
       import base64
+      import json
 
       members = [node1, node2, node3]
       NODES = "${lib.concatStringsSep " " names}".split()
@@ -331,6 +347,32 @@ pkgs.testers.runNixOSTest {
               " -parentID spiffe://${domain}/test -spiffeID spiffe://${domain}/before"
           )
           assert "spiffe://${domain}/before" in node3.succeed(SHOW)
+
+      with subtest("one node writes the declared entries; every server holds them"):
+          entry = {
+              "name": "node-iam",
+              "spiffe_id": "spiffe://${domain}/node/iam",
+              "parent_id": "spiffe://${domain}/spire/server",
+              "selectors": ["x509pop:subject:cn:iam"],
+          }
+          put(admin, "/root/entries.json", json.dumps({"trust_domain": "${domain}", "entries": [entry]}))
+          admin.succeed(
+              "install -m 0600 ${snakeoil.snakeOilEd25519PrivateKey} /root/signer",
+              "git init -q --bare -b main /home/git/site.git && chown -R git: /home/git/site.git",
+              "git config --global user.name ci && git config --global user.email ci@forge",
+              "git config --global safe.directory '*'",
+              "git init -q -b main /root/site && mkdir /root/site/spire",
+              "cp /root/entries.json /root/site/spire/${domain}.json && git -C /root/site add spire",
+              "git -C /root/site -c gpg.format=ssh -c user.signingkey=/root/signer"
+              " -c commit.gpgsign=true commit -q -m declare",
+              "git -C /root/site push -q /home/git/site.git HEAD:main",
+          )
+          host_key = admin.succeed("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub").strip()
+          node2.succeed("install -D -m 0600 ${snakeoil.snakeOilEd25519PrivateKey} /var/lib/trust/pull/key")
+          put(node2, "/var/lib/trust/pull/known_hosts", f"admin {host_key}\n")
+          # the timer's next run, not one that the test starts
+          for n in (node1, node3):
+              n.wait_until_succeeds(f"{SHOW} -entryID git.node-iam", timeout=300)
 
       # Design 13.5: the pinned file holds both CAs for a while, the signer first.
       MOUNTS = ("pki-etcd", "pki-db")

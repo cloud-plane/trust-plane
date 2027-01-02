@@ -131,6 +131,19 @@ in
     };
   };
 
+  # --- Declared SPIRE entries (design 14) ----------------------------------
+  # Runs on the one node where a site enables it (`mkFleet`'s
+  # `spireReconcilerNode`). Under pull deployment it follows the same
+  # repository, with the same key and signers.
+  trust.spire.reconciler = lib.mkIf config.trust.pull.enable {
+    url = lib.mkDefault config.trust.pull.url;
+    sshKeyFile = lib.mkDefault config.trust.pull.sshKeyFile;
+    knownHostsFile = lib.mkDefault config.trust.pull.knownHostsFile;
+    tokenFile = lib.mkDefault config.trust.pull.tokenFile;
+    signers.sshKeys = lib.mkDefault config.trust.pull.signers.sshKeys;
+    signers.gpgKeyFiles = lib.mkDefault config.trust.pull.signers.gpgKeyFiles;
+  };
+
   # --- Encrypted root (design 4.3) ------------------------------------------
   # The installer creates the volume; `trust-disk enroll` adds the TPM slot.
   trust.diskEncryption.enable = true;

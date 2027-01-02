@@ -116,8 +116,11 @@
   settings only: `trust.spire` has no setting for it.
 - SPIRE workload registration (design 14): `trust.spire.reconciler` follows a
   site repository and writes the declared entries (the `spire-reconcile` VM
-  test, with SQLite, the server's own CA and `x509pop` for the agent). It is not
-  in the Tier 1 profile. The dev lab runs it on one node after `lab/trust-lab
+  test, with SQLite, the server's own CA and `x509pop` for the agent). On the
+  Tier 1 profile a site names one node (`mkFleet`'s `spireReconcilerNode`, the
+  `tier1-reconciler` evaluation) that under pull deployment follows the pull
+  repository; `tier1-cluster` covers a write that all three servers hold. No
+  node runs it by default. The dev lab runs it on one node after `lab/trust-lab
   pull`, over the PostgreSQL datastore of three SPIRE servers, with one agent
   (`x509pop` from a lab CA) and a demo workload: run once by hand, entries
   written and held by all three, a deletion repaired, a refused file alerted
@@ -170,10 +173,12 @@
   datastore, leader crash with entries kept and writes resuming, old leader
   rejoining, renewal without restarting etcd or PostgreSQL, all nodes rebooting
   with OpenBao down, renewal resuming).
-- `tier1-cluster`: passes (KVM; 8 subtests: transport certificates, operator
+- `tier1-cluster`: passes (KVM; 13 subtests: transport certificates, operator
   unseal, declared configuration applied, datastore CAs and `pki-spire`, no
   datastore before the CAs are pinned, certificates at the first try, etcd and
-  Patroni, three SPIRE servers, cold start of all nodes).
+  Patroni, three SPIRE servers, declared entries written by one node and held
+  by all, datastore CA replacement, rollout health check, lock and reports,
+  cold start of all nodes).
 - `spire-federation`: passes (KVM; 7 subtests: site `pki-spire` under one root,
   bundle ending at the intermediate, first bundle exchange, workload SVIDs with
   the peer's bundle, `spiffe` crate mutual TLS across sites, cross-site forgery

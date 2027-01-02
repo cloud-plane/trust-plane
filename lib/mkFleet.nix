@@ -17,6 +17,9 @@
   system ? "x86_64-linux",
   # Bootstrap node of the OpenBao raft cluster; defaults to the first by name.
   bootstrapNode ? lib.head (lib.attrNames nodes),
+  # The one node that writes the declared SPIRE entries (design 14.4), `null`
+  # for none.
+  spireReconcilerNode ? null,
   # Include `nixosModules.tier1` (shared Tier 1 baseline). Disable to supply
   # your own baseline.
   includeTier1Profile ? true,
@@ -52,6 +55,7 @@ let
         trust.spireDb.nodes = lib.mapAttrs (n: _: { ip = (nodeOf n).address; }) nodes;
       }
     ]
+    ++ lib.optional (spireReconcilerNode == name) { trust.spire.reconciler.enable = true; }
     ++ lib.optional (operatorTrustFile != null) {
       trust.openbaoRoot.operatorListener = {
         enable = true;
@@ -61,6 +65,9 @@ let
     ++ extraModules
     ++ (nodeOf name).modules;
 in
+assert lib.assertMsg (
+  spireReconcilerNode == null || lib.elem spireReconcilerNode names
+) "mkFleet: spireReconcilerNode ${toString spireReconcilerNode} is not one of the nodes";
 {
   inherit names;
 

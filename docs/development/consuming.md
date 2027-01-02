@@ -104,8 +104,15 @@ After removing a node, `trust-rollout forget <node>`.
 
 `trust.spire.reconciler`, part of `nixosModules.spire`, writes the registration
 entries declared in `spire/<trust domain>.json` of the site repository to the
-SPIRE server of its node (design 14.1 has the format). Enable it on one node of
-a site:
+SPIRE server of its node (design 14.1 has the format). Run it on one node of a
+site.
+
+On the Tier 1 profile, name that node to `lib.mkFleet` as `spireReconcilerNode`.
+A site under pull deployment needs nothing else: the reconciler follows the
+`trust.pull` repository with its key (or token) and signers, and any of these
+can be set apart. `mkFleet` does not stop a second node from setting `enable`.
+
+Without pull deployment, or without the profile, set it up on the node:
 
 ```nix
 trust.spire.reconciler = {
@@ -141,6 +148,7 @@ trust-plane.lib.mkFleet {
   bootstrapNode = "trust-node-01";    # default: first node by name
   includeTier1Profile = true;         # default; false = bring your own baseline
   deployUser = "deploy";              # colmena targetUser
+  spireReconcilerNode = null;         # node that writes the declared SPIRE entries
   operatorTrustFile = null;           # pinned operator pool; non-null enables the operator listener
 }
 ```
